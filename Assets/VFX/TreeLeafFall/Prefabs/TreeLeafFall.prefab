@@ -1,0 +1,60 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1 &110000
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 410000}
+  - component: {fileID: 11410000}
+  m_Layer: 0
+  m_Name: TreeLeafFall
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!4 &410000
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 110000}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 1
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &11410000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 110000}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 20255f4d50aa4a9f83c74c8a3d9d599c, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  leafMaterial: {fileID: 2100000, guid: 45a8e69208ce483ea356e39efb2a72e9, type: 2}
+  emitOnEnable: 1
+  canopySize: {x: 0.8, y: 0.25}
+  leavesPerSecond: 1.4
+  gustLeafCount: 6
+  maxLeaves: 32
+  leafSize: {x: 0.088, y: 0.176}
+  lifetime: {x: 1.6, y: 3.2}
+  fallSpeed: 0.36
+  horizontalDrift: 0.11
+  colorA: {r: 0.43529412, g: 0.5803922, b: 0.20784314, a: 1}
+  colorB: {r: 0.7254902, g: 0.7607843, b: 0.29803923, a: 1}
+  sortingLayerName: World
+  sortingOrder: 5
