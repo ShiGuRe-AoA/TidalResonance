@@ -1,0 +1,37 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 0ad8498d7d8e4f44855a272680cdd82a, type: 3}
+  m_Name: XiaoHe
+  m_EditorClassIdentifier:
+  characterId: XiaoHe
+  displayName: "小禾"
+  animationController: {fileID: 9100000, guid: f721146c29d345f89ca552c594567a91, type: 2}
+  emotionSprites: []
+  portraitSprites:
+  - key: 0
+    sprite: {fileID: 21300000, guid: 2f8ef224f2156ea4eb427231b0b17768, type: 3}
+  - key: 1
+    sprite: {fileID: 21300000, guid: a577a8a482005ef40b3b35dd389ad8fe, type: 3}
+  - key: 2
+    sprite: {fileID: 21300000, guid: f7e44c5089411d944b6ce279b4b5299f, type: 3}
+  - key: 3
+    sprite: {fileID: 21300000, guid: bf7c3a9aae90dbe4c87d885ad0e2aba8, type: 3}
+  - key: 4
+    sprite: {fileID: 21300000, guid: 4502137118dafca499c310c0ccb0b5fe, type: 3}
+  - key: 5
+    sprite: {fileID: 21300000, guid: 2a0672cc18618264ea7377004ca5286e, type: 3}
+  - key: 6
+    sprite: {fileID: 21300000, guid: a3478f3a3d3af4b459a4ba232b5f51d5, type: 3}
+  - key: 7
+    sprite: {fileID: 21300000, guid: c1e0ae4979ed9444d8504f0f8aa606f4, type: 3}
+  - key: 8
+    sprite: {fileID: 21300000, guid: a436c2376afb63a4cb60e5a868e3dee2, type: 3}

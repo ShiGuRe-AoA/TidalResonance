@@ -54,7 +54,7 @@ MonoBehaviour:
   lifetime: {x: 1.6, y: 3.2}
   fallSpeed: 0.36
   horizontalDrift: 0.11
-  colorA: {r: 0.43529412, g: 0.5803922, b: 0.20784314, a: 1}
+  colorA: {r: 0.7830189, g: 0.30389133, b: 0.07756319, a: 1}
   colorB: {r: 0.7254902, g: 0.7607843, b: 0.29803923, a: 1}
   sortingLayerName: World
   sortingOrder: 5
