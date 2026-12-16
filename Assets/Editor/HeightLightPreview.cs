@@ -1,0 +1,372 @@
+using System.Collections.Generic;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.Tilemaps;
+
+namespace TidalResonance.Editor
+{
+    // Read-only Scene view overlay. No camera, Renderer Feature or scene components.
+    internal sealed class HeightLightPreview : EditorWindow
+    {
+        private const string ShaderPath = "Assets/Editor/HeightLightPreview.shader";
+        private static readonly string[] Views = { "合成", "地面高度", "表面受光", "空气散射", "原图" };
+        private static readonly string[] Shapes = { "自动识别", "双坡屋顶", "树冠", "岩石", "忽略" };
+        private enum Shape { Auto, Roof, Tree, Rock, Ignore }
+
+        private struct Proxy
+        {
+            public Bounds bounds;
+            public Shape shape;
+            public float height;
+        }
+
+        private readonly List<Proxy> proxies = new List<Proxy>();
+        private Material material;
+        private Texture2D heights, surfaces;
+        private RenderTexture overlay;
+        private Color[] field, receivers;
+        private Rect extent;
+        private int view, width, height;
+        private float direction = 310, elevation = 32, strength = .62f, fog = .48f;
+        private float heightScale = 1, ridge = .38f, selectionScale = 1;
+        private Shape selectedShape;
+        private bool dirty = true, enabledPreview = true;
+        private float ceiling;
+        private Vector4 viewport;
+        private Vector3 lastCameraPosition;
+        private float lastSize, lastAspect;
+        private int lastViewId;
+        private int skippedMaps;
+
+        [MenuItem("Tools/Tidal Resonance/光影预览")]
+        private static void Open()
+        {
+            var window = GetWindow<HeightLightPreview>("光影预览");
+            window.minSize = new Vector2(355, 360);
+            window.Show();
+        }
+
+        private void OnEnable()
+        {
+            SceneView.duringSceneGui += DrawScene;
+            EditorApplication.hierarchyChanged += Refresh;
+            Undo.undoRedoPerformed += Refresh;
+            ObjectChangeEvents.changesPublished += OnObjectsChanged;
+            Refresh();
+        }
+
+        private void OnDisable()
+        {
+            SceneView.duringSceneGui -= DrawScene;
+            EditorApplication.hierarchyChanged -= Refresh;
+            Undo.undoRedoPerformed -= Refresh;
+            ObjectChangeEvents.changesPublished -= OnObjectsChanged;
+            DestroyImmediate(material);
+            DestroyImmediate(heights);
+            DestroyImmediate(surfaces);
+            DestroyImmediate(overlay);
+            SceneView.RepaintAll();
+        }
+
+        private void OnObjectsChanged(ref ObjectChangeEventStream stream)
+        {
+            for (int i = 0; i < stream.length; i++)
+            {
+                if (stream.GetEventType(i) != ObjectChangeKind.ChangeGameObjectOrComponentProperties) continue;
+                stream.GetChangeGameObjectOrComponentPropertiesEvent(i, out var data);
+                if (data.scene.IsValid()) { Refresh(); break; }
+            }
+        }
+
+        private void OnSelectionChange()
+        {
+            selectionScale = 1;
+            Refresh();
+            Repaint();
+        }
+
+        private void Refresh()
+        {
+            dirty = true;
+            SceneView.RepaintAll();
+        }
+
+        private void OnGUI()
+        {
+            EditorGUI.BeginChangeCheck();
+            enabledPreview = EditorGUILayout.ToggleLeft("在 2D Scene 视图显示预览", enabledPreview);
+            view = GUILayout.Toolbar(view, Views);
+            EditorGUILayout.Space();
+            EditorGUILayout.BeginHorizontal();
+            if (GUILayout.Button("晨雾")) SetSun(65, 21, .72f);
+            if (GUILayout.Button("正午")) SetSun(170, 82, .14f);
+            if (GUILayout.Button("斜阳")) SetSun(310, 32, .48f);
+            EditorGUILayout.EndHorizontal();
+            direction = EditorGUILayout.Slider("太阳方位角", direction, 0, 360);
+            elevation = EditorGUILayout.Slider("太阳高度角", elevation, 15, 90);
+            strength = EditorGUILayout.Slider("投影强度", strength, 0, 1);
+            fog = EditorGUILayout.Slider("空气散射", fog, 0, 1);
+            if (EditorGUI.EndChangeCheck()) SceneView.RepaintAll();
+
+            EditorGUI.BeginChangeCheck();
+            heightScale = EditorGUILayout.Slider("全局高度倍率", heightScale, .4f, 1.6f);
+            ridge = EditorGUILayout.Slider("屋脊增高比例", ridge, .05f, .8f);
+            EditorGUILayout.Space();
+            var selected = Selection.activeTransform;
+            EditorGUILayout.LabelField("临时预览", selected ? selected.name : "未选中场景对象");
+            selectedShape = (Shape)EditorGUILayout.Popup("选中对象形状", (int)selectedShape, Shapes);
+            selectionScale = EditorGUILayout.Slider("选中对象高度倍率", selectionScale, .25f, 2.5f);
+            if (EditorGUI.EndChangeCheck()) Refresh();
+            if (GUILayout.Button("重新扫描场景")) Refresh();
+
+            if (!SceneView.lastActiveSceneView || !SceneView.lastActiveSceneView.in2DMode)
+                EditorGUILayout.HelpBox("请打开 Scene 窗口并切换到 2D 模式。", MessageType.Info);
+            else if (!material && enabledPreview && view != 4)
+                EditorGUILayout.HelpBox("等待 Scene 重绘。若预览未显示，请检查预览 Shader 是否导入成功。", MessageType.Info);
+            else
+                EditorGUILayout.HelpBox($"已识别 {proxies.Count} 个代理。自动识别项目中的建筑、树木、摊位与角色。其他对象可选中后指定形状。关闭窗口即撤销显示。", MessageType.Info);
+            if (skippedMaps > 0)
+                EditorGUILayout.HelpBox("部分 Tilemap 范围过大，已跳过。请选择更小的独立建筑。", MessageType.Warning);
+        }
+
+        private void SetSun(float azimuth, float altitude, float density)
+        {
+            direction = azimuth;
+            elevation = altitude;
+            fog = density;
+            SceneView.RepaintAll();
+        }
+
+        private static Shape Classify(Renderer renderer)
+        {
+            if (renderer is TilemapRenderer)
+            {
+                string n = renderer.name;
+                if (n.StartsWith("Building") || n == "Hospital" || n == "NoodleStore" ||
+                    n == "CapsHouse" || n == "Wine" || n == "Seller") return Shape.Roof;
+                return Shape.Ignore;
+            }
+
+            for (Transform t = renderer.transform; t != null; t = t.parent)
+            {
+                string n = t.name;
+                if (n == "Shadow" || n.Contains("Shadow")) return Shape.Ignore;
+                if (n == "Trees") break;
+                if (n.StartsWith("Tree") || n.StartsWith("树木")) return Shape.Tree;
+                if (n.StartsWith("Stall")) return Shape.Roof;
+                if (n.StartsWith("Shrub") || n.StartsWith("Rock") || n.StartsWith("Stone") ||
+                    n.StartsWith("PC_") || n.StartsWith("PlayerCharacter")) return Shape.Rock;
+            }
+            return Shape.Ignore;
+        }
+
+        private bool OccupiedBounds(Tilemap map, out Bounds bounds)
+        {
+            bounds = default;
+            BoundsInt cells = map.cellBounds;
+            if ((long)cells.size.x * cells.size.y * cells.size.z > 100000)
+            {
+                skippedMaps++;
+                return false;
+            }
+            bool found = false;
+            foreach (Vector3Int p in cells.allPositionsWithin)
+            {
+                if (!map.HasTile(p)) continue;
+                Vector3 origin = map.CellToWorld(p);
+                if (!found) bounds = new Bounds(origin, Vector3.zero);
+                found = true;
+                bounds.Encapsulate(origin);
+                bounds.Encapsulate(map.CellToWorld(p + Vector3Int.right));
+                bounds.Encapsulate(map.CellToWorld(p + Vector3Int.up));
+                bounds.Encapsulate(map.CellToWorld(p + Vector3Int.right + Vector3Int.up));
+            }
+            return found;
+        }
+
+        private void Register(Renderer renderer)
+        {
+            if (!renderer.enabled || !renderer.gameObject.activeInHierarchy ||
+                SceneVisibilityManager.instance.IsHidden(renderer.gameObject)) return;
+            bool selected = Selection.activeTransform && renderer.transform.IsChildOf(Selection.activeTransform);
+            Shape shape = selected && selectedShape != Shape.Auto ? selectedShape : Classify(renderer);
+            if (shape == Shape.Ignore) return;
+            Bounds b = renderer.bounds;
+            if (renderer is TilemapRenderer && !OccupiedBounds(renderer.GetComponent<Tilemap>(), out b)) return;
+            if (b.size.x < .0001f || b.size.y < .0001f) return;
+
+            // Bounds already include parent transforms, per-instance scale and mirroring.
+            float h = b.size.y * (shape == Shape.Roof ? .78f : shape == Shape.Tree ? .94f : .68f);
+            h *= heightScale * (selected ? selectionScale : 1);
+            proxies.Add(new Proxy { bounds = b, shape = shape, height = h });
+        }
+
+        private void Scan()
+        {
+            proxies.Clear();
+            skippedMaps = 0;
+            foreach (var map in FindObjectsByType<TilemapRenderer>(FindObjectsSortMode.None)) Register(map);
+            foreach (var sprite in FindObjectsByType<SpriteRenderer>(FindObjectsSortMode.None))
+                if (sprite.sprite) Register(sprite);
+            // Back to front for overlapping visible surfaces.
+            proxies.Sort((a, b) => b.bounds.min.y.CompareTo(a.bounds.min.y));
+            Repaint();
+        }
+
+        // RGBA holds solid top, canopy bottom/top and opacity in world units.
+        // A separate texture records the visible sprite's height and the
+        // offset from its projected Y to the point directly below it.
+        private void Rasterize(Proxy obj)
+        {
+            Bounds b = obj.bounds;
+            float foot = b.min.y;
+            float w = b.extents.x, h = obj.height;
+            bool roof = obj.shape == Shape.Roof, tree = obj.shape == Shape.Tree;
+            float depth = roof ? b.size.y * .44f : Mathf.Min(w * 1.25f, b.size.y * .65f);
+            float center = foot + (roof ? depth * .5f : b.size.y * .06f);
+            int left = Mathf.Max(0, Mathf.FloorToInt((b.min.x - extent.x) * width / extent.width));
+            int right = Mathf.Min(width, Mathf.CeilToInt((b.max.x - extent.x) * width / extent.width));
+            int bottom = Mathf.Max(0, Mathf.FloorToInt((center - depth * .5f - extent.y) * height / extent.height));
+            int top = Mathf.Min(height, Mathf.CeilToInt((b.max.y - extent.y) * height / extent.height));
+            for (int y = bottom; y < top; y++)
+            {
+                float wy = extent.y + (y + .5f) * extent.height / height;
+                float v = (wy - foot) / b.size.y;
+                float d = (wy - center) * 2 / depth;
+                for (int x = left; x < right; x++)
+                {
+                    int i = x + y * width;
+                    float wx = extent.x + (x + .5f) * extent.width / width;
+                    float u = (wx - b.center.x) / w;
+                    float r2 = u * u + d * d;
+                    if (roof && Mathf.Abs(d) <= 1)
+                        field[i].r = Mathf.Max(field[i].r, h * (1 - ridge * Mathf.Abs(d)));
+                    else if (tree && r2 <= 1)
+                    {
+                        float radius = Mathf.Sqrt(1 - r2);
+                        if (r2 < .0196f) field[i].r = Mathf.Max(field[i].r, h * .71f);
+                        float crown = h * (.73f + .27f * radius);
+                        if (crown > field[i].b)
+                        {
+                            field[i].g = h * (.73f - .32f * radius);
+                            field[i].b = crown;
+                            field[i].a = .89f;
+                        }
+                    }
+                    else if (!tree && !roof && r2 <= 1)
+                        field[i].r = Mathf.Max(field[i].r, h * Mathf.Sqrt(1 - r2));
+
+                    if (v < 0 || v > 1) continue;
+                    if (roof)
+                    {
+                        float slope = Mathf.Clamp01((v - .42f) / .58f);
+                        float z = h * ((1 - ridge) * Mathf.Min(v / .42f, 1) + ridge * slope);
+                        receivers[i] = new Color(z, wy - foot - slope * depth * .5f, slope > 0 ? 1 : -1, 1);
+                    }
+                    else
+                    {
+                        float t = tree ? (v - .68f) / .32f : (v - .5f) * 2;
+                        if (u * u + t * t <= 1 || (tree && Mathf.Abs(u) < .14f && v < .55f))
+                            receivers[i] = new Color(v * h, wy - center + depth * .5f * Mathf.Sqrt(Mathf.Max(0, 1 - u*u)), 0, 1);
+                    }
+                }
+            }
+        }
+
+        private static Texture2D DataTexture(int w, int h)
+        {
+            return new Texture2D(w, h, TextureFormat.RGBAHalf, false, true)
+            {
+                hideFlags = HideFlags.HideAndDontSave, wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Point
+            };
+        }
+
+        private void Bake(Camera cam)
+        {
+            float h = cam.orthographicSize * 2, w = h * cam.aspect;
+            Vector2 origin = (Vector2)cam.transform.position - new Vector2(w, h) * .5f;
+            // Pad the field to include casters outside the visible rectangle.
+            float margin = Mathf.Max(h, w) * .58f;
+            extent = new Rect(origin.x - margin, origin.y - margin, w + 2 * margin, h + 2 * margin);
+            viewport = new Vector4(margin / extent.width, margin / extent.height, w / extent.width, h / extent.height);
+            float density = 960 / Mathf.Max(extent.width, extent.height);
+            int nx = Mathf.CeilToInt(extent.width * density), ny = Mathf.CeilToInt(extent.height * density);
+            if (!heights || nx != width || ny != height)
+            {
+                DestroyImmediate(heights);
+                DestroyImmediate(surfaces);
+                width = nx;
+                height = ny;
+                heights = DataTexture(width, height);
+                surfaces = DataTexture(width, height);
+                field = new Color[width * height];
+                receivers = new Color[width * height];
+            }
+            System.Array.Clear(field, 0, field.Length);
+            System.Array.Clear(receivers, 0, receivers.Length);
+            ceiling = .01f;
+            foreach (Proxy obj in proxies)
+            {
+                Bounds b = obj.bounds;
+                if (!extent.Overlaps(new Rect(b.min.x, b.min.y - b.size.y * .4f, b.size.x, b.size.y * 1.4f))) continue;
+                ceiling = Mathf.Max(ceiling, obj.height);
+                Rasterize(obj);
+            }
+            heights.SetPixels(field);
+            heights.Apply(false, false);
+            surfaces.SetPixels(receivers);
+            surfaces.Apply(false, false);
+        }
+
+        private void DrawScene(SceneView scene)
+        {
+            if (!enabledPreview || view == 4 || !scene.in2DMode || Event.current.type != EventType.Repaint) return;
+            Camera cam = scene.camera;
+            if (!cam || cam.pixelWidth == 0 || cam.pixelHeight == 0) return;
+            if (!material)
+            {
+                Shader shader = AssetDatabase.LoadAssetAtPath<Shader>(ShaderPath);
+                if (!shader || !shader.isSupported) return;
+                material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
+            }
+            if (dirty) Scan();
+            if (dirty || lastViewId != scene.GetInstanceID() || cam.transform.position != lastCameraPosition ||
+                cam.orthographicSize != lastSize || cam.aspect != lastAspect)
+            {
+                Bake(cam);
+                lastCameraPosition = cam.transform.position;
+                lastSize = cam.orthographicSize;
+                lastAspect = cam.aspect;
+                lastViewId = scene.GetInstanceID();
+                dirty = false;
+            }
+            int rw = Mathf.Clamp(cam.pixelWidth, 96, 768), rh = Mathf.Max(1, Mathf.RoundToInt(rw / cam.aspect));
+            if (!overlay || overlay.width != rw || overlay.height != rh)
+            {
+                DestroyImmediate(overlay);
+                overlay = new RenderTexture(rw, rh, 0, RenderTextureFormat.ARGB32)
+                    { hideFlags = HideFlags.HideAndDontSave };
+            }
+            float a = direction * Mathf.Deg2Rad;
+            float slope = Mathf.Tan(Mathf.Min(elevation, 89.99f) * Mathf.Deg2Rad);
+            material.SetTexture("_Receivers", surfaces);
+            material.SetVector("_Viewport", viewport);
+            material.SetVector("_Field", new Vector4(1 / extent.width, 1 / extent.height, ceiling, extent.width / width));
+            material.SetVector("_Sun", new Vector4(Mathf.Sin(a), Mathf.Cos(a), slope, elevation / 90));
+            material.SetVector("_Control", new Vector4(strength, fog, view, ridge));
+            var old = RenderTexture.active;
+            try { Graphics.Blit(heights, overlay, material); }
+            finally { RenderTexture.active = old; }
+
+            Handles.BeginGUI();
+            try
+            {
+                float scale = EditorGUIUtility.pixelsPerPoint;
+                GUI.DrawTexture(new Rect(0, 0, cam.pixelWidth / scale, cam.pixelHeight / scale), overlay,
+                    ScaleMode.StretchToFill, view == 0);
+            }
+            finally { Handles.EndGUI(); }
+        }
+    }
+}
