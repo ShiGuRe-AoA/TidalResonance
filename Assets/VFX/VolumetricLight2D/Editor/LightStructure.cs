@@ -1,0 +1,145 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.Tilemaps;
+
+namespace TidalResonance.Editor
+{
+    internal enum LightShape { Auto, Roof, Tree, Rock, Upright, Ignore }
+
+    // Coordinates in the unscaled source bounds, top left = (0, 0).
+    // Each roof knot stores x, the far edge and the near eave. The ridge
+    // is the segment joining both handles of the peak knot.
+    [Serializable]
+    internal sealed class RoofBand
+    {
+        public List<Vector3> knots = new List<Vector3>();
+        public int peak;
+        public float setback;
+
+        public bool Sample(float x, out float far, out float eave, out float slope)
+        {
+            far = eave = slope = 0;
+            if (knots.Count < 2 || x < knots[0].x || x > knots[knots.Count - 1].x) return false;
+            int j = 1;
+            while (j + 1 < knots.Count && knots[j].x < x) j++;
+            var a = knots[j - 1];
+            var b = knots[j];
+            float t = Mathf.InverseLerp(a.x, b.x, x);
+            far = Mathf.Lerp(a.y, b.y, t);
+            eave = Mathf.Lerp(a.z, b.z, t);
+            slope = (b.z - a.z) / Mathf.Max(.00001f, b.x - a.x);
+            return eave > far;
+        }
+    }
+
+    [Serializable]
+    internal sealed class StructureLines
+    {
+        public LightShape shape;
+        public List<Vector2> ground = new List<Vector2>();
+        public List<RoofBand> roofs = new List<RoofBand>();
+        public float height = 1;
+        public float thickness = 1;
+
+        public float Contact(float x)
+        {
+            if (ground.Count == 0) return 1;
+            for (int j = 1; j < ground.Count; j++)
+            {
+                var a = ground[j - 1];
+                var b = ground[j];
+                if (x <= b.x) return Mathf.Lerp(a.y, b.y, Mathf.InverseLerp(a.x, b.x, x));
+            }
+            return ground[ground.Count - 1].y;
+        }
+    }
+
+    // Only saved by the structure editor. No references to scene objects.
+    internal sealed class LightStructure : ScriptableObject
+    {
+        private const string Folder = "Assets/VFX/VolumetricLight2D/Editor";
+        [SerializeField] private string source;
+        [SerializeField] private StructureLines lines;
+        internal static event Action Changed;
+
+        internal static string Key(Sprite sprite)
+        {
+            if (!sprite || !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(sprite, out string guid, out long id)
+                || string.IsNullOrEmpty(guid)) return null;
+            return "sprite_" + guid + "_" + id;
+        }
+
+        // Exclude world placement and unused cell padding. Include actual
+        // tile graphics and transforms, so different arrangements never
+        // share a profile simply because they have the same object name.
+        internal static string Key(Tilemap map, bool existingOnly = false)
+        {
+            if (existingOnly && !HasProfiles) return null;
+            var text = new StringBuilder();
+            string prefix = null;
+            void Number(float v) => text.Append(',').Append(v.ToString("R", CultureInfo.InvariantCulture));
+            var anchor = map.tileAnchor;
+            Number(anchor.x); Number(anchor.y); Number(anchor.z);
+            if (map.layoutGrid)
+            {
+                var cell = map.layoutGrid.cellSize;
+                Number(cell.x); Number(cell.y);
+            }
+            var keys = new Dictionary<Sprite, string>();
+            Vector3Int? origin = null;
+            foreach (var p in map.cellBounds.allPositionsWithin)
+            {
+                var sprite = map.GetSprite(p);
+                if (!sprite) continue;
+                if (!keys.TryGetValue(sprite, out var key)) keys[sprite] = key = Key(sprite);
+                if (key == null) return null;
+                if (!origin.HasValue)
+                {
+                    // Skip unrelated terrain and water after the first tile.
+                    prefix = "map_" + Hash128.Compute(key) + "_";
+                    if (existingOnly && AssetDatabase.FindAssets(prefix, new[] { Folder + "/Profiles" }).Length == 0)
+                        return null;
+                    origin = p;
+                }
+                var d = p - origin.Value;
+                text.Append(d.x).Append(',').Append(d.y).Append(',').Append(d.z).Append(':').Append(key);
+                var matrix = map.GetTransformMatrix(p);
+                if (!matrix.isIdentity)
+                    for (int j = 0; j < 16; j++) Number(matrix[j]);
+                text.Append(';');
+            }
+            return origin.HasValue ? prefix + Hash128.Compute(text.ToString()) : null;
+        }
+
+        internal static bool HasProfiles => AssetDatabase.IsValidFolder(Folder + "/Profiles");
+        private static string PathFor(string key) => Folder + "/Profiles/" + key + ".asset";
+
+        internal static StructureLines Read(string key)
+        {
+            if (string.IsNullOrEmpty(key) || !HasProfiles) return null;
+            var asset = AssetDatabase.LoadAssetAtPath<LightStructure>(PathFor(key));
+            return asset ? asset.lines : null;
+        }
+
+        internal static void Write(string key, string label, StructureLines value)
+        {
+            if (string.IsNullOrEmpty(key)) throw new ArgumentException("需要已导入的素材。");
+            if (!AssetDatabase.IsValidFolder(Folder + "/Profiles"))
+                AssetDatabase.CreateFolder(Folder, "Profiles");
+            var asset = AssetDatabase.LoadAssetAtPath<LightStructure>(PathFor(key));
+            bool create = !asset;
+            if (create) asset = CreateInstance<LightStructure>();
+            else Undo.RecordObject(asset, "保存光影结构线");
+            asset.source = label;
+            asset.lines = JsonUtility.FromJson<StructureLines>(JsonUtility.ToJson(value));
+            if (create) AssetDatabase.CreateAsset(asset, PathFor(key));
+            EditorUtility.SetDirty(asset);
+            AssetDatabase.SaveAssetIfDirty(asset);
+            Changed?.Invoke();
+        }
+    }
+}

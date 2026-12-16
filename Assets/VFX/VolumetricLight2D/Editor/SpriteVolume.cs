@@ -1,0 +1,312 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using static UnityEngine.Mathf;
+
+namespace TidalResonance.Editor
+{
+    // One horizontal interval of world depth per covered sprite texel.
+    // Distances are source pixels, relative to Root. Positive depth is south.
+    internal sealed class SpriteVolume
+    {
+        internal struct Sample
+        {
+            internal float z, back, front;
+            internal Vector3 normal;
+        }
+
+        internal readonly RoofSilhouette Image;
+        internal readonly StructureLines Lines;
+        internal readonly Sample[] Data;
+        internal float Peak, MinDepth, MaxDepth;
+
+        internal SpriteVolume(RoofSilhouette image, StructureLines lines, float depth, float pitch)
+        {
+            Image = image;
+            Lines = lines;
+            Data = new Sample[image.W * image.H];
+            depth *= lines.thickness;
+            if (lines.shape == LightShape.Roof) Building(depth, pitch);
+            else
+            {
+                Rounded(depth);
+                Normals();
+                if (lines.shape == LightShape.Rock) RockFaces();
+            }
+            foreach (var s in Data)
+            {
+                Peak = Max(Peak, s.z);
+                MinDepth = Min(MinDepth, s.back);
+                MaxDepth = Max(MaxDepth, s.front);
+            }
+        }
+
+        private struct Plane
+        {
+            internal float far, eave, top, setback, depth, slope;
+        }
+
+        private void Building(float thickness, float pitch)
+        {
+            var a = Image;
+            // Ignore narrow overhangs when locating the wall plane. Steps
+            // at doors only change the bottom of the wall.
+            var floors = new List<int>();
+            for (int x = a.Left; x <= a.Right; x++) if (a.Last[x] >= 0) floors.Add(a.Last[x]);
+            floors.Sort();
+            int facade = floors[floors.Count / 2];
+            var planes = new List<Plane>();
+            var depths = new float[Lines.roofs.Count];
+            var faces = new int[depths.Length];
+            for (int k = 0; k < depths.Length; k++)
+            {
+                var b = Lines.roofs[k];
+                floors.Clear();
+                foreach (var v in b.knots) depths[k] = Max(depths[k], (v.z - v.y) * a.H);
+                for (int x = a.Left; x <= a.Right; x++)
+                    if (a.Last[x] >= 0 && b.Sample((x + .5f) / a.W, out _, out _, out _)) floors.Add(a.Last[x]);
+                floors.Sort();
+                faces[k] = floors.Count == 0 || b.setback > 0 ? facade : floors[floors.Count / 2];
+            }
+            for (int x = a.Left; x <= a.Right; x++)
+            {
+                if (a.Last[x] < 0) continue;
+                float u = (x + .5f) / a.W;
+                float offset = Lines.Contact(u) * a.H - .5f - a.Root;
+                planes.Clear();
+                float face = facade + offset, nearest = -1;
+                for (int k = 0; k < depths.Length; k++)
+                {
+                    var b = Lines.roofs[k];
+                    if (!b.Sample(u, out float far, out float eave, out float slope)) continue;
+                    float setback = b.setback * a.H;
+                    if (eave > nearest) { nearest = eave; face = faces[k] + offset; }
+                    float bias = 0, gradient = 0;
+                    if (b.peak > 0 && b.peak < b.knots.Count - 1)
+                    {
+                        float center = b.knots[b.peak].x;
+                        float edge = u < center ? b.knots[0].x : b.knots[b.knots.Count - 1].x;
+                        float rise = (pitch - .3f) * a.Span * .25f;
+                        bias = rise * InverseLerp(edge, center, u);
+                        gradient = rise / ((center - edge) * a.W);
+                    }
+                    planes.Add(new Plane {
+                        far = far * a.H, eave = eave * a.H, setback = setback, depth = depths[k],
+                        top = Max(0, faces[k] + offset - setback - eave * a.H + bias),
+                        slope = slope * a.H / a.W - gradient
+                    });
+                }
+                planes.Sort((p, q) => p.eave.CompareTo(q.eave));
+                float step = a.Last[x] + offset - face;
+                for (int y = a.First[x]; y <= a.Last[x]; y++)
+                {
+                    int i = y * a.W + x;
+                    if (!a.Has(i)) continue;
+                    ref Sample s = ref Data[i];
+                    int j = 0;
+                    while (j + 1 < planes.Count && y >= planes[j + 1].far) j++;
+                    var roof = planes.Count > 0 ? planes[j] : new Plane { far = a.First[x], eave = a.First[x], top = face - a.First[x] };
+                    bool bottom = j + 1 >= planes.Count;
+                    float ledge = bottom && step != 0 ? step * Clamp01(1 - (face + step - y) / (1.5f * Abs(step))) : 0;
+                    float origin = face - a.Root - roof.setback * thickness;
+                    s.front = origin + ledge - Max(0, roof.eave - y) * thickness;
+                    s.back = Min(s.front, origin - roof.depth * thickness);
+                    if (y < roof.eave)
+                    {
+                        s.z = roof.top;
+                        s.normal = new Vector3(roof.slope, 0, 1).normalized;
+                    }
+                    else
+                    {
+                        float floor = bottom ? face + ledge : planes[j + 1].far;
+                        s.z = Lerp(roof.top, bottom ? 0 : planes[j + 1].top, InverseLerp(roof.eave, floor, y));
+                        s.normal = Vector3.down;
+                    }
+                }
+            }
+        }
+
+        // Exact squared Euclidean distance transform. The extra transparent
+        // border also handles sprites that touch all four edges.
+        private float[] Distance()
+        {
+            int w = Image.W + 2, h = Image.H + 2, size = Max(w, h);
+            var d = new float[w * h];
+            var row = new float[size];
+            var sites = new int[size];
+            var cuts = new float[size + 1];
+            for (int i = 0; i < Data.Length; i++)
+                if (Image.Has(i)) d[(i / Image.W + 1) * w + i % Image.W + 1] = 1e7f;
+            void Sweep(int first, int stride, int n)
+            {
+                for (int j = 0; j < n; j++) row[j] = d[first + stride * j];
+                int k = 0;
+                sites[0] = 0; cuts[0] = float.NegativeInfinity; cuts[1] = float.PositiveInfinity;
+                for (int q = 1; q < n; q++)
+                {
+                    float split;
+                    while (true)
+                    {
+                        int v = sites[k];
+                        split = (row[q] + q * q - row[v] - v * v) / (2 * (q - v));
+                        if (split > cuts[k]) break;
+                        k--;
+                    }
+                    sites[++k] = q; cuts[k] = split; cuts[k + 1] = float.PositiveInfinity;
+                }
+                k = 0;
+                for (int q = 0; q < n; q++)
+                {
+                    while (cuts[k + 1] < q) k++;
+                    int v = sites[k];
+                    d[first + q * stride] = (q - v) * (q - v) + row[v];
+                }
+            }
+            for (int y = 0; y < h; y++) Sweep(y * w, 1, w);
+            for (int x = 0; x < w; x++) Sweep(x, w, h);
+            for (int i = 0; i < Data.Length; i++) d[i] = Sqrt(d[(i / Image.W + 1) * w + i % Image.W + 1]);
+            return d;
+        }
+
+        private void Rounded(float depth)
+        {
+            var a = Image;
+            var d = Distance();
+            float peak = 1;
+            for (int i = 0; i < Data.Length; i++) peak = Max(peak, d[i]);
+            int window = Max(1, RoundToInt(a.Span * .035f)), radius = Max(1, RoundToInt(a.Width * .14f));
+            var smooth = new float[a.W];
+            var ground = new float[a.W];
+            for (int x = a.Left; x <= a.Right; x++)
+            {
+                ground[x] = Lines.Contact((x + .5f) / a.W) * a.H - .5f;
+                if (Lines.shape != LightShape.Rock) continue;
+                float sum = 0, weight = 0;
+                for (int j = Max(0, x - radius); j <= Min(a.W - 1, x + radius); j++)
+                {
+                    if (a.Last[j] < 0) continue;
+                    float k = radius + 1 - Abs(x - j);
+                    sum += k * a.Last[j]; weight += k;
+                }
+                smooth[x] = sum / Max(1, weight);
+            }
+            for (int y = a.Top; y < a.H; y++)
+            {
+                if (a.RowRight[y] < 0) continue;
+                float center = 0, width = 0, total = 0;
+                for (int j = Max(a.Top, y - window); j <= Min(a.Root, y + window); j++)
+                {
+                    if (a.RowRight[j] < 0 || (y > a.Crown) != (j > a.Crown)) continue;
+                    float k = window + 1 - Abs(y - j);
+                    center += (a.RowLeft[j] + a.RowRight[j]) * .5f * k;
+                    width += (a.RowRight[j] - a.RowLeft[j] + 1) * .5f * k;
+                    total += k;
+                }
+                center /= Max(1, total); width /= Max(1, total);
+                for (int x = a.RowLeft[y]; x <= a.RowRight[y]; x++)
+                {
+                    int i = y * a.W + x;
+                    if (!a.Has(i)) continue;
+                    ref Sample s = ref Data[i];
+                    float delta = ground[x] - a.Root;
+                    if (Lines.shape == LightShape.Rock)
+                    {
+                        float rise = Max(0, a.Last[x] + delta - y);
+                        float t = Clamp01(rise / Max(1, (a.Last[x] - a.First[x]) * .65f));
+                        float bend = Clamp((smooth[x] - a.Last[x]) * SmoothStep(0, 1, t), -rise * .18f, rise * .18f);
+                        float full = Max(1, smooth[x] - a.First[x]);
+                        float v = Clamp01((rise + bend) / full), size = full * .36f * depth;
+                        float run = size * v * (1 - .52f * Clamp01((d[i] - 1) / Max(1, peak - 1)));
+                        float local = a.Last[x] + delta - a.Root + bend;
+                        s.front = local - run;
+                        s.back = local - size * (1 + Sqrt(1 - v * v));
+                        s.z = Max(0, rise + bend - run);
+                    }
+                    else
+                    {
+                        float rise = Max(0, ground[x] - y);
+                        float size = Min(d[i], a.Width * .12f);
+                        if (Lines.shape == LightShape.Tree)
+                        {
+                            float section = Sqrt(Max(0, width * width - (x - center) * (x - center)));
+                            size = y > a.Crown ? Sqrt((x - a.RowLeft[y] + .5f) * (a.RowRight[y] + .5f - x))
+                                : Min(section * .38f + d[i] * .65f, a.Width * .31f);
+                        }
+                        size *= depth;
+                        s.front = delta + size * Clamp01(rise / Max(1, a.Span * .18f));
+                        s.back = delta - size;
+                        s.z = rise + s.front - delta;
+                    }
+                }
+            }
+        }
+
+        // Surface position = (x, -front, z). Only connected, opaque
+        // neighbours contribute to the two tangents.
+        private void Normals()
+        {
+            int w = Image.W;
+            for (int i = 0; i < Data.Length; i++)
+            {
+                if (!Image.Has(i)) continue;
+                float dx = 0, dy = 0, zx = 0, zy = 0, wx = 0, wy = 0;
+                for (int v = -1; v <= 1; v++)
+                for (int u = -1; u <= 1; u++)
+                {
+                    int j = i + v * w + u, x = i % w + u;
+                    if ((uint)x >= w || (uint)j >= Data.Length || !Image.Has(j)) continue;
+                    if (u < 1 && x + 1 < w && Image.Has(j + 1))
+                    {
+                        float k = v == 0 ? 2 : 1;
+                        dx += k * (Data[j + 1].front - Data[j].front);
+                        zx += k * (Data[j + 1].z - Data[j].z);
+                        wx += k;
+                    }
+                    if (v < 1 && j + w < Data.Length && Image.Has(j + w))
+                    {
+                        float k = u == 0 ? 2 : 1;
+                        dy += k * (Data[j + w].front - Data[j].front);
+                        zy += k * (Data[j + w].z - Data[j].z);
+                        wy += k;
+                    }
+                }
+                dx /= Max(1, wx); zx /= Max(1, wx); dy /= Max(1, wy); zy /= Max(1, wy);
+                var n = new Vector3(zy * dx - dy * zx, zy, dy);
+                Data[i].normal = n.sqrMagnitude < 1e-10f ? Vector3.down : n.normalized;
+            }
+        }
+
+        private void RockFaces()
+        {
+            float sum = 0, square = 0, count = 0;
+            var raw = new Vector3[Data.Length];
+            float Tone(Color32 c) => (c.r + 2 * c.g + c.b) * .25f;
+            for (int i = 0; i < Data.Length; i++)
+            {
+                if (!Image.Has(i)) continue;
+                raw[i] = Data[i].normal;
+                float t = Tone(Image.Pixels[i]);
+                sum += t; square += t * t; count++;
+            }
+            float mean = sum / count, range = Max(28, Sqrt(Max(0, square / count - mean * mean)));
+            for (int i = 0; i < Data.Length; i++)
+            {
+                if (!Image.Has(i)) continue;
+                Vector3 n = default;
+                int samples = 0;
+                for (int v = -2; v <= 2; v++)
+                for (int u = -2; u <= 2; u++)
+                {
+                    int j = i + u + v * Image.W;
+                    if ((uint)(i % Image.W + u) >= Image.W || (uint)j >= Data.Length || !Image.Has(j)) continue;
+                    n += raw[j]; samples++;
+                }
+                float top = Clamp01((Tone(Image.Pixels[i]) - mean) / range);
+                n.x *= 1 - .65f * top;
+                n.y *= 1 - top;
+                n.z = Lerp(n.z, samples, top);
+                Data[i].normal = n.sqrMagnitude < 1e-10f ? Vector3.down : n.normalized;
+            }
+        }
+    }
+}

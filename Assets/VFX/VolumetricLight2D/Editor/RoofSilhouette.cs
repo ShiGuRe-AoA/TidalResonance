@@ -1,135 +1,99 @@
-using System.Collections.Generic;
+using System;
 using UnityEngine;
 using UnityEngine.Tilemaps;
+using Object = UnityEngine.Object;
 
 namespace TidalResonance.Editor
 {
-    // Captured once per scan, independent of the Scene camera and light.
-    // Use actual sprite mesh UVs, including sliced or atlas-packed textures.
+    // Source space uses downward rows, matching the HTML experiment. Keep
+    // colour for roof tracing, and threshold before measuring any bounds.
     internal sealed class RoofSilhouette
     {
-        private readonly int width, height;
-        private readonly byte[] coverage;
+        internal readonly int W, H, Left, Right, Top, Root, Crown, Span;
+        internal readonly int[] First, Last, RowLeft, RowRight;
+        internal readonly Color32[] Pixels;
+        internal int Width => Right - Left + 1;
 
-        internal readonly struct Span
+        internal RoofSilhouette(int w, int h, Color32[] pixels)
         {
-            public readonly int start, end;
-            public Span(int start, int end) { this.start = start; this.end = end; }
-        }
-
-        private readonly List<Span>[] columns;
-
-        // Normalized coordinates in the sprite's bounds. Each slice retains
-        // the foliage limits and the amount of leaf cover in that column.
-        internal readonly struct CrownSlice
-        {
-            public readonly float bottom, top, cover;
-            public CrownSlice(float bottom, float top, float cover)
-            {
-                this.bottom = bottom;
-                this.top = top;
-                this.cover = cover;
-            }
-        }
-
-        internal float RootY { get; private set; }
-        internal float TrunkX { get; private set; }
-        internal float TrunkWidth { get; private set; }
-        private CrownSlice[] crown;
-        internal CrownSlice Crown(int x) => crown[x];
-
-        private RoofSilhouette(Texture2D texture, bool tree)
-        {
-            width = texture.width;
-            height = texture.height;
-            coverage = new byte[width * height];
-            var pixels = texture.GetRawTextureData<Color32>();
-            for (int i = 0; i < pixels.Length; i++) coverage[i] = pixels[i].a;
-            if (tree)
-            {
-                MeasureTree();
-                return;
-            }
-
-            // Keep short openings (windows) inside a single solid volume.
-            // Separate large gaps, for example two structures on one Tilemap.
-            columns = new List<Span>[width];
-            int gap = Mathf.Max(1, height / 16);
-            for (int x = 0; x < width; x++)
-            {
-                int first = -1, last = -1;
-                for (int y = 0; y <= height; y++)
-                {
-                    if (y < height && coverage[x + y * width] != 0)
-                    {
-                        if (first < 0) first = y;
-                        last = y;
-                    }
-                    else if (first >= 0 && (y == height || y - last > gap))
-                    {
-                        (columns[x] ??= new List<Span>()).Add(new Span(first, last + 1));
-                        first = -1;
-                    }
-                }
-            }
-        }
-
-        private void MeasureTree()
-        {
-            // Ignore isolated low pixels. Estimate the trunk from the narrow
-            // rows below the first broad band of leaves, even on off-centre art.
-            var counts = new int[height];
+            W = w; H = h; Pixels = pixels;
+            First = new int[w]; Last = new int[w];
+            RowLeft = new int[h]; RowRight = new int[h];
+            Array.Fill(First, h); Array.Fill(Last, -1);
+            Array.Fill(RowLeft, w); Array.Fill(RowRight, -1);
+            RemoveNoise();
+            Left = w; Right = -1; Top = h;
             int widest = 0;
-            for (int y = 0; y < height; y++)
+            var counts = new int[h];
+            for (int i = 0; i < pixels.Length; i++)
             {
-                for (int x = 0; x < width; x++)
-                    if (coverage[x + y * width] != 0) counts[y]++;
-                widest = Mathf.Max(widest, counts[y]);
+                if (!Has(i)) continue;
+                int x = i % w, y = i / w;
+                First[x] = Math.Min(First[x], y);
+                Last[x] = y;
+                RowLeft[y] = Math.Min(RowLeft[y], x);
+                RowRight[y] = x;
+                Left = Math.Min(x, Left); Right = Math.Max(x, Right);
+                Top = Math.Min(y, Top);
+                widest = Math.Max(widest, ++counts[y]);
             }
-            crown = new CrownSlice[width];
+            Root = -1;
             if (widest == 0) return;
-            int root = 0;
-            while (counts[root] < widest * .035f) root++;
-            int start = root;
-            while (counts[start] < widest * .24f) start++;
-            int trunkPixels = 0;
-            float sum = 0;
-            for (int y = root; y < start; y++)
-            {
-                for (int x = 0; x < width; x++)
-                {
-                    if (coverage[x + y * width] == 0) continue;
-                    sum += x + .5f;
-                    trunkPixels++;
-                }
-            }
-            RootY = Fraction(root);
-            TrunkX = trunkPixels > 0 ? sum / (trunkPixels * width) : .5f;
-            TrunkWidth = trunkPixels > 0 ? (float)trunkPixels / ((start - root) * width) : 0;
-
-            for (int x = 0; x < width; x++)
-            {
-                int low = height, high = 0, count = 0;
-                for (int y = start; y < height; y++)
-                {
-                    if (coverage[x + y * width] == 0) continue;
-                    low = Mathf.Min(low, y);
-                    high = y + 1;
-                    count++;
-                }
-                if (count > 0) crown[x] = new CrownSlice(Fraction(low), Fraction(high), Fraction(count));
-            }
+            Root = h - 1;
+            while (counts[Root] < widest * .035f) Root--;
+            Crown = Root;
+            while (counts[Crown] < widest * .24f) Crown--;
+            Span = Math.Max(1, Root - Top);
         }
 
-        internal int Column(float u) => Mathf.FloorToInt(u * width);
-        internal List<Span> Spans(int x) => x >= 0 && x < width ? columns[x] : null;
-        internal float Fraction(int row) => (float)row / height;
+        internal bool Has(int i) => Pixels[i].a >= 128;
 
-        internal bool Contains(int x, float v)
+        private void RemoveNoise()
         {
-            int row = Mathf.FloorToInt(v * height);
-            return x >= 0 && x < width && row >= 0 && row < height && coverage[x + row * width] != 0;
+            var seen = new bool[Pixels.Length];
+            var queue = new int[Pixels.Length];
+            for (int i = 0; i < Pixels.Length; i++)
+            {
+                if (seen[i] || !Has(i)) continue;
+                seen[i] = true;
+                queue[0] = i;
+                int n = 1;
+                for (int k = 0; k < n; k++)
+                {
+                    int j = queue[k], x = j % W;
+                    for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        int t = j + dy * W + dx;
+                        if ((uint)(x + dx) >= W || (uint)t >= Pixels.Length || seen[t] || !Has(t)) continue;
+                        seen[t] = true;
+                        queue[n++] = t;
+                    }
+                }
+                if (n < 5) for (int j = 0; j < n; j++) Pixels[queue[j]].a = 0;
+            }
         }
+
+        internal static bool MapBounds(Tilemap map, out Bounds bounds)
+        {
+            bounds = default;
+            var cells = map.cellBounds;
+            if ((long)cells.size.x * cells.size.y * cells.size.z > 100000) return false;
+            bool found = false;
+            foreach (var p in cells.allPositionsWithin)
+            {
+                if (!map.GetSprite(p)) continue;
+                if (!found) bounds = new Bounds(map.CellToWorld(p), Vector3.zero);
+                found = true;
+                bounds.Encapsulate(map.CellToWorld(p));
+                bounds.Encapsulate(map.CellToWorld(p + Vector3Int.right));
+                bounds.Encapsulate(map.CellToWorld(p + Vector3Int.up));
+                bounds.Encapsulate(map.CellToWorld(p + Vector3Int.right + Vector3Int.up));
+            }
+            return found && bounds.size.x > .0001f && bounds.size.y > .0001f;
+        }
+
+        internal const string ShaderPath = "Assets/VFX/VolumetricLight2D/Editor/HeightLightPreview.shader";
 
         private static Matrix4x4 CellMatrix(Tilemap map, Vector3Int cell)
         {
@@ -138,12 +102,15 @@ namespace TidalResonance.Editor
                 * map.orientationMatrix * map.GetTransformMatrix(cell);
         }
 
-        internal static RoofSilhouette Capture(Renderer renderer, Bounds bounds, Material material, bool tree)
+        internal static RoofSilhouette Capture(Tilemap map, Bounds bounds, Material material, Sprite source = null, SpriteRenderer instance = null)
         {
-            var sr = renderer as SpriteRenderer;
-            var map = sr ? null : renderer.GetComponent<Tilemap>();
-            Sprite reference = sr ? sr.sprite : null;
-            Matrix4x4 basis = renderer.localToWorldMatrix;
+            Sprite reference = source;
+            Matrix4x4 basis = Matrix4x4.identity;
+            if (instance)
+            {
+                var flip = new Vector3(instance.flipX ? -1 : 1, instance.flipY ? -1 : 1, 1);
+                basis = instance.localToWorldMatrix * Matrix4x4.Scale(flip);
+            }
             if (map)
             {
                 foreach (var cell in map.cellBounds.allPositionsWithin)
@@ -172,13 +139,7 @@ namespace TidalResonance.Editor
                 RenderTexture.active = target;
                 GL.Clear(false, true, Color.clear);
                 GL.LoadOrtho();
-                // Some tree sprites include a translucent painted contact shadow.
-                material.SetFloat("_MaskCutoff", tree ? .5f : .2f);
-                if (sr)
-                {
-                    Vector3 flip = new Vector3(sr.flipX ? -1 : 1, sr.flipY ? -1 : 1, 1);
-                    Draw(sr.sprite, sr.localToWorldMatrix * Matrix4x4.Scale(flip), sr.color.a, bounds, material);
-                }
+                if (source) Draw(source, basis, 1, bounds, material);
                 else
                 {
                     foreach (var cell in map.cellBounds.allPositionsWithin)
@@ -190,7 +151,15 @@ namespace TidalResonance.Editor
                 }
                 readback = new Texture2D(w, h, TextureFormat.RGBA32, false, true);
                 readback.ReadPixels(new Rect(0, 0, w, h), 0, 0, false);
-                return new RoofSilhouette(readback, tree);
+                var pixels = readback.GetPixels32();
+                for (int y = 0; y < h / 2; y++)
+                    for (int x = 0; x < w; x++)
+                    {
+                        int i = y * w + x, k = (h - y - 1) * w + x;
+                        (pixels[i], pixels[k]) = (pixels[k], pixels[i]);
+                    }
+                var image = new RoofSilhouette(w, h, pixels);
+                return image.Root >= 0 ? image : null;
             }
             finally
             {

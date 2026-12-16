@@ -4,6 +4,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
     {
         _MainTex ("World height field", 2D) = "black" {}
         _Receivers ("Projected surfaces", 2D) = "black" {}
+        _Normals ("World normals", 2D) = "gray" {}
         _Owners ("Solid and canopy owners", 2D) = "black" {}
     }
     SubShader
@@ -17,7 +18,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #pragma fragment frag
             #include "UnityCG.cginc"
 
-            sampler2D _MainTex, _Receivers, _Owners;
+            sampler2D _MainTex, _Receivers, _Owners, _Normals;
             float4 _Viewport; // origin and size inside the padded height field
             float4 _Field;    // inverse world size, max height, world units per texel
             float4 _Sun;      // direction towards sun, elevation slope, normalized angle
@@ -71,17 +72,23 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     return float4(height.xxx, 1);
                 }
 
+                // The isolated shadow view includes the footprint hidden
+                // behind sprites, matching the HTML ground projection.
+                if (_Control.z == 7)
+                {
+                    float ground = Visibility(uv, 0, 384, 0);
+                    return float4(ground.xxx, 1);
+                }
+
                 float4 receiver = tex2D(_Receivers, input.uv);
                 float2 baseUV = uv - float2(0, receiver.g * _Field.y);
                 float z = receiver.r;
+                float3 N = tex2D(_Normals, input.uv).xyz * 2 - 1;
+                if (_Control.z == 5) return float4(receiver.a > 0 ? N * .5 + .5 : float3(0,0,0), 1);
+                if (_Control.z == 6) return float4((z / _Field.z).xxx, 1);
                 float lit = Visibility(baseUV, z, 384, receiver.a);
-                // Roof faces south on the visible half. The strip above the
-                // foundation is a wall, so it cannot receive northern sunlight.
                 float3 L = normalize(float3(_Sun.xy, _Sun.z));
-                if (receiver.b > 0)
-                    lit *= saturate(dot(L, normalize(float3(0, -receiver.b, 1))));
-                else if (receiver.b < -.5)
-                    lit *= saturate(-L.y);
+                if (receiver.a > 0) lit *= saturate(dot(L, normalize(N)));
                 if (_Control.z == 2) return float4(lit.xxx, 1);
 
                 float air = 0;
@@ -124,12 +131,16 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #include "UnityCG.cginc"
 
             sampler2D _MaskSprite;
-            float _MaskAlpha, _MaskCutoff;
+            float _MaskAlpha;
             half4 mask(v2f_img input) : SV_Target
             {
-                float alpha = tex2D(_MaskSprite, input.uv).a;
-                clip(min(alpha - _MaskCutoff, alpha * _MaskAlpha - .2));
-                return half4(1,1,1,1);
+                float4 pixel = tex2D(_MaskSprite, input.uv);
+                clip(min(pixel.a - .5, pixel.a * _MaskAlpha - .2));
+                // Match HTML palette bins even in a linear-colour project.
+                #ifndef UNITY_COLORSPACE_GAMMA
+                pixel.rgb = LinearToGammaSpace(pixel.rgb);
+                #endif
+                return pixel;
             }
             ENDCG
         }
