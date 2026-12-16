@@ -13,12 +13,11 @@ namespace TidalResonance.Editor
         private static readonly GUIContent AmbientLabel = new GUIContent("环境亮度", "全阴影时保留的原画比例，散射单独计算。");
         private static readonly GUIContent SkyLabel = new GUIContent("天空补光", "朝上的表面额外保留的原画比例，地面按朝上处理。");
         private static readonly GUIContent TintLabel = new GUIContent("阴影颜色");
-        private static readonly string[] ColorModes = { "原版混合", "OKLab 双色", "OKLab 三色" };
-        private static readonly string[] Stops = { "阴影", "过渡", "亮部" };
-        private static readonly string[] Endpoints = { "阴影", "亮部" };
+        private static readonly string[] ColorModes = { "原版混合", "双色", "三色" };
+        private static readonly GUIContent MidLabel = new GUIContent("过渡颜色");
+        private static readonly GUIContent LightLabel = new GUIContent("亮部颜色");
         private static readonly GUIContent InkLabel = new GUIContent("保留暗纹", "按已识别物体的原画亮度降低暗部染色量，保留线条和纹理。");
         private static readonly GUIContent GradientLabel = new GUIContent("连续渐变比例", "0 保留分段明暗，1 完全连续。中间值混合两条受光曲线，不影响投影柔化。");
-        private static readonly GUIContent StopLabel = new GUIContent("色标", "用取色器或下方 OKLCH 滑条修改，超出色域时降低彩度。");
         private static readonly Color DefaultShadow = new Color32(0x59, 0x65, 0x87, 255);
         private static readonly Color DefaultMid = new Color32(0xda, 0x93, 0x83, 255);
         private static readonly Color DefaultLight = new Color32(0xff, 0xe6, 0x9b, 255);
@@ -49,7 +48,7 @@ namespace TidalResonance.Editor
         private float direction = 310, elevation = 32, strength = .62f, softness = .5f, fog = .48f;
         private float ambient = .35f, skyFill = .15f;
         private Color shadowColor = DefaultShadow, midColor = DefaultMid, lightColor = DefaultLight;
-        private int colorMode = 2, selectedStop = 1;
+        private int colorMode = 2;
         private bool preserveInk = true, showRamp, rampDirty = true;
         private float gradientBlend;
         private float low = .35f, high = .7f, transition = .2f, lightTint = .17f;
@@ -200,10 +199,13 @@ namespace TidalResonance.Editor
             EditorGUILayout.EndHorizontal();
             if (!showRamp) return;
 
-            bool three = colorMode == 2;
             lightTint = EditorGUILayout.Slider("亮部染色", lightTint, 0, .6f);
             preserveInk = EditorGUILayout.Toggle(InkLabel, preserveInk);
             EditorGUI.BeginChangeCheck();
+            shadowColor = EditorGUILayout.ColorField(TintLabel, shadowColor, true, false, false);
+            if (colorMode == 2)
+                midColor = EditorGUILayout.ColorField(MidLabel, midColor, true, false, false);
+            lightColor = EditorGUILayout.ColorField(LightLabel, lightColor, true, false, false);
             gradientBlend = EditorGUILayout.Slider(GradientLabel, gradientBlend, 0, 1);
             using (new EditorGUI.DisabledScope(gradientBlend >= 1f))
             {
@@ -213,24 +215,6 @@ namespace TidalResonance.Editor
                 transition = EditorGUILayout.Slider("过渡宽度", Mathf.Min(transition, limit), .01f, limit);
             }
             if (EditorGUI.EndChangeCheck()) rampDirty = true;
-            selectedStop = GUILayout.Toolbar(Mathf.Min(selectedStop, three ? 2 : 1), three ? Stops : Endpoints);
-            int stop = !three && selectedStop == 1 ? 2 : selectedStop;
-            Color color = stop == 0 ? shadowColor : stop == 1 ? midColor : lightColor;
-            EditorGUI.BeginChangeCheck();
-            color = EditorGUILayout.ColorField(StopLabel, color, true, false, false);
-            Vector3 lch = LightRamp.ToLch(color);
-            EditorGUI.BeginChangeCheck();
-            lch.x = EditorGUILayout.Slider("明度 L", lch.x, 0, 1);
-            lch.y = EditorGUILayout.Slider("彩度 C", lch.y, 0, .32f);
-            lch.z = EditorGUILayout.Slider("色相 H", lch.z, 0, 360);
-            if (EditorGUI.EndChangeCheck()) color = LightRamp.FromLch(lch);
-            if (EditorGUI.EndChangeCheck())
-            {
-                if (stop == 0) shadowColor = color;
-                else if (stop == 1) midColor = color;
-                else lightColor = color;
-                rampDirty = true;
-            }
             if (GUILayout.Button("恢复默认色阶"))
             {
                 shadowColor = DefaultShadow;

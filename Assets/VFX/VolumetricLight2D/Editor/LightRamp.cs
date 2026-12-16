@@ -59,19 +59,6 @@ namespace TidalResonance.Editor
 
         private static bool Fits(Color c) => c.r >= 0 && c.g >= 0 && c.b >= 0 && c.maxColorComponent <= 1;
 
-        internal static Vector3 ToLch(Color srgb)
-        {
-            Vector3 v = ToLab(srgb);
-            return new Vector3(v.x, Mathf.Sqrt(v.y*v.y + v.z*v.z),
-                Mathf.Repeat(Mathf.Atan2(v.z, v.y) * Mathf.Rad2Deg, 360));
-        }
-
-        internal static Color FromLch(Vector3 lch)
-        {
-            float angle = lch.z * Mathf.Deg2Rad;
-            return InGamut(new Vector3(lch.x, lch.y * Mathf.Cos(angle), lch.y * Mathf.Sin(angle))).gamma;
-        }
-
         private static float Step(float x, float center, float width)
         {
             float f = Mathf.Clamp01((x - center) / width + .5f);
@@ -82,7 +69,7 @@ namespace TidalResonance.Editor
         internal static void Build(Color[] pixels, Color shadow, Color middle, Color highlight,
             bool three, float gradientBlend, float low, float high, float width)
         {
-            Vector3 a = ToLab(shadow), b = ToLab(middle), c = ToLab(highlight);
+            Vector3 a = ToLab(shadow), b = three ? ToLab(middle) : default, c = ToLab(highlight);
             bool gamma = QualitySettings.activeColorSpace == ColorSpace.Gamma;
             for (int i = 0; i < pixels.Length; i++)
             {
