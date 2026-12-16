@@ -75,6 +75,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #pragma fragment frag
 
             sampler2D _ShadowMask, _AirMask;
+            float2 _Fill;       // ambient floor, additional upward-facing fill
+            float3 _ShadowTint;
 
             float Shadow(float2 uv, float2 start, float z, float owner)
             {
@@ -112,15 +114,23 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
 
                 float lit = Shadow(input.uv, baseUV, z, receiver.a);
                 float3 L = normalize(float3(_Sun.xy, _Sun.z));
-                if (receiver.a > 0) lit *= saturate(dot(L, normalize(N)));
+                // Ground has no stored normal. Preserve its direct visibility
+                // and use an upward normal for the sky term only.
+                if (receiver.a > 0)
+                {
+                    N = normalize(N);
+                    lit *= saturate(dot(L, N));
+                }
+                else N = float3(0, 0, 1);
                 if (_Control.z == 2) return float4(lit.xxx, 1);
 
                 // Straight-alpha Scene view overlay. The original scene color
                 // and all renderer materials are untouched.
-                float dark = (1 - lit) * _Control.x;
+                float fill = saturate(_Fill.x + _Fill.y * saturate(N.z));
+                float dark = (1 - lit) * _Control.x * (1 - fill);
                 float bright = saturate(air * .38 + lit * .055);
                 float alpha = dark * (1 - bright) + bright;
-                float3 color = lerp(float3(.034,.052,.11) * dark, sunColor, bright);
+                float3 color = lerp(_ShadowTint * dark, sunColor, bright);
                 return float4(color / max(.0001, alpha), alpha);
             }
             ENDCG

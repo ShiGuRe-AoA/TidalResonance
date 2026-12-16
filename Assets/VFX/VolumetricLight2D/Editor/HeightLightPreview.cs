@@ -10,6 +10,9 @@ namespace TidalResonance.Editor
     {
         private static readonly string[] Views = { "合成", "地面高度", "表面受光", "空气散射", "原图", "世界法线", "表面高度", "仅投影" };
         internal static readonly string[] Shapes = { "自动识别", "建筑", "树冠", "岩石", "直立角色", "忽略" };
+        private static readonly GUIContent AmbientLabel = new GUIContent("环境亮度", "全阴影时保留的原画比例，散射单独计算。");
+        private static readonly GUIContent SkyLabel = new GUIContent("天空补光", "朝上的表面额外保留的原画比例，地面按朝上处理。");
+        private static readonly GUIContent TintLabel = new GUIContent("阴影颜色");
 
         private struct Proxy
         {
@@ -35,6 +38,8 @@ namespace TidalResonance.Editor
         private Rect extent;
         private int view, width, height;
         private float direction = 310, elevation = 32, strength = .62f, softness = .5f, fog = .48f;
+        private float ambient = .35f, skyFill = .15f;
+        private Color shadowColor = new Color32(0x59, 0x65, 0x87, 255);
         private float heightScale = 1, ridge = .3f, thickness = .85f, selectionScale = 1;
         private LightShape selectedShape;
         private bool dirty = true, rebake = true, enabledPreview = true;
@@ -49,7 +54,7 @@ namespace TidalResonance.Editor
         private static void Open()
         {
             var window = GetWindow<HeightLightPreview>("光影预览");
-            window.minSize = new Vector2(380, 475);
+            window.minSize = new Vector2(380, 535);
             window.Show();
         }
 
@@ -120,6 +125,9 @@ namespace TidalResonance.Editor
             elevation = EditorGUILayout.Slider("太阳高度角", elevation, 15, 90);
             strength = EditorGUILayout.Slider("投影强度", strength, 0, 1);
             softness = EditorGUILayout.Slider("投影柔化", softness, 0, 1);
+            ambient = EditorGUILayout.Slider(AmbientLabel, ambient, 0, 1);
+            skyFill = EditorGUILayout.Slider(SkyLabel, skyFill, 0, 1);
+            shadowColor = EditorGUILayout.ColorField(TintLabel, shadowColor, true, false, false);
             fog = EditorGUILayout.Slider("空气散射", fog, 0, 1);
             if (EditorGUI.EndChangeCheck()) SceneView.RepaintAll();
 
@@ -479,6 +487,12 @@ namespace TidalResonance.Editor
             bool soften = softness > 0 && (view == 0 || view == 2 || view == 7);
             bool scatter = fog > 0 && (view == 0 || view == 3);
             material.SetVector("_Control", new Vector4(strength, fog, view, soften ? softness : 0));
+            if (view == 0)
+            {
+                material.SetVector("_Fill", new Vector4(ambient, skyFill, 0, 0));
+                material.SetVector("_ShadowTint", QualitySettings.activeColorSpace == ColorSpace.Linear
+                    ? shadowColor.linear : shadowColor);
+            }
             // Keep receiver IDs exact in both filters, including large scenes.
             var format = surfaces.format == TextureFormat.RGBAFloat
                 ? RenderTextureFormat.ARGBFloat : RenderTextureFormat.ARGBHalf;
