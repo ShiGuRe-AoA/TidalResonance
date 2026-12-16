@@ -36,12 +36,33 @@ namespace TidalResonance.Editor
         }
     }
 
+    // Horizontal strokes in source space. Keep left/right separate so the
+    // wall between disjoint segments is never implicitly constrained.
+    [Serializable]
+    internal struct LevelSegment
+    {
+        public float left, right, y;
+
+        internal int Row(int height) => Mathf.Clamp(Mathf.FloorToInt(y * height), 0, height - 1);
+        internal bool Covers(float x) => x >= left && x < right;
+    }
+
+    [Serializable]
+    internal sealed class HeightGroup
+    {
+        // Shared vertical distance in fractions of source height, before
+        // preview/instance scale. Depth is derived, never stored per object.
+        public float height;
+        public List<LevelSegment> segments = new List<LevelSegment>();
+    }
+
     [Serializable]
     internal sealed class StructureLines
     {
         public LightShape shape;
         public List<Vector2> ground = new List<Vector2>();
         public List<RoofBand> roofs = new List<RoofBand>();
+        public List<HeightGroup> levels = new List<HeightGroup>();
         public float height = 1;
         public float thickness = 1;
 

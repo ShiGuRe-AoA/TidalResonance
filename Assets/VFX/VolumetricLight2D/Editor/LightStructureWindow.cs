@@ -19,6 +19,19 @@ namespace TidalResonance.Editor
         private int active, node = -1, handle, channel;
         private bool dragging;
         private string warning;
+        private bool levelMode;
+        private int groupIndex, segmentIndex = -1;
+        private Vector2 dragStart;
+        private LevelSegment pending;
+        private string levelHint;
+
+        private void ResetSelection()
+        {
+            lines.levels ??= new List<HeightGroup>();
+            active = 0; node = -1; dragging = false;
+            groupIndex = 0; segmentIndex = -1; levelHint = null;
+            if (lines.shape != LightShape.Roof) levelMode = false;
+        }
 
         [MenuItem("Tools/Tidal Resonance/光影结构线")]
         internal static void Open()
@@ -99,7 +112,7 @@ namespace TidalResonance.Editor
                 hasUnsavedChanges = false;
             }
             warning = null;
-            active = 0; node = -1; dragging = false;
+            ResetSelection();
             history.Clear();
             DestroyImmediate(art);
             art = Texture(image.Pixels);
@@ -157,7 +170,8 @@ namespace TidalResonance.Editor
                 direction.z /= lines.height;
                 var n = direction.normalized * .5f + Vector3.one * .5f;
                 float z = s.z / Mathf.Max(.001f, volume.Peak);
-                pixels[i] = channel == 1 ? new Color(z,z,z) : new Color(n.x,n.y,n.z);
+                if (channel == 3) z = Mathf.InverseLerp(volume.MinDepth, volume.MaxDepth, s.front);
+                pixels[i] = channel == 2 ? new Color(n.x,n.y,n.z) : new Color(z,z,z);
             }
             debug = Texture(pixels);
         }
@@ -175,7 +189,7 @@ namespace TidalResonance.Editor
             if (warning != null) EditorGUILayout.HelpBox(warning, MessageType.Warning);
             else if (art && source) EditorGUILayout.LabelField($"{source.name}   {image.W} × {image.H}    " +
                 (source is Tilemap ? "同图案 Tilemap 共享" : "同一 Sprite 共享") +
-                (hasUnsavedChanges ? "    ·    未保存" : ""), EditorStyles.miniLabel);
+                (channel == 3 ? "    ·    纵深黑远白近" : "") + (hasUnsavedChanges ? "    ·    未保存" : ""), EditorStyles.miniLabel);
             if (!art || image == null) return;
 
             EditorGUILayout.BeginHorizontal();
@@ -185,19 +199,48 @@ namespace TidalResonance.Editor
             {
                 Record();
                 lines = RoofTrace.Estimate(image, (LightShape)(type + 1));
-                active = 0; node = -1; UpdateDebug();
+                ResetSelection(); UpdateDebug();
             }
-            int mode = GUILayout.Toolbar(channel, new[] { "原画", "表面高度", "世界法线" });
+            int mode = GUILayout.Toolbar(channel, new[] { "原画", "表面高度", "世界法线", "纵深" });
             if (mode != channel) { channel = mode; UpdateDebug(); }
             using (new EditorGUI.DisabledScope(history.Count == 0))
                 if (GUILayout.Button("撤销"))
                 {
                     lines = JsonUtility.FromJson<StructureLines>(history.Pop());
-                    active = 0; node = -1; hasUnsavedChanges = true; UpdateDebug();
+                    ResetSelection(); hasUnsavedChanges = true; UpdateDebug();
                 }
             if (GUILayout.Button("保存并应用")) SaveChanges();
             EditorGUILayout.EndHorizontal();
 
+            if (lines.shape == LightShape.Roof)
+                levelMode = GUILayout.Toolbar(levelMode ? 1 : 0, new[] { "屋顶与接地", "等高约束" }) == 1;
+            if (levelMode) DrawLevelTools();
+            else DrawRoofTools();
+
+            float scale = EditorGUILayout.Slider("高度倍率", lines.height, .25f, 2.5f);
+            float thickness = EditorGUILayout.Slider("体积厚度倍率", lines.thickness, .1f, 2);
+            if (scale != lines.height || thickness != lines.thickness)
+            {
+                Record(); lines.height = scale; lines.thickness = thickness; UpdateDebug();
+            }
+            if (!levelMode && Selected != null)
+            {
+                float setback = EditorGUILayout.Slider("屋顶向后偏移", Selected.setback, 0, .8f);
+                if (setback != Selected.setback) { Record(); Selected.setback = setback; UpdateDebug(); }
+            }
+            if (!levelMode) EditorGUILayout.LabelField("选择线组后拖动控制点。屋顶上边为远端，下边为屋檐，竖线为屋脊。", EditorStyles.miniLabel);
+            var area = GUILayoutUtility.GetRect(100, 100, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
+            float zoom = Mathf.Min((area.width - 24) / image.W, (area.height - 24) / image.H);
+            if (zoom <= 0) return;
+            var rect = new Rect(Vector2.zero, new Vector2(image.W, image.H) * zoom) { center = area.center };
+            EditorGUI.DrawRect(area, new Color(.09f,.10f,.12f));
+            GUI.DrawTexture(rect, channel == 0 ? art : debug);
+            if (levelMode) DrawLevelLines(rect);
+            else DrawLines(rect);
+        }
+
+        private void DrawRoofTools()
+        {
             EditorGUILayout.BeginHorizontal();
             var labels = new string[lines.roofs.Count + 1];
             labels[0] = "接地线";
@@ -221,26 +264,183 @@ namespace TidalResonance.Editor
             using (new EditorGUI.DisabledScope(node <= 0 || node + 1 >= count || Selected?.peak == node))
                 if (GUILayout.Button("删除点")) EditNode(false);
             EditorGUILayout.EndHorizontal();
+        }
 
-            float scale = EditorGUILayout.Slider("高度倍率", lines.height, .25f, 2.5f);
-            float thickness = EditorGUILayout.Slider("体积厚度倍率", lines.thickness, .1f, 2);
-            if (scale != lines.height || thickness != lines.thickness)
+        private HeightGroup Group => groupIndex < lines.levels.Count ? lines.levels[groupIndex] : null;
+
+        private void DrawLevelTools()
+        {
+            var labels = new string[lines.levels.Count + 1];
+            for (int i = 0; i < lines.levels.Count; i++)
+                labels[i] = $"H{i + 1}  ·  {lines.levels[i].segments.Count} 段";
+            labels[lines.levels.Count] = "+ 新等高组";
+            EditorGUILayout.BeginHorizontal();
+            int choice = EditorGUILayout.Popup(groupIndex, labels);
+            if (choice != groupIndex) { groupIndex = choice; segmentIndex = -1; levelHint = null; }
+            using (new EditorGUI.DisabledScope(segmentIndex < 0))
+                if (GUILayout.Button("删除线段", GUILayout.Width(88))) RemoveLevel(false);
+            using (new EditorGUI.DisabledScope(Group == null))
+                if (GUILayout.Button("删除整组", GUILayout.Width(88))) RemoveLevel(true);
+            EditorGUILayout.EndHorizontal();
+
+            var group = Group;
+            using (new EditorGUI.DisabledScope(group == null))
             {
-                Record(); lines.height = scale; lines.thickness = thickness; UpdateDebug();
+                EditorGUI.BeginChangeCheck();
+                float height = EditorGUILayout.Slider("组高度（原图像素）", (group?.height ?? 0) * image.H, 0, image.H);
+                if (EditorGUI.EndChangeCheck() && group != null)
+                {
+                    Record();
+                    group.height = height / image.H;
+                    UpdateDebug();
+                }
             }
-            if (Selected != null)
+            string info = "横拖空白处添加水平段，首段初始化组高度。拖线移动，拖端点调整宽度。";
+            if (segmentIndex >= 0)
             {
-                float setback = EditorGUILayout.Slider("屋顶向后偏移", Selected.setback, 0, .8f);
-                if (setback != Selected.setback) { Record(); Selected.setback = setback; UpdateDebug(); }
+                int delta = group.segments[segmentIndex].Row(image.H) - group.segments[0].Row(image.H);
+                string depth = delta == 0 ? "与首段同深" : $"比首段向{(delta > 0 ? "前" : "后")} {Mathf.Abs(delta)} px";
+                info = $"H{groupIndex + 1} 第 {segmentIndex + 1} 段 · {depth}。横拖空白处继续添加同组线段。";
             }
-            EditorGUILayout.LabelField("选择线组后拖动控制点。屋顶上边为远端，下边为屋檐，竖线为屋脊。", EditorStyles.miniLabel);
-            var area = GUILayoutUtility.GetRect(100, 100, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
-            float zoom = Mathf.Min((area.width - 24) / image.W, (area.height - 24) / image.H);
-            if (zoom <= 0) return;
-            var rect = new Rect(Vector2.zero, new Vector2(image.W, image.H) * zoom) { center = area.center };
-            EditorGUI.DrawRect(area, new Color(.09f,.10f,.12f));
-            GUI.DrawTexture(rect, channel == 0 ? art : debug);
-            DrawLines(rect);
+            EditorGUILayout.LabelField(levelHint ?? info, EditorStyles.miniLabel);
+        }
+
+        private void RemoveLevel(bool whole)
+        {
+            Record();
+            if (!whole) Group.segments.RemoveAt(segmentIndex);
+            if (whole || Group.segments.Count == 0)
+            {
+                lines.levels.RemoveAt(groupIndex);
+                groupIndex = Mathf.Max(0, Mathf.Min(groupIndex, lines.levels.Count - 1));
+            }
+            segmentIndex = -1;
+            levelHint = null;
+            UpdateDebug();
+        }
+
+        private void CommitSegment(LevelSegment line)
+        {
+            int row = line.Row(image.H), sample = -1;
+            float center = (line.left + line.right) * .5f * image.W;
+            for (int x = image.Left; x <= image.Right; x++)
+            {
+                if (!line.Covers((x + .5f) / image.W) || row >= image.Last[x] || !image.Has(row * image.W + x)) continue;
+                if (sample < 0 || Mathf.Abs(x + .5f - center) < Mathf.Abs(sample + .5f - center)) sample = x;
+            }
+            if (sample < 0)
+            {
+                levelHint = "线段需穿过接地像素上方的可见区域。";
+                return;
+            }
+            foreach (var other in lines.levels)
+            {
+                for (int i = 0; i < other.segments.Count; i++)
+                {
+                    if (other == Group && i == segmentIndex) continue;
+                    var s = other.segments[i];
+                    if (row == s.Row(image.H) && line.left < s.right && line.right > s.left)
+                    {
+                        levelHint = "同一行已有重叠线段，请调整位置或宽度。";
+                        return;
+                    }
+                }
+            }
+            Record();
+            if (Group == null)
+            {
+                var volume = new SpriteVolume(image, lines, .85f, .3f);
+                lines.levels.Add(new HeightGroup { height = volume.Data[row * image.W + sample].z / image.H });
+            }
+            if (segmentIndex < 0)
+            {
+                segmentIndex = Group.segments.Count;
+                Group.segments.Add(line);
+            }
+            else Group.segments[segmentIndex] = line;
+            levelHint = null;
+            UpdateDebug();
+        }
+
+        private void DrawLevelLines(Rect rect)
+        {
+            var e = Event.current;
+            int id = GUIUtility.GetControlID(FocusType.Passive);
+            bool held = GUIUtility.hotControl == id;
+            int hitGroup = -1, hit = -1, edge = 0;
+            float nearest = 7;
+            void Draw(LevelSegment s, Color color, bool selected)
+            {
+                float x = rect.x + rect.width * s.left, y = rect.y + rect.height * s.y;
+                float w = rect.width * (s.right - s.left);
+                EditorGUI.DrawRect(new Rect(x - 1, y - 2, w + 2, 5), new Color(0, 0, 0, .65f));
+                EditorGUI.DrawRect(new Rect(x, y - 1, w, 3), color);
+                if (!selected) return;
+                EditorGUI.DrawRect(new Rect(x - 4, y - 4, 8, 8), Color.white);
+                EditorGUI.DrawRect(new Rect(x + w - 4, y - 4, 8, 8), Color.white);
+            }
+            Vector2 pos = Rect.PointToNormalized(rect, e.mousePosition);
+            for (int k = 0; k < lines.levels.Count; k++)
+            {
+                var segments = lines.levels[k].segments;
+                for (int j = 0; j < segments.Count; j++)
+                {
+                    var s = segments[j];
+                    bool selected = groupIndex == k && segmentIndex == j;
+                    if (held && selected) continue;
+                    Draw(s, k == groupIndex ? Color.yellow : Colors[k % Colors.Length], selected);
+                    float d = Mathf.Abs(pos.y - s.y) * rect.height;
+                    float left = (pos.x - s.left) * rect.width, right = (s.right - pos.x) * rect.width;
+                    if (d >= nearest || left < -6 || right < -6) continue;
+                    hit = j; hitGroup = k; nearest = d;
+                    edge = Mathf.Min(left, right) > 6 ? 0 : left < right ? -1 : 1;
+                }
+            }
+            if (held) Draw(pending, Color.yellow, true);
+            EditorGUIUtility.AddCursorRect(rect, hit < 0 ? MouseCursor.ArrowPlus :
+                edge == 0 ? MouseCursor.MoveArrow : MouseCursor.ResizeHorizontal);
+            if (e.type == EventType.MouseDown && e.button == 0 && rect.Contains(e.mousePosition))
+            {
+                GUIUtility.hotControl = id;
+                levelHint = null;
+                if (hit >= 0) groupIndex = hitGroup;
+                segmentIndex = hit; handle = edge; dragStart = pos;
+                pending = hit >= 0 ? Group.segments[hit] : new LevelSegment { left = pos.x, right = pos.x, y = pos.y };
+                dragging = false;
+            }
+            else if (!held) return;
+            else if (e.type == EventType.MouseDrag)
+            {
+                dragging = true;
+                if (segmentIndex < 0)
+                {
+                    pending.left = Mathf.Min(pos.x, dragStart.x);
+                    pending.right = Mathf.Max(pos.x, dragStart.x);
+                }
+                else
+                {
+                    pending = Group.segments[segmentIndex];
+                    var delta = pos - dragStart;
+                    if (handle < 0) pending.left = Mathf.Clamp(pending.left + delta.x, 0, pending.right);
+                    else if (handle > 0) pending.right = Mathf.Clamp(pending.right + delta.x, pending.left, 1);
+                    else
+                    {
+                        float dx = Mathf.Clamp(delta.x, -pending.left, 1 - pending.right);
+                        pending.left += dx;
+                        pending.right += dx;
+                        pending.y = Mathf.Clamp01(pending.y + delta.y);
+                    }
+                }
+            }
+            else if (e.type == EventType.MouseUp || (e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape))
+            {
+                GUIUtility.hotControl = 0;
+                if (dragging && e.type == EventType.MouseUp) CommitSegment(pending);
+                dragging = false;
+            }
+            else return;
+            e.Use();
+            Repaint();
         }
 
         private void EditNode(bool add)

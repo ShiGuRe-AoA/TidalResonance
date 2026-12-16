@@ -26,7 +26,11 @@ namespace TidalResonance.Editor
             Lines = lines;
             Data = new Sample[image.W * image.H];
             depth *= lines.thickness;
-            if (lines.shape == LightShape.Roof) Building(depth, pitch);
+            if (lines.shape == LightShape.Roof)
+            {
+                Building(depth, pitch);
+                if (lines.levels != null && lines.levels.Count > 0) ApplyLevels();
+            }
             else
             {
                 Rounded(depth);
@@ -124,6 +128,81 @@ namespace TidalResonance.Editor
                     }
                 }
             }
+        }
+
+        // In the oblique projection, row = root + depth - height.
+        // Store both corrections so varying the estimated roof thickness
+        // cannot move a hand-placed point away from its specified level.
+        private readonly struct Pin
+        {
+            internal readonly int row;
+            internal readonly float dz, depth;
+            internal Pin(int row, float dz = 0, float depth = 0)
+            {
+                this.row = row;
+                this.dz = dz;
+                this.depth = depth;
+            }
+        }
+
+        private void ApplyLevels()
+        {
+            var a = Image;
+            var pins = new List<Pin>();
+            var changed = new bool[Data.Length];
+            for (int x = a.Left; x <= a.Right; x++)
+            {
+                float u = (x + .5f) / a.W;
+                pins.Clear();
+                foreach (var group in Lines.levels)
+                foreach (var segment in group.segments)
+                {
+                    if (!segment.Covers(u)) continue;
+                    int y = segment.Row(a.H), i = y * a.W + x;
+                    if (!a.Has(i) || y >= a.Last[x]) continue;
+                    float z = group.height * a.H;
+                    pins.Add(new Pin(y, z - Data[i].z, y - a.Root + z - Data[i].front));
+                }
+                if (pins.Count == 0) continue;
+                pins.Sort((p, q) => p.row.CompareTo(q.row));
+
+                // Preserve unrelated roofs above the edited facade and the
+                // existing contact below it. If the line crosses a roof, move
+                // the slope as a unit instead of adding a single bright stripe.
+                int first = pins[0].row;
+                int roofStart = first;
+                int fixedRow = a.First[x];
+                foreach (var roof in Lines.roofs)
+                {
+                    if (!roof.Sample(u, out float far, out float eave, out _)) continue;
+                    int start = FloorToInt(far * a.H), end = CeilToInt(eave * a.H);
+                    if (start <= first && first < end) roofStart = Min(roofStart, start);
+                    if (end < first) fixedRow = Max(fixedRow, end);
+                }
+                var pin = pins[0];
+                if (fixedRow >= roofStart) fixedRow = a.First[x] - 1;
+                if (roofStart < first) pins.Insert(0, new Pin(roofStart, pin.dz, pin.depth));
+                if (fixedRow >= a.First[x] && fixedRow < roofStart) pins.Insert(0, new Pin(fixedRow));
+                pins.Add(new Pin(a.Last[x]));
+                int next = 1;
+                for (int y = Max(a.First[x], pins[0].row); y < a.Last[x]; y++)
+                {
+                    int i = y * a.W + x;
+                    if (!a.Has(i)) continue;
+                    while (next + 1 < pins.Count && pins[next].row < y) next++;
+                    var p = pins[next - 1];
+                    var q = pins[next];
+                    float t = InverseLerp(p.row, q.row, y);
+                    float dz = Lerp(p.dz, q.dz, t), depth = Lerp(p.depth, q.depth, t);
+                    if (Abs(dz) + Abs(depth) < .00001f) continue;
+                    ref Sample s = ref Data[i];
+                    s.z = Max(0, s.z + dz);
+                    s.front += depth;
+                    s.back += depth;
+                    changed[i] = true;
+                }
+            }
+            Normals(changed);
         }
 
         // Exact squared Euclidean distance transform. The extra transparent
@@ -243,19 +322,20 @@ namespace TidalResonance.Editor
 
         // Surface position = (x, -front, z). Only connected, opaque
         // neighbours contribute to the two tangents.
-        private void Normals()
+        private void Normals(bool[] changed = null)
         {
             int w = Image.W;
             for (int i = 0; i < Data.Length; i++)
             {
-                if (!Image.Has(i)) continue;
+                if (!Image.Has(i) || (changed != null && !changed[i])) continue;
                 float dx = 0, dy = 0, zx = 0, zy = 0, wx = 0, wy = 0;
                 for (int v = -1; v <= 1; v++)
                 for (int u = -1; u <= 1; u++)
                 {
                     int j = i + v * w + u, x = i % w + u;
                     if ((uint)x >= w || (uint)j >= Data.Length || !Image.Has(j)) continue;
-                    if (u < 1 && x + 1 < w && Image.Has(j + 1))
+                    if (u < 1 && x + 1 < w && Image.Has(j + 1) &&
+                        (changed == null || Abs(Data[j + 1].front - Data[j].front) < 3))
                     {
                         float k = v == 0 ? 2 : 1;
                         dx += k * (Data[j + 1].front - Data[j].front);
