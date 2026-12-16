@@ -80,14 +80,15 @@ namespace TidalResonance.Editor
 
         // Alpha carries the same remapped light level used to compute the tint in the shader.
         internal static void Build(Color[] pixels, Color shadow, Color middle, Color highlight,
-            bool three, bool continuous, float low, float high, float width)
+            bool three, float gradientBlend, float low, float high, float width)
         {
             Vector3 a = ToLab(shadow), b = ToLab(middle), c = ToLab(highlight);
             bool gamma = QualitySettings.activeColorSpace == ColorSpace.Gamma;
             for (int i = 0; i < pixels.Length; i++)
             {
                 float u = (float)i / (pixels.Length - 1);
-                float t = continuous ? u : .5f * (Step(u, low, width) + Step(u, high, width));
+                float stepped = .5f * (Step(u, low, width) + Step(u, high, width));
+                float t = Mathf.Lerp(stepped, u, gradientBlend);
                 Vector3 lab = !three ? Vector3.Lerp(a, c, t) :
                     t < .5f ? Vector3.Lerp(a, b, t*2) : Vector3.Lerp(b, c, t*2 - 1);
                 Color color = InGamut(lab);

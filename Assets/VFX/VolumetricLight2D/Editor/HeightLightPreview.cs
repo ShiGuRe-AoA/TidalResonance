@@ -17,6 +17,7 @@ namespace TidalResonance.Editor
         private static readonly string[] Stops = { "阴影", "过渡", "亮部" };
         private static readonly string[] Endpoints = { "阴影", "亮部" };
         private static readonly GUIContent InkLabel = new GUIContent("保留暗纹", "按已识别物体的原画亮度降低暗部染色量，保留线条和纹理。");
+        private static readonly GUIContent GradientLabel = new GUIContent("连续渐变比例", "0 保留分段明暗，1 完全连续。中间值混合两条受光曲线，不影响投影柔化。");
         private static readonly GUIContent StopLabel = new GUIContent("色标", "用取色器或下方 OKLCH 滑条修改，超出色域时降低彩度。");
         private static readonly Color DefaultShadow = new Color32(0x59, 0x65, 0x87, 255);
         private static readonly Color DefaultMid = new Color32(0xda, 0x93, 0x83, 255);
@@ -49,7 +50,8 @@ namespace TidalResonance.Editor
         private float ambient = .35f, skyFill = .15f;
         private Color shadowColor = DefaultShadow, midColor = DefaultMid, lightColor = DefaultLight;
         private int colorMode = 2, selectedStop = 1;
-        private bool continuous, preserveInk = true, showRamp, rampDirty = true;
+        private bool preserveInk = true, showRamp, rampDirty = true;
+        private float gradientBlend;
         private float low = .35f, high = .7f, transition = .2f, lightTint = .17f;
         private readonly Color[] rampPixels = new Color[LightRamp.Size];
         private Texture2D ramp;
@@ -202,8 +204,8 @@ namespace TidalResonance.Editor
             lightTint = EditorGUILayout.Slider("亮部染色", lightTint, 0, .6f);
             preserveInk = EditorGUILayout.Toggle(InkLabel, preserveInk);
             EditorGUI.BeginChangeCheck();
-            continuous = EditorGUILayout.Toggle("连续渐变", continuous);
-            if (!continuous)
+            gradientBlend = EditorGUILayout.Slider(GradientLabel, gradientBlend, 0, 1);
+            using (new EditorGUI.DisabledScope(gradientBlend >= 1f))
             {
                 low = EditorGUILayout.Slider("暗部阈值", low, .05f, Mathf.Min(.8f, high - .05f));
                 high = EditorGUILayout.Slider("亮部阈值", high, Mathf.Max(.2f, low + .05f), .95f);
@@ -238,7 +240,7 @@ namespace TidalResonance.Editor
                 high = .7f;
                 transition = .2f;
                 lightTint = .17f;
-                continuous = false;
+                gradientBlend = 0;
                 preserveInk = true;
                 rampDirty = true;
                 SceneView.RepaintAll();
@@ -250,7 +252,7 @@ namespace TidalResonance.Editor
             if (ramp && !rampDirty) return ramp;
             if (!ramp) ramp = DataTexture(LightRamp.Size, 1);
             LightRamp.Build(rampPixels, shadowColor, midColor, lightColor, colorMode == 2,
-                continuous, low, high, transition);
+                gradientBlend, low, high, transition);
             ramp.SetPixels(rampPixels);
             ramp.Apply(false, false);
             rampDirty = false;
