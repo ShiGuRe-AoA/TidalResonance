@@ -44,13 +44,15 @@ namespace TidalResonance.Editor
             result.ground.Add(new Vector2(1, contact));
             if (shape != LightShape.Roof) return result;
 
+            var tile = RoofPixels(a);
             // A sudden step in both sides of the skyline separates lower wings.
             int l = a.Left, r = a.Right;
             float jump = a.Span * .12f;
             while (l < r && a.First[l] - a.First[l + 1] < jump) l++;
             while (r > l && a.First[r] - a.First[r - 1] < jump) r--;
             if (r - l > a.Width * .2f && Math.Min(l - a.Left, a.Right - r) >= Mathf.Max(3, a.Width * .04f)
-                && Trace(a, l, r, result.roofs)) return result;
+                && Trace(a, tile, l, r, result.roofs)) return result;
+            if (TraceHorizontal(a, tile, result.roofs)) return result;
 
             // With weak colour evidence leave a single editable gable.
             var band = new RoofBand { peak = 1 };
@@ -73,9 +75,9 @@ namespace TidalResonance.Editor
 
         private static int Bin(Color32 c) => (c.r >> 4) * 256 + (c.g >> 4) * 16 + (c.b >> 4);
 
-        private static bool Trace(RoofSilhouette a, int l, int r, List<RoofBand> output)
+        private static byte[] RoofPixels(RoofSilhouette a)
         {
-            int w = a.W, span = a.Span, gap = Mathf.Max(1, Mathf.RoundToInt(span * .014f));
+            int w = a.W, span = a.Span;
             var bins = new int[4096];
             int total = 0;
             for (int i = 0; i < a.Pixels.Length; i++)
@@ -88,6 +90,154 @@ namespace TidalResonance.Editor
             for (int i = 0; i < tile.Length; i++)
                 if (a.Has(i) && bins[Bin(a.Pixels[i])] >= total * .012f) tile[i] = 1;
 
+            return tile;
+        }
+
+        // A long horizontal ridge and a long shared eave describe a roof
+        // sloping towards the viewer. Do not split it at short dormer edges.
+        private static bool TraceHorizontal(RoofSilhouette a, byte[] tile, List<RoofBand> output)
+        {
+            int span = a.Span, w = a.W, gap = Mathf.Max(1, Mathf.RoundToInt(span * .014f));
+            if (span < 24 || a.Width < 24) return false;
+            int left = a.Right, right = a.Left, flat = 0;
+            for (int x = a.Left; x <= a.Right; x++)
+            {
+                if (a.First[x] > a.Top + span * .08f) continue;
+                left = Math.Min(left, x);
+                right = Math.Max(right, x);
+                flat++;
+            }
+            if (flat < a.Width * .6f) return false;
+
+            // Compare rows across a small gap so outlines do not dominate.
+            // Require a sustained run of the skyline palette above the edge.
+            int width = right - left + 1;
+            int Count(int y, int l, int r)
+            {
+                int n = 0;
+                for (int x = l; x <= r; x++) n += tile[y * w + x];
+                return n;
+            }
+            int eave = 0, loss = 0;
+            for (int y = a.Top + span / 7; y < a.Top + span * .64f; y++)
+            {
+                int above = Count(y - gap, left, right);
+                if (above < width * .53f || Count(y - 2 * gap, left, right) < width * .45f) continue;
+                int drop = above - Math.Max(Count(y + gap, left, right), Count(y + 2 * gap, left, right));
+                if (drop > loss) { loss = drop; eave = y; }
+            }
+            if (loss < width * .29f) return false;
+
+            int ridge = a.Top;
+            float contrast = 0;
+            for (int y = a.Top + gap; y < a.Top + (eave - a.Top) * .45f; y++)
+            {
+                float edge = 0;
+                for (int x = left; x <= right; x++)
+                {
+                    int i = y * w + x;
+                    if (!a.Has(i) || !a.Has(i - w)) continue;
+                    Color32 p = a.Pixels[i], q = a.Pixels[i - w];
+                    edge += Math.Abs(p.r - q.r) + Math.Abs(p.g - q.g) + Math.Abs(p.b - q.b);
+                }
+                if (edge > contrast) { ridge = y; contrast = edge; }
+            }
+            var main = new RoofBand { peak = -1, rise = (eave - ridge) * .45f / a.H };
+            Knot(main, a, left, ridge, eave);
+            Knot(main, a, right, ridge, eave);
+            output.Add(main);
+
+            // A projecting roof may overlap the eave or start across a short wall.
+            // Fit both sides of a projecting gable, including off-centre ones.
+            var points = new List<Vector2>();
+            for (int x = left; x <= right; x++)
+            {
+                int first = -1, last = -1;
+                for (int y = eave; y <= a.Last[x]; y++)
+                {
+                    if (last >= 0 && y - last > gap + 1)
+                    {
+                        if (last - first >= 3 * gap) break;
+                        first = last = -1;
+                    }
+                    if (first < 0 && y > eave + span * .13f) break;
+                    if (tile[y * w + x] == 0) continue;
+                    if (first < 0) first = y;
+                    last = y;
+                }
+                if (last - first >= 3 * gap) points.Add(new Vector2(x, last + 1));
+            }
+            if (points.Count < width * .11f) return true;
+            int trim = points.Count / 32;
+            int l = (int)points[trim].x, r = (int)points[points.Count - 1 - trim].x;
+            float mid = (l + r) * .5f;
+            if (r - l > width * .78f || points.Count < (r - l) * .4f || !Fit(points, width, span, mid, out var gable)) return true;
+            int inliers = 0;
+            foreach (var p in points)
+                if (Mathf.Abs(gable.At(p.x) - p.y) < 2 * gap) inliers++;
+            float edgeY = gable.At(l) + gap, tip = gable.peak + gap;
+            if (inliers < points.Count * .65f || tip < ridge + gap || edgeY < eave + 4 * gap ||
+                edgeY - tip >= eave - ridge || edgeY > a.Root - span * .13f) return true;
+
+            // A crossing gable shares the main ridge and eave elevation.
+            // A separate, lower gable uses its own footprint and ridge.
+            bool crossing = tip <= eave;
+            float shoulder = crossing ? eave : tip;
+            float join = crossing ? ridge : Mathf.Max(eave, tip - (edgeY - tip));
+            if (crossing)
+            {
+                main.setback = (edgeY - eave) / a.H;
+                main.rise = (edgeY - tip) / a.H;
+            }
+            var front = new RoofBand { peak = 1 };
+            Knot(front, a, l, shoulder, edgeY);
+            Knot(front, a, mid, join, tip);
+            Knot(front, a, r, shoulder, edgeY);
+            output.Add(front);
+
+            // A second pair of roof strips on both sides marks lower awnings.
+            // Windows and isolated trim cannot provide support on both sides.
+            if (Math.Min(l - left, right - r) < width * .09f) return true;
+            int start = -1, end = -1;
+            for (int y = eave + 3 * gap; y < a.Root - gap; y++)
+            {
+                if (Count(y, left, l - 1) > (l - left) * .48f && Count(y, r + 1, right) > (right - r) * .48f)
+                {
+                    if (start < 0) start = y;
+                    end = y;
+                }
+                else if (start >= 0 && y - end > gap)
+                {
+                    if (end - start >= 3 * gap) break;
+                    start = -1;
+                }
+            }
+            if (start < 0 || end - start < 3 * gap) return true;
+            void Awning(int lo, int hi)
+            {
+                int x0 = hi, x1 = lo;
+                for (int x = lo; x <= hi; x++)
+                {
+                    int n = 0;
+                    for (int y = start; y <= end; y++) n += tile[y * w + x];
+                    if (n <= (end - start) * .5f) continue;
+                    x0 = Math.Min(x0, x);
+                    x1 = Math.Max(x1, x);
+                }
+                if (x1 <= x0) return;
+                var band = new RoofBand { peak = -1, rise = (end - start) * main.rise / (eave - ridge) };
+                Knot(band, a, x0, start, end + 1);
+                Knot(band, a, x1, start, end + 1);
+                output.Add(band);
+            }
+            Awning(left, l - 1);
+            Awning(r + 1, right);
+            return true;
+        }
+
+        private static bool Trace(RoofSilhouette a, byte[] tile, int l, int r, List<RoofBand> output)
+        {
+            int w = a.W, span = a.Span, gap = Mathf.Max(1, Mathf.RoundToInt(span * .014f));
             var main = new List<Vector2>();
             var wings = new List<Vector2>();
             var upper = new List<Vector2>();

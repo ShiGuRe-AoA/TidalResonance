@@ -228,7 +228,10 @@ namespace TidalResonance.Editor
                 float setback = EditorGUILayout.Slider("屋顶向后偏移", Selected.setback, 0, .8f);
                 if (setback != Selected.setback) { Record(); Selected.setback = setback; UpdateDebug(); }
             }
-            if (!levelMode) EditorGUILayout.LabelField("选择线组后拖动控制点。屋顶上边为远端，下边为屋檐，竖线为屋脊。", EditorStyles.miniLabel);
+            if (!levelMode)
+                EditorGUILayout.LabelField(Selected != null && Selected.rise > 0
+                    ? "横向屋面上边为屋脊，下边为屋檐。拖动端点可以修正屋面范围。"
+                    : "选择线组后拖动控制点。屋顶上边为远端，下边为屋檐，竖线为屋脊。", EditorStyles.miniLabel);
             var area = GUILayoutUtility.GetRect(100, 100, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
             float zoom = Mathf.Min((area.width - 24) / image.W, (area.height - 24) / image.H);
             if (zoom <= 0) return;

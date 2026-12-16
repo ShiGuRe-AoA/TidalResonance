@@ -47,7 +47,7 @@ namespace TidalResonance.Editor
 
         private struct Plane
         {
-            internal float far, eave, top, setback, depth, slope;
+            internal float far, eave, top, setback, depth, slope, rise;
         }
 
         private void Building(float thickness, float pitch)
@@ -60,6 +60,8 @@ namespace TidalResonance.Editor
             floors.Sort();
             int facade = floors[floors.Count / 2];
             var planes = new List<Plane>();
+            bool transverse = Lines.roofs.Exists(b => b.rise > 0);
+            bool sharedBase = transverse && Lines.roofs[0].setback > 0;
             var depths = new float[Lines.roofs.Count];
             var faces = new int[depths.Length];
             for (int k = 0; k < depths.Length; k++)
@@ -70,7 +72,8 @@ namespace TidalResonance.Editor
                 for (int x = a.Left; x <= a.Right; x++)
                     if (a.Last[x] >= 0 && b.Sample((x + .5f) / a.W, out _, out _, out _)) floors.Add(a.Last[x]);
                 floors.Sort();
-                faces[k] = floors.Count == 0 || b.setback > 0 ? facade : floors[floors.Count / 2];
+                faces[k] = floors.Count == 0 || sharedBase || b.setback > 0 || b.rise > 0
+                    ? facade : floors[floors.Count / 2];
             }
             for (int x = a.Left; x <= a.Right; x++)
             {
@@ -97,10 +100,13 @@ namespace TidalResonance.Editor
                     planes.Add(new Plane {
                         far = far * a.H, eave = eave * a.H, setback = setback, depth = depths[k],
                         top = Max(0, faces[k] + offset - setback - eave * a.H + bias),
-                        slope = slope * a.H / a.W - gradient
+                        slope = slope * a.H / a.W - gradient,
+                        rise = b.rise * a.H
                     });
                 }
-                planes.Sort((p, q) => p.eave.CompareTo(q.eave));
+                // A gable can overlap the main slope above its eave.
+                // Cross roofs are authored back-to-front, unlike stacked gables.
+                if (!transverse) planes.Sort((p, q) => p.eave.CompareTo(q.eave));
                 float step = a.Last[x] + offset - face;
                 for (int y = a.First[x]; y <= a.Last[x]; y++)
                 {
@@ -109,9 +115,14 @@ namespace TidalResonance.Editor
                     ref Sample s = ref Data[i];
                     int j = 0;
                     while (j + 1 < planes.Count && y >= planes[j + 1].far) j++;
-                    var roof = planes.Count > 0 ? planes[j] : new Plane { far = a.First[x], eave = a.First[x], top = face - a.First[x] };
+                    var roof = planes.Count > 0 ? planes[j] : new Plane { far = a.First[x], eave = a.First[x], top = Max(0, face - a.First[x]) };
                     bool bottom = j + 1 >= planes.Count;
                     float ledge = bottom && step != 0 ? step * Clamp01(1 - (face + step - y) / (1.5f * Abs(step))) : 0;
+                    if (transverse && planes.Count > 0)
+                    {
+                        ProjectFacade(ref s, roof, y, a.Root, ledge, thickness, pitch);
+                        continue;
+                    }
                     float origin = face - a.Root - roof.setback * thickness;
                     s.front = origin + ledge - Max(0, roof.eave - y) * thickness;
                     s.back = Min(s.front, origin - roof.depth * thickness);
@@ -128,6 +139,36 @@ namespace TidalResonance.Editor
                     }
                 }
             }
+        }
+
+        private static void ProjectFacade(ref Sample s, Plane roof, int y, int root,
+            float ledge, float thickness, float pitch)
+        {
+            // Recover the visible surface from y = root + front - z. The
+            // hidden thickness can then change without moving a window or wall.
+            float run = Max(1, roof.eave - roof.far);
+            float rise = Clamp(roof.rise + (pitch - .3f) * run, 0, run * .95f);
+            float slope = roof.rise > 0 ? rise / run : 0;
+            float eaveDepth = roof.eave + roof.top - root;
+            if (y >= roof.eave)
+            {
+                s.z = Max(0, roof.top + ledge - (y - roof.eave));
+                s.normal = Vector3.down;
+            }
+            else if (roof.rise > 0)
+            {
+                // Front and rear pitches meet at the detected ridge.
+                float side = y < roof.far ? -1 : 1;
+                s.z = Max(0, roof.top + rise - Abs(y - roof.far) * slope);
+                s.normal = new Vector3(0, -side * slope, 1 - side * slope).normalized;
+            }
+            else
+            {
+                s.z = roof.top;
+                s.normal = new Vector3(roof.slope, 0, 1).normalized;
+            }
+            s.front = y - root + s.z;
+            s.back = Min(s.front, eaveDepth - roof.depth * thickness);
         }
 
         // In the oblique projection, row = root + depth - height.

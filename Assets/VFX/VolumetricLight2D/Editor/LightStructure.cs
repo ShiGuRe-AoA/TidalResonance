@@ -19,6 +19,9 @@ namespace TidalResonance.Editor
         public List<Vector3> knots = new List<Vector3>();
         public int peak;
         public float setback;
+        // Vertical rise towards a horizontal ridge. Zero keeps the original
+        // gable model and the behaviour of hand-edited profiles.
+        public float rise;
 
         public bool Sample(float x, out float far, out float eave, out float slope)
         {
