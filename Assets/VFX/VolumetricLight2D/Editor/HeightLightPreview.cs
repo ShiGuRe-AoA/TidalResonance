@@ -281,7 +281,6 @@ namespace TidalResonance.Editor
             int right = Mathf.Min(nx, Mathf.CeilToInt((b.max.x - region.x) / dx));
             int bottom = Mathf.Max(0, Mathf.FloorToInt((b.min.y - region.y) / dy));
             int top = Mathf.Min(ny, Mathf.CeilToInt((b.max.y - region.y) / dy));
-            bool tree = volume.Lines.shape == LightShape.Tree;
             for (int x = left; x < right; x++)
             {
                 int col = Mathf.FloorToInt((region.x + (x + .5f) * dx - b.min.x) / sx);
@@ -320,7 +319,7 @@ namespace TidalResonance.Editor
                     float z = s.z * sy * gain;
                     int start = Mathf.Max(0, Mathf.FloorToInt((origin - s.front * sy - region.y) / dy));
                     int end = Mathf.Min(ny - 1, Mathf.FloorToInt((origin - s.back * sy - region.y) / dy));
-                    bool leaves = tree && row <= a.Crown;
+                    bool leaves = volume.IsFoliage(j);
                     for (int y = start; y <= end; y++)
                     {
                         int i = x + y * nx;

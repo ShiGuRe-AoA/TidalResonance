@@ -22,6 +22,7 @@ namespace TidalResonance.Editor
         internal readonly int[] ContactRows;
         internal readonly int Root;
         internal readonly byte[] RoofEdges;
+        private readonly float[] trunkRadii;
 
         internal static SpriteVolume Create(RoofSilhouette image, LightShape shape, StructureLines saved,
             float depth, float pitch)
@@ -62,6 +63,7 @@ namespace TidalResonance.Editor
             }
             else
             {
+                if (lines.shape == LightShape.Tree) trunkRadii = TraceTrunk(image);
                 Rounded(depth);
                 Normals();
                 if (lines.shape == LightShape.Rock) RockFaces();
@@ -340,6 +342,43 @@ namespace TidalResonance.Editor
             return d;
         }
 
+        // The crown boundary only limits the search. Hanging leaves below it
+        // are not ground supports. Follow opaque runs upwards from the foot,
+        // allowing diagonal contact but never crossing a gap within a row.
+        private static float[] TraceTrunk(RoofSilhouette a)
+        {
+            int first = a.Crown + 1;
+            var radii = new float[(a.H - first) * a.W];
+            for (int y = a.H - 1; y >= first; y--)
+            {
+                int row = (y - first) * a.W;
+                for (int x = a.RowLeft[y]; x <= a.RowRight[y]; x++)
+                {
+                    if (!a.Has(y * a.W + x)) continue;
+                    int left = x;
+                    while (x < a.RowRight[y] && a.Has(y * a.W + x + 1)) x++;
+                    bool grounded = y >= a.Root;
+                    if (!grounded)
+                    {
+                        for (int u = Max(0, left - 1); u <= Min(a.W - 1, x + 1); u++)
+                            if (radii[row + a.W + u] > 0) { grounded = true; break; }
+                    }
+                    if (!grounded) continue;
+                    for (int u = left; u <= x; u++)
+                        radii[row + u] = Sqrt((u - left + .5f) * (x - u + .5f));
+                }
+            }
+            return radii;
+        }
+
+        private float TrunkRadius(int index)
+        {
+            int offset = index - (Image.Crown + 1) * Image.W;
+            return offset < 0 ? 0 : trunkRadii[offset];
+        }
+
+        internal bool IsFoliage(int index) => trunkRadii != null && TrunkRadius(index) == 0;
+
         private void Rounded(float depth)
         {
             var a = Image;
@@ -401,8 +440,8 @@ namespace TidalResonance.Editor
                         if (Lines.shape == LightShape.Tree)
                         {
                             float section = Sqrt(Max(0, width * width - (x - center) * (x - center)));
-                            size = y > a.Crown ? Sqrt((x - a.RowLeft[y] + .5f) * (a.RowRight[y] + .5f - x))
-                                : Min(section * .38f + d[i] * .65f, a.Width * .31f);
+                            float trunk = TrunkRadius(i);
+                            size = trunk > 0 ? trunk : Min(section * .38f + d[i] * .65f, a.Width * .31f);
                         }
                         size *= depth;
                         s.front = delta + size * Clamp01(rise / Max(1, a.Span * .18f));
