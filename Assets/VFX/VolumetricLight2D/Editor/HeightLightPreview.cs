@@ -8,7 +8,7 @@ namespace TidalResonance.Editor
     // Read-only Scene view overlay. No camera, Renderer Feature or scene components.
     internal sealed class HeightLightPreview : EditorWindow
     {
-        private const string ShaderPath = "Assets/Editor/HeightLightPreview.shader";
+        private const string ShaderPath = "Assets/VFX/VolumetricLight2D/Editor/HeightLightPreview.shader";
         private static readonly string[] Views = { "合成", "地面高度", "表面受光", "空气散射", "原图" };
         private static readonly string[] Shapes = { "自动识别", "双坡屋顶", "树冠", "岩石", "忽略" };
         private enum Shape { Auto, Roof, Tree, Rock, Ignore }
