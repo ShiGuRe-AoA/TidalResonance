@@ -4,6 +4,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
     {
         _MainTex ("World height field", 2D) = "black" {}
         _Receivers ("Projected surfaces", 2D) = "black" {}
+        _Owners ("Solid and canopy owners", 2D) = "black" {}
     }
     SubShader
     {
@@ -16,13 +17,13 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #pragma fragment frag
             #include "UnityCG.cginc"
 
-            sampler2D _MainTex, _Receivers;
+            sampler2D _MainTex, _Receivers, _Owners;
             float4 _Viewport; // origin and size inside the padded height field
             float4 _Field;    // inverse world size, max height, world units per texel
             float4 _Sun;      // direction towards sun, elevation slope, normalized angle
             float4 _Control;  // shadow strength, fog density, debug mode
 
-            float Visibility(float2 start, float z, int budget)
+            float Visibility(float2 start, float z, int budget, float receiverId)
             {
                 float bias = 1.25 * _Field.w;
                 if (z + bias >= _Field.z || _Sun.w >= .9999) return 1;
@@ -45,6 +46,15 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     float softness = max(_Field.w, dist * .042);
                     float solid = saturate((segment.r - ray) / softness);
                     float leaves = saturate(min(ray - segment.g, segment.b - ray) / softness);
+                    // A sprite's estimated footprint can cross its own visible
+                    // face. Retain occlusion from other objects and from both
+                    // layers for ground and air (ID zero).
+                    if (receiverId > 0)
+                    {
+                        float2 ids = tex2Dlod(_Owners, float4(uv, 0, 0)).rg;
+                        if (ids.x == receiverId) solid = 0;
+                        if (ids.y == receiverId) leaves = 0;
+                    }
                     visibility = min(visibility, 1 - max(solid, leaves * segment.a));
                     if (visibility <= 0) break;
                 }
@@ -64,7 +74,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float4 receiver = tex2D(_Receivers, input.uv);
                 float2 baseUV = uv - float2(0, receiver.g * _Field.y);
                 float z = receiver.r;
-                float lit = Visibility(baseUV, z, 384);
+                float lit = Visibility(baseUV, z, 384, receiver.a);
                 // Roof faces south on the visible half. The strip above the
                 // foundation is a wall, so it cannot receive northern sunlight.
                 float3 L = normalize(float3(_Sun.xy, _Sun.z));
@@ -86,7 +96,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                         float2 q = baseUV - float2(0, dz * _Field.y);
                         float4 cell = tex2Dlod(_MainTex, float4(q, 0, 0));
                         if (cell.r < z + dz && (cell.b < z + dz || cell.g > z + dz))
-                            air += .25 * Visibility(q, z + dz, 80);
+                            air += .25 * Visibility(q, z + dz, 80, 0);
                     }
                 }
                 air *= (1 - z / _Field.z) * _Control.y;
@@ -114,10 +124,11 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #include "UnityCG.cginc"
 
             sampler2D _MaskSprite;
-            float _MaskAlpha;
+            float _MaskAlpha, _MaskCutoff;
             half4 mask(v2f_img input) : SV_Target
             {
-                clip(tex2D(_MaskSprite, input.uv).a * _MaskAlpha - .2);
+                float alpha = tex2D(_MaskSprite, input.uv).a;
+                clip(min(alpha - _MaskCutoff, alpha * _MaskAlpha - .2));
                 return half4(1,1,1,1);
             }
             ENDCG

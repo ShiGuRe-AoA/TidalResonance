@@ -19,13 +19,37 @@ namespace TidalResonance.Editor
 
         private readonly List<Span>[] columns;
 
-        private RoofSilhouette(Texture2D texture)
+        // Normalized coordinates in the sprite's bounds. Each slice retains
+        // the foliage limits and the amount of leaf cover in that column.
+        internal readonly struct CrownSlice
+        {
+            public readonly float bottom, top, cover;
+            public CrownSlice(float bottom, float top, float cover)
+            {
+                this.bottom = bottom;
+                this.top = top;
+                this.cover = cover;
+            }
+        }
+
+        internal float RootY { get; private set; }
+        internal float TrunkX { get; private set; }
+        internal float TrunkWidth { get; private set; }
+        private CrownSlice[] crown;
+        internal CrownSlice Crown(int x) => crown[x];
+
+        private RoofSilhouette(Texture2D texture, bool tree)
         {
             width = texture.width;
             height = texture.height;
             coverage = new byte[width * height];
             var pixels = texture.GetRawTextureData<Color32>();
             for (int i = 0; i < pixels.Length; i++) coverage[i] = pixels[i].a;
+            if (tree)
+            {
+                MeasureTree();
+                return;
+            }
 
             // Keep short openings (windows) inside a single solid volume.
             // Separate large gaps, for example two structures on one Tilemap.
@@ -50,6 +74,53 @@ namespace TidalResonance.Editor
             }
         }
 
+        private void MeasureTree()
+        {
+            // Ignore isolated low pixels. Estimate the trunk from the narrow
+            // rows below the first broad band of leaves, even on off-centre art.
+            var counts = new int[height];
+            int widest = 0;
+            for (int y = 0; y < height; y++)
+            {
+                for (int x = 0; x < width; x++)
+                    if (coverage[x + y * width] != 0) counts[y]++;
+                widest = Mathf.Max(widest, counts[y]);
+            }
+            crown = new CrownSlice[width];
+            if (widest == 0) return;
+            int root = 0;
+            while (counts[root] < widest * .035f) root++;
+            int start = root;
+            while (counts[start] < widest * .24f) start++;
+            int trunkPixels = 0;
+            float sum = 0;
+            for (int y = root; y < start; y++)
+            {
+                for (int x = 0; x < width; x++)
+                {
+                    if (coverage[x + y * width] == 0) continue;
+                    sum += x + .5f;
+                    trunkPixels++;
+                }
+            }
+            RootY = Fraction(root);
+            TrunkX = trunkPixels > 0 ? sum / (trunkPixels * width) : .5f;
+            TrunkWidth = trunkPixels > 0 ? (float)trunkPixels / ((start - root) * width) : 0;
+
+            for (int x = 0; x < width; x++)
+            {
+                int low = height, high = 0, count = 0;
+                for (int y = start; y < height; y++)
+                {
+                    if (coverage[x + y * width] == 0) continue;
+                    low = Mathf.Min(low, y);
+                    high = y + 1;
+                    count++;
+                }
+                if (count > 0) crown[x] = new CrownSlice(Fraction(low), Fraction(high), Fraction(count));
+            }
+        }
+
         internal int Column(float u) => Mathf.FloorToInt(u * width);
         internal List<Span> Spans(int x) => x >= 0 && x < width ? columns[x] : null;
         internal float Fraction(int row) => (float)row / height;
@@ -67,7 +138,7 @@ namespace TidalResonance.Editor
                 * map.orientationMatrix * map.GetTransformMatrix(cell);
         }
 
-        internal static RoofSilhouette Capture(Renderer renderer, Bounds bounds, Material material)
+        internal static RoofSilhouette Capture(Renderer renderer, Bounds bounds, Material material, bool tree)
         {
             var sr = renderer as SpriteRenderer;
             var map = sr ? null : renderer.GetComponent<Tilemap>();
@@ -101,6 +172,8 @@ namespace TidalResonance.Editor
                 RenderTexture.active = target;
                 GL.Clear(false, true, Color.clear);
                 GL.LoadOrtho();
+                // Some tree sprites include a translucent painted contact shadow.
+                material.SetFloat("_MaskCutoff", tree ? .5f : .2f);
                 if (sr)
                 {
                     Vector3 flip = new Vector3(sr.flipX ? -1 : 1, sr.flipY ? -1 : 1, 1);
@@ -117,7 +190,7 @@ namespace TidalResonance.Editor
                 }
                 readback = new Texture2D(w, h, TextureFormat.RGBA32, false, true);
                 readback.ReadPixels(new Rect(0, 0, w, h), 0, 0, false);
-                return new RoofSilhouette(readback);
+                return new RoofSilhouette(readback, tree);
             }
             finally
             {

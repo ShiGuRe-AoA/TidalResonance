@@ -15,6 +15,7 @@ namespace TidalResonance.Editor
 
         private struct Proxy
         {
+            public int id;
             public Bounds bounds;
             public Shape shape;
             public float height;
@@ -23,11 +24,12 @@ namespace TidalResonance.Editor
         }
 
         private readonly List<Proxy> proxies = new List<Proxy>();
-        // Identical tree instances can share one alpha readback per scan.
-        private readonly Dictionary<(Sprite, bool, bool), RoofSilhouette> treeMasks =
-            new Dictionary<(Sprite, bool, bool), RoofSilhouette>();
+        // Identical sprites can share one alpha readback per scan.
+        private readonly Dictionary<(Sprite, bool, bool, bool), RoofSilhouette> spriteMasks =
+            new Dictionary<(Sprite, bool, bool, bool), RoofSilhouette>();
         private Material material;
-        private Texture2D heights, surfaces;
+        private Texture2D heights, surfaces, owners;
+        private Vector2[] casterIds;
         private RenderTexture overlay;
         private Color[] field, receivers;
         private Rect extent;
@@ -70,6 +72,7 @@ namespace TidalResonance.Editor
             ObjectChangeEvents.changesPublished -= OnObjectsChanged;
             DestroyImmediate(material);
             DestroyImmediate(heights);
+            DestroyImmediate(owners);
             DestroyImmediate(surfaces);
             DestroyImmediate(overlay);
             SceneView.RepaintAll();
@@ -194,19 +197,19 @@ namespace TidalResonance.Editor
 
         private RoofSilhouette CaptureMask(Renderer renderer, Bounds bounds, Shape shape)
         {
-            if (shape == Shape.Tree && renderer is SpriteRenderer sr &&
+            if (renderer is SpriteRenderer sr &&
                 sr.drawMode == SpriteDrawMode.Simple && sr.color.a == 1)
             {
                 Matrix4x4 m = sr.localToWorldMatrix;
                 if (m.m00 > 0 && m.m11 > 0 && m.m01 == 0 && m.m10 == 0)
                 {
-                    var key = (sr.sprite, sr.flipX, sr.flipY);
-                    if (!treeMasks.TryGetValue(key, out var mask))
-                        treeMasks[key] = mask = RoofSilhouette.Capture(sr, bounds, material);
+                    var key = (sr.sprite, sr.flipX, sr.flipY, shape == Shape.Tree);
+                    if (!spriteMasks.TryGetValue(key, out var mask))
+                        spriteMasks[key] = mask = RoofSilhouette.Capture(sr, bounds, material, shape == Shape.Tree);
                     return mask;
                 }
             }
-            return RoofSilhouette.Capture(renderer, bounds, material);
+            return RoofSilhouette.Capture(renderer, bounds, material, shape == Shape.Tree);
         }
 
         private void Register(Renderer renderer)
@@ -222,16 +225,15 @@ namespace TidalResonance.Editor
 
             // Bounds already include parent transforms, per-instance scale and mirroring.
             float h = b.size.y * (shape == Shape.Roof ? .78f : shape == Shape.Tree ? .94f : .68f);
-            bool needsMask = shape == Shape.Roof || shape == Shape.Tree;
-            var mask = needsMask ? CaptureMask(renderer, b, shape) : null;
-            if (needsMask && mask == null) return;
-            proxies.Add(new Proxy { bounds = b, shape = shape, height = h, silhouette = mask, selected = selected });
+            var mask = CaptureMask(renderer, b, shape);
+            if (mask == null) return;
+            proxies.Add(new Proxy { id = proxies.Count + 1, bounds = b, shape = shape, height = h, silhouette = mask, selected = selected });
         }
 
         private void Scan()
         {
             proxies.Clear();
-            treeMasks.Clear();
+            spriteMasks.Clear();
             skippedMaps = 0;
             foreach (var map in FindObjectsByType<TilemapRenderer>(FindObjectsSortMode.None)) Register(map);
             foreach (var sprite in FindObjectsByType<SpriteRenderer>(FindObjectsSortMode.None))
@@ -241,12 +243,23 @@ namespace TidalResonance.Editor
             Repaint();
         }
 
+        // Keep the owner of each winning layer. A trunk can share a cell
+        // with another tree's crown, so a single owner per cell is insufficient.
+        private void WriteSolid(int i, float z, int id)
+        {
+            if (z <= field[i].r) return;
+            field[i].r = z;
+            casterIds[i].x = id;
+        }
+
         // The front edge and height are local to each occupied vertical span.
-        // Its lower 42% is wall and the rest projects to the front roof slope.
-        private void RasterizeRoof(Proxy obj, int left, int right, Rect region, int nx, int ny, bool surface)
+        // Roofs have a wall below the front slope. Low props such as shrubs
+        // have a rounded profile within the same opaque span.
+        private void RasterizeSolid(Proxy obj, int left, int right, Rect region, int nx, int ny, bool surface)
         {
             Bounds b = obj.bounds;
             RoofSilhouette mask = obj.silhouette;
+            bool roof = obj.shape == Shape.Roof;
             for (int x = left; x < right; x++)
             {
                 float wx = region.x + (x + .5f) * region.width / nx;
@@ -259,7 +272,7 @@ namespace TidalResonance.Editor
                     float foot = b.min.y + start * b.size.y;
                     float size = (end - start) * b.size.y;
                     float peak = (end - start) * obj.height;
-                    float depth = size * .44f;
+                    float depth = size * (roof ? .44f : .65f);
                     int bottom = Mathf.Max(0, Mathf.FloorToInt((foot - region.y) * ny / region.height));
                     int top = Mathf.Min(ny, Mathf.CeilToInt((foot + size - region.y) * ny / region.height));
                     for (int y = bottom; y < top; y++)
@@ -272,8 +285,9 @@ namespace TidalResonance.Editor
                         {
                             if (local <= depth)
                             {
-                                float profile = 1 - ridge * Mathf.Abs(2 * local / depth - 1);
-                                field[i].r = Mathf.Max(field[i].r, peak * profile);
+                                float d = 2 * local / depth - 1;
+                                float profile = roof ? 1 - ridge * Mathf.Abs(d) : Mathf.Sqrt(Mathf.Max(0, 1 - d * d));
+                                WriteSolid(i, peak * profile, obj.id);
                             }
                             continue;
                         }
@@ -281,11 +295,78 @@ namespace TidalResonance.Editor
                         // if it sits in front of a solid wall in the ground field.
                         if (!mask.Contains(column, (wy - b.min.y) / b.size.y)) continue;
                         float v = local / size;
+                        if (!roof)
+                        {
+                            float ground = depth * .5f * (1 - Mathf.Sqrt(1 - v * v));
+                            receivers[i] = new Color(peak * v, local - ground, 0, obj.id);
+                            continue;
+                        }
                         float slope = Mathf.Clamp01((v - .42f) / .58f);
                         float z = peak * ((1 - ridge) * Mathf.Min(v / .42f, 1) + ridge * slope);
                         float gradient = slope > 0 ? 2 * ridge * peak / depth : -1;
-                        receivers[i] = new Color(z, local - slope * depth * .5f, gradient, 1);
+                        receivers[i] = new Color(z, local - slope * depth * .5f, gradient, obj.id);
                     }
+                }
+            }
+        }
+
+        private void RasterizeTree(Proxy obj, int left, int right, Rect region, int nx, int ny, bool surface)
+        {
+            Bounds b = obj.bounds;
+            var mask = obj.silhouette;
+            float root = b.min.y + mask.RootY * b.size.y;
+            float trunkX = b.min.x + mask.TrunkX * b.size.x;
+            float trunkRadius = mask.TrunkWidth * b.size.x * .5f;
+            float depth = Mathf.Min(b.size.x * .42f, b.size.y * .3f);
+            int firstRow = Mathf.Max(0, Mathf.FloorToInt((b.min.y - region.y) * ny / region.height));
+            int lastRow = Mathf.Min(ny, Mathf.CeilToInt((b.max.y - region.y) * ny / region.height));
+            for (int x = left; x < right; x++)
+            {
+                float wx = region.x + (x + .5f) * region.width / nx;
+                float u = (wx - b.min.x) / b.size.x;
+                if (u < 0 || u >= 1) continue;
+                int column = mask.Column(u);
+                if (surface)
+                {
+                    // Keep the receiver on the upright sprite plane. Using
+                    // each leaf column's depth would split neighbouring shadows.
+                    for (int y = firstRow; y < lastRow; y++)
+                    {
+                        float wy = region.y + (y + .5f) * region.height / ny;
+                        float v = (wy - b.min.y) / b.size.y;
+                        if (!mask.Contains(column, v)) continue;
+                        float z = Mathf.Max(0, v - mask.RootY) * obj.height;
+                        receivers[x + y * nx] = new Color(z, wy - root, 0, obj.id);
+                    }
+                    continue;
+                }
+                var slice = mask.Crown(column);
+                float radius = depth * slice.cover;
+                float mid = (slice.bottom + slice.top) * .5f;
+                float half = (slice.top - slice.bottom) * .5f;
+                float dx = wx - trunkX;
+                float trunkDepth = Mathf.Sqrt(Mathf.Max(0, trunkRadius * trunkRadius - dx * dx));
+                float span = Mathf.Max(radius, trunkDepth);
+                int bottom = Mathf.Max(0, Mathf.FloorToInt((root - span - region.y) * ny / region.height));
+                int top = Mathf.Min(ny, Mathf.CeilToInt((root + span - region.y) * ny / region.height));
+                for (int y = bottom; y < top; y++)
+                {
+                    int i = x + y * nx;
+                    float wy = region.y + (y + .5f) * region.height / ny;
+                    // Only the caster needs depth. The trunk ends where the
+                    // first dense leaves begin in this column.
+                    float dist = Mathf.Abs(wy - root);
+                    if (dist < trunkDepth)
+                        WriteSolid(i, (slice.bottom - mask.RootY) * obj.height, obj.id);
+                    if (dist >= radius) continue;
+                    float d = dist / radius;
+                    float dz = half * Mathf.Sqrt(1 - d * d);
+                    float peak = (mid + dz - mask.RootY) * obj.height;
+                    if (peak <= field[i].b) continue;
+                    field[i].g = (mid - dz - mask.RootY) * obj.height;
+                    field[i].b = peak;
+                    field[i].a = .89f;
+                    casterIds[i].y = obj.id;
                 }
             }
         }
@@ -296,66 +377,17 @@ namespace TidalResonance.Editor
         private void Rasterize(Proxy obj, Rect region, int nx, int ny, bool surface)
         {
             Bounds b = obj.bounds;
-            float foot = b.min.y;
-            float w = b.extents.x, h = obj.height;
             int left = Mathf.Max(0, Mathf.FloorToInt((b.min.x - region.x) * nx / region.width));
             int right = Mathf.Min(nx, Mathf.CeilToInt((b.max.x - region.x) * nx / region.width));
-            if (obj.shape == Shape.Roof)
-            {
-                RasterizeRoof(obj, left, right, region, nx, ny, surface);
-                return;
-            }
-            bool tree = obj.shape == Shape.Tree;
-            float depth = Mathf.Min(w * 1.25f, b.size.y * .65f);
-            float center = foot + b.size.y * .06f;
-            int bottom = Mathf.Max(0, Mathf.FloorToInt((center - depth * .5f - region.y) * ny / region.height));
-            int top = Mathf.Min(ny, Mathf.CeilToInt((b.max.y - region.y) * ny / region.height));
-            for (int y = bottom; y < top; y++)
-            {
-                float wy = region.y + (y + .5f) * region.height / ny;
-                float v = (wy - foot) / b.size.y;
-                float d = (wy - center) * 2 / depth;
-                for (int x = left; x < right; x++)
-                {
-                    int i = x + y * nx;
-                    float wx = region.x + (x + .5f) * region.width / nx;
-                    float u = (wx - b.center.x) / w;
-                    float r2 = u * u + d * d;
-                    if (surface)
-                    {
-                        if (v < 0 || v >= 1) continue;
-                        if (tree)
-                        {
-                            // Transparent foliage must leave the existing ground
-                            // or a tree farther back intact, including leaf gaps.
-                            var mask = obj.silhouette;
-                            if (!mask.Contains(mask.Column(.5f + .5f * u), v)) continue;
-                        }
-                        else if (u * u + (2*v - 1) * (2*v - 1) > 1) continue;
-                        float offset = wy - center + depth * .5f * Mathf.Sqrt(Mathf.Max(0, 1 - u*u));
-                        receivers[i] = new Color(v * h, offset, 0, 1);
-                    }
-                    else if (tree && r2 <= 1)
-                    {
-                        float radius = Mathf.Sqrt(1 - r2);
-                        if (r2 < .0196f) field[i].r = Mathf.Max(field[i].r, h * .71f);
-                        float crown = h * (.73f + .27f * radius);
-                        if (crown > field[i].b)
-                        {
-                            field[i].g = h * (.73f - .32f * radius);
-                            field[i].b = crown;
-                            field[i].a = .89f;
-                        }
-                    }
-                    else if (!tree && r2 <= 1)
-                        field[i].r = Mathf.Max(field[i].r, h * Mathf.Sqrt(1 - r2));
-                }
-            }
+            if (obj.shape == Shape.Tree)
+                RasterizeTree(obj, left, right, region, nx, ny, surface);
+            else
+                RasterizeSolid(obj, left, right, region, nx, ny, surface);
         }
 
-        private static Texture2D DataTexture(int w, int h)
+        private static Texture2D DataTexture(int w, int h, TextureFormat format = TextureFormat.RGBAHalf)
         {
-            return new Texture2D(w, h, TextureFormat.RGBAHalf, false, true)
+            return new Texture2D(w, h, format, false, true)
             {
                 hideFlags = HideFlags.HideAndDontSave, wrapMode = TextureWrapMode.Clamp,
                 filterMode = FilterMode.Point
@@ -375,21 +407,27 @@ namespace TidalResonance.Editor
             if (!heights || nx != width || ny != height)
             {
                 DestroyImmediate(heights);
+                DestroyImmediate(owners);
                 width = nx;
                 height = ny;
                 heights = DataTexture(width, height);
+                owners = DataTexture(width, height, TextureFormat.RGFloat);
+                casterIds = new Vector2[width * height];
                 field = new Color[width * height];
             }
             // Cast shadows on the padded world field. Sample visible silhouettes
             // on the actual preview pixel grid without padding or rescaling.
             var visible = new Rect(origin.x, origin.y, w, h);
-            if (!surfaces || surfaces.width != rw || surfaces.height != rh)
+            // Half precision represents consecutive integer IDs up to 2048.
+            var format = proxies.Count <= 2048 ? TextureFormat.RGBAHalf : TextureFormat.RGBAFloat;
+            if (!surfaces || surfaces.width != rw || surfaces.height != rh || surfaces.format != format)
             {
                 DestroyImmediate(surfaces);
-                surfaces = DataTexture(rw, rh);
+                surfaces = DataTexture(rw, rh, format);
                 receivers = new Color[rw * rh];
             }
             System.Array.Clear(field, 0, field.Length);
+            System.Array.Clear(casterIds, 0, casterIds.Length);
             System.Array.Clear(receivers, 0, receivers.Length);
             ceiling = .01f;
             foreach (Proxy original in proxies)
@@ -405,6 +443,8 @@ namespace TidalResonance.Editor
             }
             heights.SetPixels(field);
             heights.Apply(false, false);
+            owners.SetPixelData(casterIds, 0);
+            owners.Apply(false, false);
             surfaces.SetPixels(receivers);
             surfaces.Apply(false, false);
         }
@@ -444,6 +484,7 @@ namespace TidalResonance.Editor
             float a = direction * Mathf.Deg2Rad;
             float slope = Mathf.Tan(Mathf.Min(elevation, 89.99f) * Mathf.Deg2Rad);
             material.SetTexture("_Receivers", surfaces);
+            material.SetTexture("_Owners", owners);
             material.SetVector("_Viewport", viewport);
             material.SetVector("_Field", new Vector4(1 / extent.width, 1 / extent.height, ceiling, extent.width / width));
             material.SetVector("_Sun", new Vector4(Mathf.Sin(a), Mathf.Cos(a), slope, elevation / 90));
