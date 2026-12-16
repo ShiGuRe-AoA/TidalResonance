@@ -30,7 +30,15 @@ namespace TidalResonance.Editor
 
         private void OnEnable()
         {
+            LightStructure.RoofModeChanged += RefreshRoof;
             if (source) EditorApplication.delayCall += Restore;
+        }
+
+        private void RefreshRoof()
+        {
+            if (volume?.Lines.shape != LightShape.Roof) return;
+            Preview(LightShape.Roof);
+            Repaint();
         }
 
         private void Restore()
@@ -41,6 +49,7 @@ namespace TidalResonance.Editor
         private void OnDisable()
         {
             EditorApplication.delayCall -= Restore;
+            LightStructure.RoofModeChanged -= RefreshRoof;
             DestroyImmediate(art);
             DestroyImmediate(debug);
         }
@@ -96,8 +105,7 @@ namespace TidalResonance.Editor
 
         private void Preview(LightShape shape)
         {
-            var lines = saved?.shape == shape ? saved : RoofTrace.Estimate(image, shape);
-            volume = new SpriteVolume(image, lines, .85f, .3f);
+            volume = SpriteVolume.Create(image, shape, saved, .85f, .3f);
             UpdateDebug();
         }
 
@@ -116,7 +124,15 @@ namespace TidalResonance.Editor
         private void UpdateDebug()
         {
             DestroyImmediate(debug);
-            if (channel == 0) return;
+            if (channel == 0)
+            {
+                if (volume.RoofEdges == null) return;
+                var overlay = (Color32[])image.Pixels.Clone();
+                for (int j = 0; j < overlay.Length; j++)
+                    if (volume.RoofEdges[j] > 0) overlay[j] = Colors[volume.RoofEdges[j] - 1];
+                debug = Texture(overlay);
+                return;
+            }
             var pixels = new Color32[volume.Data.Length];
             for (int i = 0; i < pixels.Length; i++)
             {
@@ -150,7 +166,10 @@ namespace TidalResonance.Editor
             if (mode != channel) { channel = mode; UpdateDebug(); }
             EditorGUILayout.EndHorizontal();
 
+            if (saved?.shape == LightShape.Roof && volume.Lines.shape == LightShape.Roof)
+                LightStructure.DrawRoofMode();
             string hint = volume.Lines == saved ? "已保存配置" : "自动估算";
+            if (volume.RoofEdges != null && channel == 0 && showStructure) hint += "    ·    蓝檐 红脊 黄接地";
             if (channel == 3) hint += "    ·    黑远白近";
             EditorGUILayout.BeginHorizontal();
             EditorGUILayout.LabelField($"{image.W} × {image.H}    ·    {hint}", EditorStyles.miniLabel);
@@ -162,7 +181,7 @@ namespace TidalResonance.Editor
             if (zoom <= 0) return;
             var rect = new Rect(Vector2.zero, new Vector2(image.W, image.H) * zoom) { center = area.center };
             EditorGUI.DrawRect(area, new Color(.09f,.10f,.12f));
-            GUI.DrawTexture(rect, channel == 0 ? art : debug);
+            GUI.DrawTexture(rect, channel == 0 && (!showStructure || volume.RoofEdges == null) ? art : debug);
             if (channel == 0 && showStructure && volume.ContactRows != null && Event.current.type == EventType.Repaint) DrawLines(rect);
         }
 

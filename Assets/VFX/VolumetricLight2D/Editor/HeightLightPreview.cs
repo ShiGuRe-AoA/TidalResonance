@@ -9,7 +9,7 @@ namespace TidalResonance.Editor
     internal sealed class HeightLightPreview : EditorWindow
     {
         private static readonly string[] Views = { "合成", "地面高度", "表面受光", "空气散射", "原图", "世界法线", "表面高度", "仅投影" };
-        internal static readonly string[] Shapes = { "自动识别", "双坡屋顶", "树冠", "岩石", "直立角色", "忽略" };
+        internal static readonly string[] Shapes = { "自动识别", "建筑", "树冠", "岩石", "直立角色", "忽略" };
 
         private struct Proxy
         {
@@ -22,6 +22,10 @@ namespace TidalResonance.Editor
         private readonly List<Proxy> proxies = new List<Proxy>();
         private readonly Dictionary<(Sprite, LightShape), SpriteVolume> volumes =
             new Dictionary<(Sprite, LightShape), SpriteVolume>();
+        // A scene change can trigger a full scan even when all roof art
+        // stayed unchanged. Keep at most one scan's automatic fits.
+        private Dictionary<Object, SpriteVolume> roofs = new Dictionary<Object, SpriteVolume>();
+        private float lastThickness, lastRidge;
         private Material material;
         private Texture2D heights, surfaces, owners, normals;
         private Color32[] directions;
@@ -52,6 +56,7 @@ namespace TidalResonance.Editor
         private void OnEnable()
         {
             SceneView.duringSceneGui += DrawScene;
+            LightStructure.RoofModeChanged += Refresh;
             EditorApplication.hierarchyChanged += Refresh;
             EditorApplication.projectChanged += Refresh;
             Undo.undoRedoPerformed += Refresh;
@@ -62,6 +67,7 @@ namespace TidalResonance.Editor
         private void OnDisable()
         {
             SceneView.duringSceneGui -= DrawScene;
+            LightStructure.RoofModeChanged -= Refresh;
             EditorApplication.hierarchyChanged -= Refresh;
             EditorApplication.projectChanged -= Refresh;
             Undo.undoRedoPerformed -= Refresh;
@@ -122,6 +128,7 @@ namespace TidalResonance.Editor
             EditorGUI.BeginChangeCheck();
             thickness = EditorGUILayout.Slider("体积厚度", thickness, 0, 1.6f);
             ridge = EditorGUILayout.Slider("屋脊增高比例", ridge, .05f, .55f);
+            if (LightStructure.HasProfiles) LightStructure.DrawRoofMode();
             if (EditorGUI.EndChangeCheck()) Refresh();
             EditorGUI.BeginChangeCheck();
             EditorGUILayout.Space();
@@ -179,7 +186,7 @@ namespace TidalResonance.Editor
             return LightShape.Ignore;
         }
 
-        private void Register(Renderer renderer)
+        private void Register(Renderer renderer, Dictionary<Object, SpriteVolume> previous)
         {
             if (!renderer.enabled || !renderer.gameObject.activeInHierarchy ||
                 SceneVisibilityManager.instance.IsHidden(renderer.gameObject)) return;
@@ -222,20 +229,40 @@ namespace TidalResonance.Editor
                     : sr ? RoofSilhouette.Capture(null, sr.sprite.bounds, material, sr.sprite)
                     : RoofSilhouette.Capture(map, b, material);
                 if (image == null) return;
-                var lines = !transformed && saved != null && saved.shape == shape ? saved : RoofTrace.Estimate(image, shape);
-                volume = new SpriteVolume(image, lines, thickness, ridge);
+                Object source = sr && !transformed ? (Object)sr.sprite : renderer;
+                bool autoRoof = shape == LightShape.Roof && (transformed || saved?.shape != shape || !LightStructure.UseSavedRoofs);
+                if (!autoRoof || !previous.TryGetValue(source, out volume) || !SameImage(image, volume.Image))
+                    volume = SpriteVolume.Create(image, shape, transformed ? null : saved, thickness, ridge);
+                if (autoRoof) roofs[source] = volume;
                 if (sr && !transformed) volumes[(sr.sprite, shape)] = volume;
             }
             proxies.Add(new Proxy { id = proxies.Count + 1, bounds = b, volume = volume, mirror = mirror, selected = selected });
+        }
+
+        private static bool SameImage(RoofSilhouette a, RoofSilhouette b)
+        {
+            if (a.W != b.W || a.H != b.H) return false;
+            for (int i = 0; i < a.Pixels.Length; i++)
+            {
+                var p = a.Pixels[i];
+                var q = b.Pixels[i];
+                if (p.r != q.r || p.g != q.g || p.b != q.b || p.a != q.a) return false;
+            }
+            return true;
         }
 
         private void Scan()
         {
             proxies.Clear();
             volumes.Clear();
+            var previous = roofs;
+            roofs = new Dictionary<Object, SpriteVolume>();
+            if (lastThickness != thickness || lastRidge != ridge) previous.Clear();
+            lastThickness = thickness;
+            lastRidge = ridge;
             skippedMaps = 0;
-            foreach (var map in FindObjectsByType<TilemapRenderer>(FindObjectsSortMode.None)) Register(map);
-            foreach (var sprite in FindObjectsByType<SpriteRenderer>(FindObjectsSortMode.None)) Register(sprite);
+            foreach (var map in FindObjectsByType<TilemapRenderer>(FindObjectsSortMode.None)) Register(map, previous);
+            foreach (var sprite in FindObjectsByType<SpriteRenderer>(FindObjectsSortMode.None)) Register(sprite, previous);
             proxies.Sort((a, b) => b.bounds.min.y.CompareTo(a.bounds.min.y));
             Repaint();
         }
@@ -249,7 +276,7 @@ namespace TidalResonance.Editor
             var b = obj.bounds;
             float sx = b.size.x / a.W, sy = b.size.y / a.H;
             float dx = region.width / nx, dy = region.height / ny;
-            float origin = b.max.y - (a.Root + .5f) * sy;
+            float origin = b.max.y - (volume.Root + .5f) * sy;
             int left = Mathf.Max(0, Mathf.FloorToInt((b.min.x - region.x) / dx));
             int right = Mathf.Min(nx, Mathf.CeilToInt((b.max.x - region.x) / dx));
             int bottom = Mathf.Max(0, Mathf.FloorToInt((b.min.y - region.y) / dy));
@@ -377,7 +404,7 @@ namespace TidalResonance.Editor
                 float gain = heightScale * (obj.selected ? selectionScale : 1) * v.Lines.height;
                 Bounds b = obj.bounds;
                 float unit = b.size.y / v.Image.H;
-                float root = b.max.y - (v.Image.Root + .5f) * unit;
+                float root = b.max.y - (v.Root + .5f) * unit;
                 var footprint = Rect.MinMaxRect(b.min.x, root - v.MaxDepth * unit, b.max.x, root - v.MinDepth * unit);
                 bool draw = visible.Overlaps(new Rect(b.min.x, b.min.y, b.size.x, b.size.y));
                 if (!draw && !extent.Overlaps(footprint)) continue;

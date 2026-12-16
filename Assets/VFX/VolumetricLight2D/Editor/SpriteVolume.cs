@@ -20,14 +20,41 @@ namespace TidalResonance.Editor
         internal readonly Sample[] Data;
         internal float Peak, MinDepth, MaxDepth;
         internal readonly int[] ContactRows;
+        internal readonly int Root;
+        internal readonly byte[] RoofEdges;
 
-        internal SpriteVolume(RoofSilhouette image, StructureLines lines, float depth, float pitch)
+        internal static SpriteVolume Create(RoofSilhouette image, LightShape shape, StructureLines saved,
+            float depth, float pitch)
+        {
+            if (saved != null && saved.shape == shape && (shape != LightShape.Roof || LightStructure.UseSavedRoofs))
+                return new SpriteVolume(image, saved, depth, pitch);
+
+            var lines = new StructureLines { shape = shape };
+            if (shape != LightShape.Roof)
+            {
+                float contact = (image.Root + .5f) / image.H;
+                lines.ground.Add(new Vector2(0, contact));
+                lines.ground.Add(new Vector2(1, contact));
+            }
+            return new SpriteVolume(image, lines, depth, pitch, shape == LightShape.Roof);
+        }
+
+        private SpriteVolume(RoofSilhouette image, StructureLines lines, float depth, float pitch, bool autoRoof = false)
         {
             Image = image;
+            Root = image.Root;
             Lines = lines;
             Data = new Sample[image.W * image.H];
             depth *= lines.thickness;
-            if (lines.shape == LightShape.Roof)
+            if (autoRoof)
+            {
+                var trace = new RoofTrace(image);
+                trace.Build(Data, depth, pitch);
+                Root = trace.Root;
+                ContactRows = trace.Contacts;
+                RoofEdges = trace.Edges;
+            }
+            else if (lines.shape == LightShape.Roof)
             {
                 ContactRows = FindContacts(image);
                 Building(depth, pitch);

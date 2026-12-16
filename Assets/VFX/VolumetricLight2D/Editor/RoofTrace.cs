@@ -1,333 +1,698 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using static UnityEngine.Mathf;
 
 namespace TidalResonance.Editor
 {
-    // Fit V-shaped lines to the two sides of a common ridge. Reject paint
-    // details whose positions do not agree with the fit on the second pass.
-    internal static class RoofTrace
+    // Pixel-space solver shared by whole Tilemaps and Sprites. The input is an
+    // upright silhouette, with y increasing towards the viewer. All auxiliary
+    // tracks and measurements are discarded after the volume has been built.
+    internal sealed class RoofTrace
     {
-        private struct Line
+        private readonly RoofSilhouette image;
+        private readonly int width, span, top, bottom, unit;
+        private readonly List<Face> faces = new List<Face>();
+        private readonly List<Seam> seams = new List<Seam>();
+        private readonly List<Patch>[] columns;
+        private readonly int[] bases;
+        internal readonly int[] Contacts;
+        internal int Root => bottom;
+        internal readonly byte[] Edges; // 1 = eave, 2 = ridge or crossing
+
+        private struct Strip
         {
-            internal float mid, peak, slope;
-            internal float At(float x) => peak + slope * Mathf.Abs(x - mid);
+            internal int x, start, end;
         }
 
-        private static bool Fit(List<Vector2> points, int width, int span, float mid, out Line line)
+        private struct Seam
         {
-            line = new Line { mid = mid };
-            for (int pass = 0; pass < 2; pass++)
-            {
-                double x = 0, y = 0, xx = 0, xy = 0;
-                int left = 0, n = 0;
-                foreach (var p in points)
-                {
-                    if (pass != 0 && Mathf.Abs(line.At(p.x) - p.y) >= span * .028f) continue;
-                    double d = Math.Abs(p.x - mid);
-                    x += d; y += p.y; xx += d * d; xy += d * p.y;
-                    if (p.x < mid) left++;
-                    n++;
-                }
-                if (Math.Min(left, n - left) < Mathf.Max(3, width * .035f) || n * xx <= x * x) return false;
-                line.slope = (float)((n * xy - x * y) / (n * xx - x * x));
-                line.peak = (float)((y - line.slope * x) / n);
-            }
-            return line.slope > .08f && line.slope < 2;
+            internal int left, right, row;
+            internal double strength;
         }
 
-        internal static StructureLines Estimate(RoofSilhouette a, LightShape shape)
+        private sealed class Gable
         {
-            var result = new StructureLines { shape = shape };
-            // Buildings derive their support from the visible footprint.
-            if (shape != LightShape.Roof)
-            {
-                float contact = (a.Root + .5f) / a.H;
-                result.ground.Add(new Vector2(0, contact));
-                result.ground.Add(new Vector2(1, contact));
-                return result;
-            }
-
-            var tile = RoofPixels(a);
-            // A sudden step in both sides of the skyline separates lower wings.
-            int l = a.Left, r = a.Right;
-            float jump = a.Span * .12f;
-            while (l < r && a.First[l] - a.First[l + 1] < jump) l++;
-            while (r > l && a.First[r] - a.First[r - 1] < jump) r--;
-            if (r - l > a.Width * .2f && Math.Min(l - a.Left, a.Right - r) >= Mathf.Max(3, a.Width * .04f)
-                && Trace(a, tile, l, r, result.roofs)) return result;
-            if (TraceHorizontal(a, tile, result.roofs)) return result;
-
-            // With weak colour evidence leave a single editable gable.
-            var band = new RoofBand { peak = 1 };
-            int mid = (a.Left + a.Right) / 2;
-            foreach (int x in new[] { a.Left, mid, a.Right })
-            {
-                float t = Mathf.Min(a.First[x], a.Top + a.Span * .36f);
-                Knot(band, a, x, t, t + (a.Root - t) * .34f);
-            }
-            result.roofs.Add(band);
-            return result;
+            internal int left, right, x;
+            internal double apex, lip, edge;
+            internal Face behind, mate;
+            internal bool dormer;
         }
 
-        private static void Knot(RoofBand band, RoofSilhouette a, float x, float top, float bottom)
+        private sealed class Face
         {
-            float u = (x + .5f) / a.W;
-            if (band.knots.Count > 0 && u <= band.knots[band.knots.Count - 1].x) return;
-            band.knots.Add(new Vector3(u, Mathf.Clamp01(top / a.H), Mathf.Clamp01(bottom / a.H)));
+            internal int left, right;
+            internal double slope, intercept, front;
+            internal bool weak;
+            internal Gable pair;
+            internal readonly List<double> anchors = new List<double>();
+            internal double At(int x) => slope * x + intercept;
         }
 
-        private static int Bin(Color32 c) => (c.r >> 4) * 256 + (c.g >> 4) * 16 + (c.b >> 4);
-
-        private static byte[] RoofPixels(RoofSilhouette a)
+        private sealed class Patch
         {
-            int w = a.W, span = a.Span;
-            var bins = new int[4096];
-            int total = 0;
+            internal Face face;
+            internal int start, end, crest, cross, stop;
+            internal bool hidden, trim;
+        }
+
+        private static int Round(double v) => (int)Math.Floor(v + .5);
+
+        private static T Median<T>(List<T> values)
+        {
+            values.Sort();
+            return values[values.Count / 2];
+        }
+
+        internal RoofTrace(RoofSilhouette a)
+        {
+            image = a;
+            width = a.Width;
+            var counts = new int[a.H];
+            int widest = 0;
             for (int i = 0; i < a.Pixels.Length; i++)
-                if (a.Has(i) && i / w - a.First[i % w] < span * .09f)
-                {
-                    bins[Bin(a.Pixels[i])]++;
-                    total++;
-                }
-            var tile = new byte[a.Pixels.Length];
-            for (int i = 0; i < tile.Length; i++)
-                if (a.Has(i) && bins[Bin(a.Pixels[i])] >= total * .012f) tile[i] = 1;
-
-            return tile;
+                if (a.Has(i)) widest = Max(widest, ++counts[i / a.W]);
+            top = a.Top;
+            bottom = a.Root;
+            while (top < bottom && counts[top] < widest * .045) top++;
+            while (bottom > top && counts[bottom] < widest * .045) bottom--;
+            span = Max(1, bottom - top);
+            unit = Max(1, Round(Min(width, span) / 110.0));
+            columns = new List<Patch>[a.W];
+            for (int x = a.Left; x <= a.Right; x++) columns[x] = new List<Patch>();
+            bases = new int[a.W];
+            Contacts = new int[a.W];
+            Array.Fill(Contacts, -1);
+            Edges = new byte[a.Pixels.Length];
         }
 
-        // A long horizontal ridge and a long shared eave describe a roof
-        // sloping towards the viewer. Do not split it at short dormer edges.
-        private static bool TraceHorizontal(RoofSilhouette a, byte[] tile, List<RoofBand> output)
+        internal void Build(SpriteVolume.Sample[] data, float thickness, float pitch)
         {
-            int span = a.Span, w = a.W, gap = Mathf.Max(1, Mathf.RoundToInt(span * .014f));
-            if (span < 24 || a.Width < 24) return false;
-            int left = a.Right, right = a.Left, flat = 0;
-            for (int x = a.Left; x <= a.Right; x++)
+            var tracks = TraceBands();
+            foreach (var track in tracks)
             {
-                if (a.First[x] > a.Top + span * .08f) continue;
-                left = Math.Min(left, x);
-                right = Math.Max(right, x);
-                flat++;
+                if (track.Count < Math.Max(unit * 3, width * .037)) continue;
+                var parts = new List<Face>();
+                Split(track, parts, 0, track.Count, 0);
+                JoinGables(parts);
+                foreach (var face in parts) AddPatches(face, track);
+                faces.AddRange(parts);
             }
-            if (flat < a.Width * .6f) return false;
+            int datum = Supports();
+            FindSeams();
+            ResolveOverlaps();
+            double slope = EstimateSlope();
+            double rise = slope / (1 + slope);
+            SolveDepth(datum, rise);
+            Render(data, thickness, pitch - .3f, rise);
+        }
 
-            // Compare rows across a small gap so outlines do not dominate.
-            // Require a sustained run of the skyline palette above the edge.
-            int width = right - left + 1;
-            int Count(int y, int l, int r)
+        // Learn which colours occur near the skyline more often than on the
+        // facade. Average only covered texels, so gaps in trim don't dilute
+        // the support for a roof or introduce normals in transparent space.
+        private List<List<Strip>> TraceBands()
+        {
+            var a = image;
+            const int bins = 1 << 15;
+            var count = new int[bins];
+            var weight = new float[bins];
+            var lower = new float[bins];
+            int area = 0;
+            int Bin(Color32 c) => (c.r >> 3) * 1024 + (c.g >> 3) * 32 + (c.b >> 3);
+            for (int x = a.Left; x <= a.Right; x++)
+            for (int y = a.First[x]; y <= a.Last[x]; y++)
             {
+                int i = y * a.W + x;
+                if (!a.Has(i)) continue;
+                int k = Bin(a.Pixels[i]);
+                double t = (double)(y - top) / span, r = (double)(y - a.First[x]) / span;
+                count[k]++;
+                area++;
+                weight[k] = (float)(weight[k] + Math.Clamp(1 - r * 4, 0, 1) * Math.Clamp(1.45 - t * 1.7, 0, 1));
+                lower[k] = (float)(lower[k] + Math.Clamp((t - .49) * 3.8, 0, 1));
+            }
+            for (int k = 0; k < bins; k++)
+                if (count[k] > 0)
+                    weight[k] = (float)(weight[k] / (weight[k] + 1.8 * lower[k] + count[k] * .06 + Math.Max(1, area * .00009)));
+
+            int stride = a.W + 1;
+            var sum = new float[stride * (a.H + 1)];
+            var coverage = new int[sum.Length];
+            for (int y = 0; y < a.H; y++)
+            {
+                double value = 0;
                 int n = 0;
-                for (int x = l; x <= r; x++) n += tile[y * w + x];
-                return n;
-            }
-            int eave = 0, loss = 0;
-            for (int y = a.Top + span / 7; y < a.Top + span * .64f; y++)
-            {
-                int above = Count(y - gap, left, right);
-                if (above < width * .53f || Count(y - 2 * gap, left, right) < width * .45f) continue;
-                int drop = above - Math.Max(Count(y + gap, left, right), Count(y + 2 * gap, left, right));
-                if (drop > loss) { loss = drop; eave = y; }
-            }
-            if (loss < width * .29f) return false;
-
-            int ridge = a.Top;
-            float contrast = 0;
-            for (int y = a.Top + gap; y < a.Top + (eave - a.Top) * .45f; y++)
-            {
-                float edge = 0;
-                for (int x = left; x <= right; x++)
+                for (int x = 0; x < a.W; x++)
                 {
-                    int i = y * w + x;
-                    if (!a.Has(i) || !a.Has(i - w)) continue;
-                    Color32 p = a.Pixels[i], q = a.Pixels[i - w];
-                    edge += Math.Abs(p.r - q.r) + Math.Abs(p.g - q.g) + Math.Abs(p.b - q.b);
-                }
-                if (edge > contrast) { ridge = y; contrast = edge; }
-            }
-            var main = new RoofBand { peak = -1, rise = (eave - ridge) * .45f / a.H };
-            Knot(main, a, left, ridge, eave);
-            Knot(main, a, right, ridge, eave);
-            output.Add(main);
-
-            // A projecting roof may overlap the eave or start across a short wall.
-            // Fit both sides of a projecting gable, including off-centre ones.
-            var points = new List<Vector2>();
-            for (int x = left; x <= right; x++)
-            {
-                int first = -1, last = -1;
-                for (int y = eave; y <= a.Last[x]; y++)
-                {
-                    if (last >= 0 && y - last > gap + 1)
-                    {
-                        if (last - first >= 3 * gap) break;
-                        first = last = -1;
-                    }
-                    if (first < 0 && y > eave + span * .13f) break;
-                    if (tile[y * w + x] == 0) continue;
-                    if (first < 0) first = y;
-                    last = y;
-                }
-                if (last - first >= 3 * gap) points.Add(new Vector2(x, last + 1));
-            }
-            if (points.Count < width * .11f) return true;
-            int trim = points.Count / 32;
-            int l = (int)points[trim].x, r = (int)points[points.Count - 1 - trim].x;
-            float mid = (l + r) * .5f;
-            if (r - l > width * .78f || points.Count < (r - l) * .4f || !Fit(points, width, span, mid, out var gable)) return true;
-            int inliers = 0;
-            foreach (var p in points)
-                if (Mathf.Abs(gable.At(p.x) - p.y) < 2 * gap) inliers++;
-            float edgeY = gable.At(l) + gap, tip = gable.peak + gap;
-            if (inliers < points.Count * .65f || tip < ridge + gap || edgeY < eave + 4 * gap ||
-                edgeY - tip >= eave - ridge || edgeY > a.Root - span * .13f) return true;
-
-            // A crossing gable shares the main ridge and eave elevation.
-            // A separate, lower gable uses its own footprint and ridge.
-            bool crossing = tip <= eave;
-            float shoulder = crossing ? eave : tip;
-            float join = crossing ? ridge : Mathf.Max(eave, tip - (edgeY - tip));
-            if (crossing)
-            {
-                main.setback = (edgeY - eave) / a.H;
-                main.rise = (edgeY - tip) / a.H;
-            }
-            var front = new RoofBand { peak = 1 };
-            Knot(front, a, l, shoulder, edgeY);
-            Knot(front, a, mid, join, tip);
-            Knot(front, a, r, shoulder, edgeY);
-            output.Add(front);
-
-            // A second pair of roof strips on both sides marks lower awnings.
-            // Windows and isolated trim cannot provide support on both sides.
-            if (Math.Min(l - left, right - r) < width * .09f) return true;
-            int start = -1, end = -1;
-            for (int y = eave + 3 * gap; y < a.Root - gap; y++)
-            {
-                if (Count(y, left, l - 1) > (l - left) * .48f && Count(y, r + 1, right) > (right - r) * .48f)
-                {
-                    if (start < 0) start = y;
-                    end = y;
-                }
-                else if (start >= 0 && y - end > gap)
-                {
-                    if (end - start >= 3 * gap) break;
-                    start = -1;
+                    int i = y * a.W + x, j = (y + 1) * stride + x + 1;
+                    if (a.Has(i)) { value += weight[Bin(a.Pixels[i])]; n++; }
+                    sum[j] = (float)(sum[j - stride] + value);
+                    coverage[j] = coverage[j - stride] + n;
                 }
             }
-            if (start < 0 || end - start < 3 * gap) return true;
-            void Awning(int lo, int hi)
+            double Material(int x, int y)
             {
-                int x0 = hi, x1 = lo;
-                for (int x = lo; x <= hi; x++)
-                {
-                    int n = 0;
-                    for (int y = start; y <= end; y++) n += tile[y * w + x];
-                    if (n <= (end - start) * .5f) continue;
-                    x0 = Math.Min(x0, x);
-                    x1 = Math.Max(x1, x);
-                }
-                if (x1 <= x0) return;
-                var band = new RoofBand { peak = -1, rise = (end - start) * main.rise / (eave - ridge) };
-                Knot(band, a, x0, start, end + 1);
-                Knot(band, a, x1, start, end + 1);
-                output.Add(band);
+                int l = Max(0, x - unit), r = Min(a.W, x + unit + 1);
+                int t = Max(0, y - unit) * stride, d = Min(a.H, y + unit + 1) * stride;
+                double value = (double)sum[d+r] - sum[d+l] - sum[t+r] + sum[t+l];
+                int n = coverage[d+r] - coverage[d+l] - coverage[t+r] + coverage[t+l];
+                return value / Max(1, n);
             }
-            Awning(left, l - 1);
-            Awning(r + 1, right);
-            return true;
-        }
+            var seeds = new List<double>();
+            for (int x = a.Left; x <= a.Right; x += unit)
+            for (int y = a.First[x]; y <= a.Last[x] && y <= a.First[x] + span * .32; y += unit)
+                if (a.Has(y * a.W + x)) seeds.Add(Material(x, y));
+            double threshold = seeds.Count == 0 ? .13 : Math.Clamp(Median(seeds) * .5, .13, .34);
 
-        private static bool Trace(RoofSilhouette a, byte[] tile, int l, int r, List<RoofBand> output)
-        {
-            int w = a.W, span = a.Span, gap = Mathf.Max(1, Mathf.RoundToInt(span * .014f));
-            var main = new List<Vector2>();
-            var wings = new List<Vector2>();
-            var upper = new List<Vector2>();
-            var joint = new List<Vector2>();
-            var ends = new int[w];
-            var starts = new int[w];
+            var tracks = new List<List<Strip>>();
+            var strips = new List<Strip>();
             for (int x = a.Left; x <= a.Right; x++)
             {
-                int start = -1, end = -1, count = 0, last = 0;
-                for (int y = a.First[x]; y <= a.Last[x] + gap + 1; y++)
+                strips.Clear();
+                int start = -1, end = -1, hits = 0;
+                for (int y = a.First[x]; y <= a.Last[x] + unit * 2 + 1; y++)
                 {
-                    int i = y * w + x;
-                    if (y <= a.Last[x] && tile[i] + (x > 0 ? tile[i - 1] : 0) + (x + 1 < w ? tile[i + 1] : 0) >= 2)
+                    double limit = y - a.First[x] < span * .34 ? Math.Min(threshold, .21) : threshold;
+                    if (y <= a.Last[x] && a.Has(y * a.W + x) && Material(x, y) > limit)
                     {
                         if (start < 0) start = y;
                         end = y;
+                        hits++;
                     }
-                    else if (start >= 0 && y - end > gap)
+                    else if (start >= 0 && y - end > unit * 2)
                     {
-                        if (end + 1 - start > span * .05f)
-                        {
-                            if (count == 0 && start > a.First[x] + gap) break;
-                            last = end + 1;
-                            if (count++ == 0) ends[x] = last;
-                            else { starts[x] = start; break; }
-                        }
+                        if (end - start >= Math.Max(3 * unit, span * .035) && hits > .64 * (end - start))
+                            strips.Add(new Strip { x = x, start = start - a.First[x] < 3 * unit ? a.First[x] : start, end = end + 1 });
                         start = -1;
+                        hits = 0;
                     }
                 }
-                if (count == 0) continue;
-                if (x < l || x > r) { wings.Add(new Vector2(x, ends[x])); continue; }
-                main.Add(new Vector2(x, last));
-                if (starts[x] - ends[x] <= span * .055f) continue;
-                upper.Add(new Vector2(x, ends[x]));
-                joint.Add(new Vector2(x, starts[x]));
+                // Follow the eave across gaps left by chimneys and ornaments.
+                for (int i = strips.Count - 1; i >= 0; i--)
+                {
+                    var s = strips[i];
+                    List<Strip> match = null;
+                    double best = double.PositiveInfinity;
+                    for (int j = tracks.Count - 1; j >= 0; j--)
+                    {
+                        var track = tracks[j];
+                        var prev = track[track.Count - 1];
+                        int dx = x - prev.x;
+                        if (dx < 1 || dx > unit * 4 + 1) continue;
+                        double cost = Abs(s.end - prev.end) + dx * .72;
+                        if (cost >= unit * 5.6 + dx * 1.55 || cost >= best) continue;
+                        best = cost;
+                        match = track;
+                    }
+                    if (match == null) tracks.Add(match = new List<Strip>());
+                    match.Add(s);
+                }
+            }
+            return tracks;
+        }
+
+        // Running moments let us evaluate a candidate split in constant time.
+        private struct Fit
+        {
+            private double sx, sy, xx, xy, yy;
+            private int count;
+            internal void Add(Strip p, int sign = 1)
+            {
+                double x = p.x, y = p.end;
+                count += sign;
+                sx += sign * x; sy += sign * y;
+                xx += sign * x * x; xy += sign * x * y; yy += sign * y * y;
+            }
+            internal double Error(out double m, out double b)
+            {
+                m = (count * xy - sx * sy) / Math.Max(1, count * xx - sx * sx);
+                b = (sy - m * sx) / count;
+                return Math.Max(0, yy - m * xy - b * sy);
+            }
+        }
+
+        private void Split(List<Strip> track, List<Face> parts, int start, int end, int level)
+        {
+            int n = end - start, min = Max(5, Max(4 * unit, Round(width * .037)));
+            Fit fit = default;
+            for (int j = start; j < end; j++) fit.Add(track[j]);
+            double error = fit.Error(out double m, out double b), best = error;
+            int cut = 0;
+            if (n >= 2 * min && level < 6 && error > n * unit * unit * 1.5)
+            {
+                Fit left = default, right = fit;
+                for (int k = start + 1; k <= end - min; k++)
+                {
+                    left.Add(track[k-1]);
+                    right.Add(track[k-1], -1);
+                    if (k < start + min || (k - start - min) % Max(1, unit / 2) != 0) continue;
+                    double cost = left.Error(out _, out _) + right.Error(out _, out _);
+                    if (cost < best) { best = cost; cut = k; }
+                }
+            }
+            if (cut > 0 && best < error * .64 && error - best > min * unit * unit * 4)
+            {
+                Split(track, parts, start, cut, level + 1);
+                Split(track, parts, cut, end, level + 1);
+                return;
+            }
+            int l = track[start].x, r = track[end-1].x;
+            if (Math.Abs(m) > 2.2 || r - l < unit * 3) return;
+            Fit inliers = default;
+            int good = 0;
+            for (int j = start; j < end; j++)
+            {
+                var p = track[j];
+                if (Math.Abs(p.end - m * p.x - b) >= unit * 3.25) continue;
+                inliers.Add(p);
+                good++;
+            }
+            if (good > n * .63) inliers.Error(out m, out _);
+            if (Math.Abs(m) < .135) m = 0;
+            var offsets = new List<double>(n);
+            for (int j = start; j < end; j++) offsets.Add(track[j].end - m * track[j].x);
+            parts.Add(new Face { left = l, right = r, slope = m, intercept = Median(offsets), weak = good < n * .72 });
+        }
+
+        private void JoinGables(List<Face> parts)
+        {
+            for (int j = 0; j < parts.Count - 1; j++)
+            {
+                var p = parts[j];
+                if (p.slope >= -.18) continue;
+                int g = j + 1;
+                while (g < parts.Count && parts[g].left - p.right < width * .09 &&
+                       (parts[g].slope < .18 || (g + 1 < parts.Count &&
+                       parts[g].right - parts[g].left < Math.Min(p.right - p.left, width * .05)))) g++;
+                if (g >= parts.Count) continue;
+                var q = parts[g];
+                if (q.slope <= .18 || q.left - p.right >= width * .1) continue;
+                int x = Round((p.intercept - q.intercept) / (q.slope - p.slope));
+                if (x <= p.left + unit || x >= q.right - unit ||
+                    Math.Abs(x - (q.left + p.right) * .5) >= Math.Max(unit * 5, (q.right - p.left) * .18)) continue;
+                p.pair = q.pair = new Gable { left = p.left, right = q.right, x = x,
+                    apex = p.At(x), lip = (p.At(p.left) + q.At(q.right)) * .5 };
+                p.right = x;
+                q.left = x + 1;
+                parts.RemoveRange(j + 1, g - j - 1);
+                j++;
+            }
+        }
+
+        private void AddPatches(Face f, List<Strip> track)
+        {
+            var rows = new List<int>();
+            int previous = track[0].start, first = 0;
+            for (int x = f.left; x <= f.right; x++)
+            {
+                while (first < track.Count && track[first].x < x - unit * 2) first++;
+                rows.Clear();
+                for (int j = first; j < track.Count && track[j].x <= x + unit * 2; j++) rows.Add(track[j].start);
+                if (rows.Count > 0) previous = Median(rows);
+                int end = Max(image.First[x], Min(image.Last[x] + 1, Round(f.At(x))));
+                columns[x].Add(new Patch { face = f, start = previous, end = end });
+            }
+        }
+
+        private int Supports()
+        {
+            var a = image;
+            var supports = new List<int>();
+            for (int x = a.Left; x <= a.Right; x++)
+            {
+                int y = a.Last[x];
+                if (y < bottom - span * .205 || y > bottom) continue;
+                int count = 0;
+                for (int i = Max(a.Left, x - unit * 3); i <= Min(a.Right, x + unit * 3); i++)
+                    if (Abs(a.Last[i] - y) < unit * 2) count++;
+                if (count < unit * 2) continue;
+                Contacts[x] = y;
+                supports.Add(x);
+            }
+            // A short elevated span between two deeper piers is an arch.
+            for (int j = 1; j < supports.Count - 1; j++)
+            {
+                int start = j, y = a.Last[supports[j]];
+                while (j + 1 < supports.Count && supports[j + 1] == supports[j] + 1 &&
+                       Abs(a.Last[supports[j + 1]] - y) <= 3 * unit) j++;
+                if (j + 1 >= supports.Count) break;
+                int l = Contacts[supports[start-1]], r = Contacts[supports[j+1]];
+                if (Min(l, r) > y + unit * 6 && Abs(l - r) <= unit * 5)
+                    for (int i = start; i <= j; i++) Contacts[supports[i]] = -1;
+            }
+            supports.RemoveAll(x => Contacts[x] < 0);
+            int datum = supports.Count > 0 ? Median(supports.ConvertAll(x => Contacts[x])) : bottom;
+            var values = new List<int>();
+            int k = 0;
+            for (int x = a.Left; x <= a.Right; x++)
+            {
+                while (k + 1 < supports.Count && Abs(supports[k+1] - x) < Abs(supports[k] - x)) k++;
+                values.Clear();
+                if (supports.Count > 0)
+                {
+                    int q = supports[k];
+                    for (int i = Max(a.Left, q - unit * 5); i <= Min(a.Right, q + unit * 5); i++)
+                        if (Contacts[i] >= 0) values.Add(Contacts[i]);
+                }
+                bases[x] = values.Count == 0 ? datum : Median(values);
+            }
+            return datum;
+        }
+
+        // Strong horizontal colour transitions are candidates for the far
+        // ridge and for occlusion boundaries between successive roof tiers.
+        private void FindSeams()
+        {
+            var a = image;
+            for (int y = top + unit; y < bottom; y++)
+            {
+                int length = 0, l = a.W, r = -1;
+                double strength = 0;
+                for (int x = a.Left; x <= a.Right; x++)
+                {
+                    int i = y * a.W + x;
+                    if (!a.Has(i) || !a.Has(i - a.W)) continue;
+                    var p = a.Pixels[i];
+                    var q = a.Pixels[i - a.W];
+                    double contrast = (Abs(p.r - q.r) + Abs(p.g - q.g) + Abs(p.b - q.b)) / 3.0;
+                    if (contrast < 17) continue;
+                    length++;
+                    l = Min(l, x);
+                    r = x;
+                    strength += Math.Min(80, contrast);
+                }
+                if (length > width * .32)
+                    seams.Add(new Seam { left = l, right = r, row = y, strength = strength / width });
+            }
+            seams.Sort((a, b) => a.strength == b.strength ? a.row.CompareTo(b.row) : b.strength.CompareTo(a.strength));
+        }
+
+        private void FindBackground(Gable g)
+        {
+            var first = image.First;
+            if (Min(first[g.left], first[g.right]) - first[g.x] > span * .09) return;
+            foreach (var l in faces)
+            {
+                if (l.slope != 0 || l.left >= g.left || l.right < g.left - unit * 6) continue;
+                foreach (var r in faces)
+                {
+                    if (r.slope != 0 || r.right <= g.right || r.left > g.right + unit * 6) continue;
+                    if (Math.Abs(l.intercept - r.intercept) >= 4 * unit ||
+                        l.intercept >= g.lip + span * .22 || l.intercept <= g.apex - span * .2) continue;
+                    g.behind = l;
+                    g.mate = r;
+                    g.edge = (l.intercept + r.intercept) * .5;
+                }
+            }
+            if (g.right - g.left >= width * .2) return;
+            double best = double.PositiveInfinity;
+            foreach (var f in faces)
+            {
+                if (f.slope != 0 || f.left > g.right + unit * 5 || f.right < g.left - unit * 5 ||
+                    f.intercept < g.lip - unit || f.intercept >= g.lip + span * .2) continue;
+                double distance = Math.Abs(f.intercept - g.lip);
+                if (distance >= best) continue;
+                best = distance;
+                g.behind = g.mate = f;
+                g.edge = f.intercept;
+                g.dormer = true;
+            }
+        }
+
+        private void ResolveOverlaps()
+        {
+            var a = image;
+            foreach (var f in faces)
+                if (f.pair != null && f.left == f.pair.left) FindBackground(f.pair);
+
+            for (int x = a.Left; x <= a.Right; x++)
+            {
+                var patches = columns[x];
+                int first = a.First[x];
+                for (int i = patches.Count - 1; i >= 0; i--)
+                {
+                    var q = patches[i];
+                    var g = q.face.pair;
+                    if (g?.behind != null && q.end > first)
+                    {
+                        double t = (double)Abs(x - g.x) / Max(1, x < g.x ? g.x - g.left : g.right - g.x);
+                        double join = Math.Max(first, 2 * g.apex - g.lip);
+                        foreach (var s in seams)
+                        {
+                            if (s.left > g.x || s.right < g.x || s.row >= g.apex - unit || s.row >= top + span * .16) continue;
+                            join = s.row;
+                            break;
+                        }
+                        if (g.lip < g.edge || g.dormer) join = Math.Max(join, 2 * g.apex - g.lip);
+                        int cut = Round(join + (Math.Min(g.edge, g.lip - unit) - join) * t);
+                        if (cut > first + unit && cut < q.end - unit)
+                        {
+                            patches.Insert(i, new Patch { face = g.behind, start = first, end = Round(g.edge), hidden = true });
+                            q.start = cut;
+                        }
+                    }
+                    if (q.start >= q.end) patches.Remove(q);
+                }
             }
 
-            float mid = (l + r) * .5f;
-            if (!Fit(main, a.Width, span, mid, out var hall) || !Fit(wings, a.Width, span, mid, out var wing)
-                || !Fit(upper, a.Width, span, mid, out var tower) || !Fit(joint, a.Width, span, mid, out var join)
-                || tower.peak + gap >= join.peak || join.peak + gap >= hall.peak) return false;
-            int wallL = r, wallR = l, valid = 0;
-            foreach (var p in upper)
+            // Bridge narrow edge trim only between similar skylines.
+            for (int x = a.Left; x <= a.Right; x++)
             {
-                int x = (int)p.x;
-                if (Mathf.Abs(tower.At(x) - p.y) >= gap * 2 || Mathf.Abs(join.At(x) - starts[x]) >= gap * 2) continue;
-                wallL = Math.Min(wallL, x); wallR = Math.Max(wallR, x); valid++;
+                int first = a.First[x];
+                if (first == a.H || columns[x].Exists(p => p.start <= first + unit * 3)) continue;
+                for (int d = 1; d <= unit * 5; d++)
+                    if (Extend(x, x - d) || Extend(x, x + d)) break;
             }
-            if (valid < a.Width * .08f || wallL >= mid || wallR <= mid) return false;
-            int Extend(int start, int step)
+            for (int x = a.Left; x <= a.Right; x++)
             {
-                int end = start;
-                for (int x = start + step; x >= l && x <= r && Math.Abs(x - end) <= gap; x += step)
-                    if (starts[x] > 0 && Mathf.Abs(ends[x] - tower.At(x)) < gap * 2) end = x;
-                return Mathf.Clamp(end + step * Mathf.RoundToInt(gap * .5f), l, r);
+                var patches = columns[x];
+                var small = patches.Find(p => !p.hidden && p.face.pair?.dormer == true);
+                if (small != null)
+                {
+                    var g = small.face.pair;
+                    int start = Max(a.First[x], Round(g.apex - (g.lip - g.apex) * 1.25));
+                    small.start = Round(start + (small.end - g.apex) * .75);
+                    small.stop = Round(Math.Min(g.edge, g.lip + (g.edge - g.lip) * .78));
+                    patches.RemoveAll(q => q == small || Math.Abs(q.end - g.edge) <= unit * 3);
+                    patches.Insert(0, small);
+                    patches.Insert(0, new Patch { face = g.behind, start = a.First[x], end = Round(g.edge), hidden = true });
+                }
+                patches.Sort((p, q) => p.hidden == q.hidden ? p.end.CompareTo(q.end) : p.hidden ? -1 : 1);
             }
+        }
 
-            int left = Extend(wallL, -1), right = Extend(wallR, 1);
-            var high = new RoofBand { peak = 1, setback = (hall.peak + gap - join.peak) / a.H };
-            foreach (float x in new[] { left, mid, right })
-                Knot(high, a, x, a.First[Mathf.RoundToInt(x)], tower.At(x) + gap);
-            output.Add(high);
-
-            var body = new RoofBand();
-            void Edge(int x, float y) => Knot(body, a, x, y, hall.At(x) + gap);
-            Edge(l, a.First[l]);
-            Edge(left - 1, a.First[left - 1]);
-            Edge(left, tower.At(left) + gap);
-            Edge(wallL - 1, tower.At(wallL - 1) + gap);
-            Edge(wallL, join.At(wallL));
-            body.peak = body.knots.Count;
-            Knot(body, a, mid, join.peak, hall.peak + gap);
-            Edge(wallR, join.At(wallR));
-            Edge(wallR + 1, tower.At(wallR + 1) + gap);
-            Edge(right, tower.At(right) + gap);
-            Edge(right + 1, a.First[right + 1]);
-            Edge(r, a.First[r]);
-            output.Add(body);
-            foreach (var pair in new[] { (a.Left, l - 1), (r + 1, a.Right) })
+        private bool Extend(int x, int neighbor)
+        {
+            int start = image.First[x];
+            if (neighbor < image.Left || neighbor > image.Right || Abs(image.First[neighbor] - start) > unit * 4) return false;
+            foreach (var q in columns[neighbor])
             {
-                var side = new RoofBand { peak = -1 };
-                foreach (int x in new[] { pair.Item1, pair.Item2 })
-                    Knot(side, a, x, a.First[x], wing.At(x));
-                output.Add(side);
+                if (q.trim || q.start >= start + unit * 3 || q.end <= start + unit * 4) continue;
+                foreach (var p in columns[x])
+                    if (p.face == q.face) { p.start = start; return true; }
+                columns[x].Add(new Patch { face = q.face, start = start, end = q.end, hidden = q.hidden, trim = true });
+                return true;
             }
-            return true;
+            return false;
+        }
+
+        private double EstimateSlope()
+        {
+            var slopes = new List<double>();
+            foreach (var f in faces)
+                if (f.pair != null && f.right - f.left > width * .08) slopes.Add(Math.Abs(f.slope));
+            return slopes.Count == 0 ? .75 : Math.Clamp(Median(slopes), .32, 1.35);
+        }
+
+        private void SolveDepth(int datum, double rise)
+        {
+            // A lower roof pushes the wall above it back by its visible run.
+            for (int x = image.Left; x <= image.Right; x++)
+            {
+                var patches = columns[x];
+                double d = bases[x];
+                for (int j = patches.Count - 1; j >= 0; j--)
+                {
+                    var p = patches[j];
+                    if (p.hidden) continue;
+                    if (j + 1 < patches.Count)
+                    {
+                        var q = patches[j+1];
+                        if (!q.hidden && p.end < q.start + unit)
+                            d -= (q.end - q.start) * (q.face.slope == 0 ? 1 - rise : 1);
+                    }
+                    p.face.anchors.Add(d);
+                }
+            }
+            var values = new List<double>();
+            foreach (var f in faces)
+            {
+                var g = f.pair;
+                values.Clear();
+                if (g != null && g.right - g.left > width * .14)
+                {
+                    foreach (var other in faces)
+                        if (other.pair == g) values.AddRange(other.anchors);
+                }
+                else values.AddRange(f.anchors);
+                f.front = values.Count > 0 ? Median(values) : datum;
+                if (f.slope != 0) continue;
+                // Keep interrupted horizontal eaves on the same wall plane.
+                values.Clear();
+                foreach (var other in faces)
+                {
+                    if (other.slope != 0 || Math.Abs(other.intercept - f.intercept) >= 2 * unit) continue;
+                    for (int x = other.left; x <= other.right; x++)
+                        if (Contacts[x] >= 0 && Contacts[x] > bottom - span * .18) values.Add(Contacts[x]);
+                }
+                if (values.Count > 0) f.front = Median(values);
+            }
+            foreach (var f in faces)
+            {
+                var g = f.pair;
+                if (g?.behind == null || f.left != g.left || g.dormer) continue;
+                if (g.apex >= g.edge || g.edge >= g.lip || g.right - g.left <= width * .18 ||
+                    Math.Abs(g.behind.front - g.mate.front) >= span * .12) continue;
+                foreach (var other in faces)
+                    if (other.slope == 0 && Math.Abs(other.intercept - g.edge) < unit * 2)
+                        other.front = f.front - (g.lip - g.edge);
+            }
+            foreach (var f in faces)
+            {
+                var g = f.pair;
+                if (g?.dormer == true) f.front = g.behind.front - Math.Max(0, g.edge - g.lip) * (1 - rise);
+            }
+        }
+
+        private void MarkEdges(int x, Patch p)
+        {
+            var a = image;
+            var f = p.face;
+            var g = f.pair;
+            foreach (var s in seams)
+            {
+                if (s.row <= p.start + unit || s.row >= p.end - 5 * unit || s.row >= top + span * .45 ||
+                    s.left > x || s.right < x || s.strength <= 10) continue;
+                if (f.slope == 0 && p.start - a.First[x] <= 2 * unit && s.row - p.start < (p.end - p.start) * .43)
+                    p.crest = s.row;
+                if (g != null && s.left <= g.left + unit * 3 && s.right >= g.right - unit * 3 &&
+                    s.row > p.start + span * .08 && s.strength > 20 && s.row < g.apex - 4 * unit)
+                    p.cross = s.row;
+                break;
+            }
+            void Mark(int y, byte kind)
+            {
+                if ((uint)y >= a.H) return;
+                int i = y * a.W + x;
+                if (a.Has(i)) Edges[i] = kind;
+            }
+            if (!p.hidden)
+            {
+                Mark(p.end - 1, 1);
+                if (g != null && x == g.x)
+                    for (int y = p.start; y < p.end; y++) Mark(y, 2);
+            }
+            if (p.crest > 0) Mark(p.crest, 2);
+            if (p.cross > 0) Mark(p.cross, 2);
+        }
+
+        private void Render(SpriteVolume.Sample[] data, float thickness, float pitchDelta, double rise)
+        {
+            var a = image;
+            // Only strong measurements may donate an edge sample. Retain
+            // estimated normals on weak roof faces without propagating them.
+            const byte trusted = 0, weak = 1, missing = 2;
+            var quality = new byte[data.Length];
+            double k = Math.Clamp(rise + pitchDelta, .05, .95);
+            for (int x = a.Left; x <= a.Right; x++)
+            {
+                var patches = columns[x];
+                foreach (var p in patches) MarkEdges(x, p);
+                Patch previous = null;
+                for (int y = a.First[x]; y <= a.Last[x]; y++)
+                {
+                    int i = y * a.W + x;
+                    if (!a.Has(i)) { previous = null; continue; }
+                    Patch q = null;
+                    for (int j = patches.Count - 1; j >= 0; j--)
+                    {
+                        var p = patches[j];
+                        if (y < p.start || (p.stop > 0 && y >= p.stop)) continue;
+                        q = p;
+                        break;
+                    }
+                    double d = q?.face.front ?? bases[x], z = d - y;
+                    if (q == null && patches.Count > 0 && patches[0].start - y < unit * 5) q = patches[0];
+                    Vector3 n = Vector3.down;
+                    if (q != null && y < q.end)
+                    {
+                        var f = q.face;
+                        if (q.trim || f.weak) quality[i] = weak;
+                        if (f.slope == 0)
+                        {
+                            int crest = q.crest == 0 ? y : q.crest;
+                            double dy = y < crest ? -k : k;
+                            z = f.front - q.end + k * (q.end - crest - Abs(y - crest));
+                            n = new Vector3(0, (float)-dy, (float)(1 - dy));
+                        }
+                        else
+                        {
+                            // Change the gable pitch around its lip, never the contact.
+                            double gain = f.pair == null ? 1 : 1 + pitchDelta;
+                            z = f.front - f.At(x) + (gain - 1) * ((f.pair?.lip ?? 0) - f.At(x));
+                            double cross = y < q.cross ? k * .36 : 0;
+                            z += (q.cross - y) * cross;
+                            n = new Vector3((float)(f.slope * gain), (float)-cross, (float)(1 - cross));
+                        }
+                    }
+                    else
+                    {
+                        if (Contacts[x] >= 0)
+                        {
+                            double delta = Contacts[x] - d;
+                            double reach = Math.Max(unit * 2, Math.Abs(delta) * 1.5);
+                            z += delta * Math.Clamp(1 - (Contacts[x] - y) / reach, 0, 1);
+                        }
+                        if (patches.Count == 0 || (q == null && patches[0].start - y > unit * 5))
+                            quality[i] = missing;
+                    }
+                    // HTML measures the visible surface. Only the hidden part
+                    // of the caster interval depends on the thickness slider.
+                    ref var sample = ref data[i];
+                    sample.z = (float)Math.Max(0, z);
+                    sample.front = sample.z + (y - bottom);
+                    sample.normal = n.normalized;
+                    double run = q == null ? 0 : Math.Max(0, q.end - q.start) * (q.face.slope == 0 ? 1 - k : 1);
+                    sample.back = Min(sample.front, (float)(d - bottom - run * thickness));
+                    // A rear pitch can advance more than one ground texel
+                    // per image row. Cover the interval up to the preceding
+                    // sample, but never bridge a cutout or a different face.
+                    if (q != null && q == previous && y < q.end)
+                        sample.back = Min(sample.back, data[i - a.W].front);
+                    previous = q;
+                }
+            }
+            // Fill unmeasured strips with a trusted neighbour on the same row.
+            // Never propagate the repair again or shift a measured wall foot.
+            for (int y = top; y <= bottom; y++)
+            for (int x = a.Left; x <= a.Right; x++)
+            {
+                int i = y * a.W + x;
+                if (quality[i] != missing || (Contacts[x] >= 0 && Contacts[x] - y <= unit * 4)) continue;
+                for (int kx = 1; kx <= unit * 7; kx++)
+                {
+                    if (x - kx >= a.Left && a.Has(i - kx) && quality[i - kx] == trusted)
+                    {
+                        data[i] = data[i - kx];
+                        break;
+                    }
+                    if (x + kx <= a.Right && a.Has(i + kx) && quality[i + kx] == trusted)
+                    {
+                        data[i] = data[i + kx];
+                        break;
+                    }
+                }
+            }
         }
     }
 }

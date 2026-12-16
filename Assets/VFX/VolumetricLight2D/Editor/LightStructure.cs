@@ -13,6 +13,8 @@ namespace TidalResonance.Editor
     // Coordinates in the unscaled source bounds, top left = (0, 0).
     // Each roof knot stores x, the far edge and the near eave. The ridge
     // is the segment joining both handles of the peak knot.
+    // Only the legacy profile reader populates these serialized fields.
+#pragma warning disable CS0649
     [Serializable]
     internal sealed class RoofBand
     {
@@ -41,7 +43,6 @@ namespace TidalResonance.Editor
 
     // Existing hand-authored profiles are read-only. Unity deserializes the
     // following fields by name even though the preview no longer draws strokes.
-#pragma warning disable CS0649
     [Serializable]
     internal struct LevelSegment
     {
@@ -93,6 +94,19 @@ namespace TidalResonance.Editor
         [SerializeField] private string source;
 #pragma warning restore CS0169
         [SerializeField] private StructureLines lines = null;
+
+        // Both windows switch together. Never rewrite a saved profile when
+        // comparing it with automatic reconstruction.
+        internal static bool UseSavedRoofs { get; private set; }
+        internal static event Action RoofModeChanged;
+
+        internal static void DrawRoofMode()
+        {
+            bool saved = GUILayout.Toggle(UseSavedRoofs, "沿用已保存建筑配置");
+            if (saved == UseSavedRoofs) return;
+            UseSavedRoofs = saved;
+            RoofModeChanged?.Invoke();
+        }
 
         internal static string Key(Sprite sprite)
         {
