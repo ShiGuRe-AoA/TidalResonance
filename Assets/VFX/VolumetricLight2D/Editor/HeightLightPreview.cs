@@ -21,6 +21,7 @@ namespace TidalResonance.Editor
         private static readonly Color DefaultShadow = new Color32(0x59, 0x65, 0x87, 255);
         private static readonly Color DefaultGlobal = new Color32(0xda, 0x93, 0x83, 255);
         private const float DefaultGlobalStrength = .05f;
+        private const float MaxGlobalStrength = .1f;
         private static readonly Color DefaultLight = new Color32(0xff, 0xe6, 0x9b, 255);
 
         private struct Proxy
@@ -187,7 +188,7 @@ namespace TidalResonance.Editor
         private void DrawColorControls()
         {
             globalColor = EditorGUILayout.ColorField(GlobalLabel, globalColor, true, false, false);
-            globalStrength = EditorGUILayout.Slider(GlobalStrengthLabel, globalStrength, 0, 1);
+            globalStrength = EditorGUILayout.Slider(GlobalStrengthLabel, globalStrength, 0, MaxGlobalStrength);
             EditorGUILayout.BeginHorizontal();
             showRamp = EditorGUILayout.Foldout(showRamp, "双色设置", true);
             Rect bar = GUILayoutUtility.GetRect(80, 16, GUILayout.ExpandWidth(true));
@@ -570,7 +571,7 @@ namespace TidalResonance.Editor
                 bool linear = QualitySettings.activeColorSpace == ColorSpace.Linear;
                 material.SetVector("_ShadowTint", linear ? shadowColor.linear : shadowColor);
                 Color globalTint = linear ? globalColor.linear : globalColor;
-                globalTint.a = globalStrength;
+                globalTint.a = Mathf.Clamp(globalStrength, 0, MaxGlobalStrength);
                 material.SetVector("_GlobalTint", globalTint);
                 material.SetVector("_RampParams", new Vector4(lightTint, preserveInk ? 1 : 0, 0, 0));
                 material.SetTexture("_LightRamp", GetRamp());
