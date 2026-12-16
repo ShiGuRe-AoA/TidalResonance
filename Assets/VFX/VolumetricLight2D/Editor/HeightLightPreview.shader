@@ -20,7 +20,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float4 _Viewport; // origin and size inside the padded height field
             float4 _Field;    // inverse world size, max height, world units per texel
             float4 _Sun;      // direction towards sun, elevation slope, normalized angle
-            float4 _Control;  // shadow strength, fog density, debug mode, roof rise ratio
+            float4 _Control;  // shadow strength, fog density, debug mode
 
             float Visibility(float2 start, float z, int steps)
             {
@@ -63,8 +63,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 // Roof faces south on the visible half. The strip above the
                 // foundation is a wall, so it cannot receive northern sunlight.
                 float3 L = normalize(float3(_Sun.xy, _Sun.z));
-                if (receiver.b > .5)
-                    lit *= saturate(dot(L, normalize(float3(0, -_Control.w / .22, 1))));
+                if (receiver.b > 0)
+                    lit *= saturate(dot(L, normalize(float3(0, -receiver.b, 1))));
                 else if (receiver.b < -.5)
                     lit *= saturate(-L.y);
                 if (_Control.z == 2) return float4(lit.xxx, 1);
@@ -95,6 +95,25 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float alpha = dark * (1 - bright) + bright;
                 float3 color = lerp(float3(.034,.052,.11) * dark, sunColor, bright);
                 return float4(color / max(.0001, alpha), alpha);
+            }
+            ENDCG
+        }
+        // Draw only covered texels. Transparent tiles must not erase other
+        // sprites already rendered into this building's silhouette.
+        Pass
+        {
+            Name "Silhouette"
+            CGPROGRAM
+            #pragma vertex vert_img
+            #pragma fragment mask
+            #include "UnityCG.cginc"
+
+            sampler2D _MaskSprite;
+            float _MaskAlpha;
+            half4 mask(v2f_img input) : SV_Target
+            {
+                clip(tex2D(_MaskSprite, input.uv).a * _MaskAlpha - .2);
+                return half4(1,1,1,1);
             }
             ENDCG
         }

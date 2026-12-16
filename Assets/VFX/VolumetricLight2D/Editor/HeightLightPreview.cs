@@ -18,6 +18,8 @@ namespace TidalResonance.Editor
             public Bounds bounds;
             public Shape shape;
             public float height;
+            public RoofSilhouette roof;
+            public bool selected;
         }
 
         private readonly List<Proxy> proxies = new List<Proxy>();
@@ -30,7 +32,7 @@ namespace TidalResonance.Editor
         private float direction = 310, elevation = 32, strength = .62f, fog = .48f;
         private float heightScale = 1, ridge = .38f, selectionScale = 1;
         private Shape selectedShape;
-        private bool dirty = true, enabledPreview = true;
+        private bool dirty = true, rebake = true, enabledPreview = true;
         private float ceiling;
         private Vector4 viewport;
         private Vector3 lastCameraPosition;
@@ -50,6 +52,7 @@ namespace TidalResonance.Editor
         {
             SceneView.duringSceneGui += DrawScene;
             EditorApplication.hierarchyChanged += Refresh;
+            EditorApplication.projectChanged += Refresh;
             Undo.undoRedoPerformed += Refresh;
             ObjectChangeEvents.changesPublished += OnObjectsChanged;
             Refresh();
@@ -59,6 +62,7 @@ namespace TidalResonance.Editor
         {
             SceneView.duringSceneGui -= DrawScene;
             EditorApplication.hierarchyChanged -= Refresh;
+            EditorApplication.projectChanged -= Refresh;
             Undo.undoRedoPerformed -= Refresh;
             ObjectChangeEvents.changesPublished -= OnObjectsChanged;
             DestroyImmediate(material);
@@ -114,9 +118,10 @@ namespace TidalResonance.Editor
             EditorGUILayout.Space();
             var selected = Selection.activeTransform;
             EditorGUILayout.LabelField("临时预览", selected ? selected.name : "未选中场景对象");
-            selectedShape = (Shape)EditorGUILayout.Popup("选中对象形状", (int)selectedShape, Shapes);
+            Shape shape = (Shape)EditorGUILayout.Popup("选中对象形状", (int)selectedShape, Shapes);
+            if (shape != selectedShape) { selectedShape = shape; Refresh(); }
             selectionScale = EditorGUILayout.Slider("选中对象高度倍率", selectionScale, .25f, 2.5f);
-            if (EditorGUI.EndChangeCheck()) Refresh();
+            if (EditorGUI.EndChangeCheck()) { rebake = true; SceneView.RepaintAll(); }
             if (GUILayout.Button("重新扫描场景")) Refresh();
 
             if (!SceneView.lastActiveSceneView || !SceneView.lastActiveSceneView.in2DMode)
@@ -197,8 +202,9 @@ namespace TidalResonance.Editor
 
             // Bounds already include parent transforms, per-instance scale and mirroring.
             float h = b.size.y * (shape == Shape.Roof ? .78f : shape == Shape.Tree ? .94f : .68f);
-            h *= heightScale * (selected ? selectionScale : 1);
-            proxies.Add(new Proxy { bounds = b, shape = shape, height = h });
+            var roof = shape == Shape.Roof ? RoofSilhouette.Capture(renderer, b, material) : null;
+            if (shape == Shape.Roof && roof == null) return;
+            proxies.Add(new Proxy { bounds = b, shape = shape, height = h, roof = roof, selected = selected });
         }
 
         private void Scan()
@@ -213,6 +219,51 @@ namespace TidalResonance.Editor
             Repaint();
         }
 
+        // The front edge and height are local to each occupied vertical span.
+        // Its lower 42% is wall and the rest projects to the front roof slope.
+        private void RasterizeRoof(Proxy obj, int left, int right)
+        {
+            Bounds b = obj.bounds;
+            RoofSilhouette mask = obj.roof;
+            for (int x = left; x < right; x++)
+            {
+                float wx = extent.x + (x + .5f) * extent.width / width;
+                int column = mask.Column((wx - b.min.x) / b.size.x);
+                var spans = mask.Spans(column);
+                if (spans == null) continue;
+                foreach (var span in spans)
+                {
+                    float start = mask.Fraction(span.start), end = mask.Fraction(span.end);
+                    float foot = b.min.y + start * b.size.y;
+                    float size = (end - start) * b.size.y;
+                    float peak = (end - start) * obj.height;
+                    float depth = size * .44f;
+                    int bottom = Mathf.Max(0, Mathf.FloorToInt((foot - extent.y) * height / extent.height));
+                    int top = Mathf.Min(height, Mathf.CeilToInt((foot + size - extent.y) * height / extent.height));
+                    for (int y = bottom; y < top; y++)
+                    {
+                        int i = x + y * width;
+                        float wy = extent.y + (y + .5f) * extent.height / height;
+                        float local = wy - foot;
+                        if (local < 0 || local >= size) continue;
+                        if (local <= depth)
+                        {
+                            float profile = 1 - ridge * Mathf.Abs(2 * local / depth - 1);
+                            field[i].r = Mathf.Max(field[i].r, peak * profile);
+                        }
+                        // A transparent opening reveals the previous receiver, even
+                        // if it sits in front of a solid wall in the ground field.
+                        if (!mask.Contains(column, (wy - b.min.y) / b.size.y)) continue;
+                        float v = local / size;
+                        float slope = Mathf.Clamp01((v - .42f) / .58f);
+                        float z = peak * ((1 - ridge) * Mathf.Min(v / .42f, 1) + ridge * slope);
+                        float gradient = slope > 0 ? 2 * ridge * peak / depth : -1;
+                        receivers[i] = new Color(z, local - slope * depth * .5f, gradient, 1);
+                    }
+                }
+            }
+        }
+
         // RGBA holds solid top, canopy bottom/top and opacity in world units.
         // A separate texture records the visible sprite's height and the
         // offset from its projected Y to the point directly below it.
@@ -221,11 +272,16 @@ namespace TidalResonance.Editor
             Bounds b = obj.bounds;
             float foot = b.min.y;
             float w = b.extents.x, h = obj.height;
-            bool roof = obj.shape == Shape.Roof, tree = obj.shape == Shape.Tree;
-            float depth = roof ? b.size.y * .44f : Mathf.Min(w * 1.25f, b.size.y * .65f);
-            float center = foot + (roof ? depth * .5f : b.size.y * .06f);
             int left = Mathf.Max(0, Mathf.FloorToInt((b.min.x - extent.x) * width / extent.width));
             int right = Mathf.Min(width, Mathf.CeilToInt((b.max.x - extent.x) * width / extent.width));
+            if (obj.shape == Shape.Roof)
+            {
+                RasterizeRoof(obj, left, right);
+                return;
+            }
+            bool tree = obj.shape == Shape.Tree;
+            float depth = Mathf.Min(w * 1.25f, b.size.y * .65f);
+            float center = foot + b.size.y * .06f;
             int bottom = Mathf.Max(0, Mathf.FloorToInt((center - depth * .5f - extent.y) * height / extent.height));
             int top = Mathf.Min(height, Mathf.CeilToInt((b.max.y - extent.y) * height / extent.height));
             for (int y = bottom; y < top; y++)
@@ -239,9 +295,7 @@ namespace TidalResonance.Editor
                     float wx = extent.x + (x + .5f) * extent.width / width;
                     float u = (wx - b.center.x) / w;
                     float r2 = u * u + d * d;
-                    if (roof && Mathf.Abs(d) <= 1)
-                        field[i].r = Mathf.Max(field[i].r, h * (1 - ridge * Mathf.Abs(d)));
-                    else if (tree && r2 <= 1)
+                    if (tree && r2 <= 1)
                     {
                         float radius = Mathf.Sqrt(1 - r2);
                         if (r2 < .0196f) field[i].r = Mathf.Max(field[i].r, h * .71f);
@@ -253,22 +307,13 @@ namespace TidalResonance.Editor
                             field[i].a = .89f;
                         }
                     }
-                    else if (!tree && !roof && r2 <= 1)
+                    else if (!tree && r2 <= 1)
                         field[i].r = Mathf.Max(field[i].r, h * Mathf.Sqrt(1 - r2));
 
                     if (v < 0 || v > 1) continue;
-                    if (roof)
-                    {
-                        float slope = Mathf.Clamp01((v - .42f) / .58f);
-                        float z = h * ((1 - ridge) * Mathf.Min(v / .42f, 1) + ridge * slope);
-                        receivers[i] = new Color(z, wy - foot - slope * depth * .5f, slope > 0 ? 1 : -1, 1);
-                    }
-                    else
-                    {
-                        float t = tree ? (v - .68f) / .32f : (v - .5f) * 2;
-                        if (u * u + t * t <= 1 || (tree && Mathf.Abs(u) < .14f && v < .55f))
-                            receivers[i] = new Color(v * h, wy - center + depth * .5f * Mathf.Sqrt(Mathf.Max(0, 1 - u*u)), 0, 1);
-                    }
+                    float t = tree ? (v - .68f) / .32f : (v - .5f) * 2;
+                    if (u * u + t * t <= 1 || (tree && Mathf.Abs(u) < .14f && v < .55f))
+                        receivers[i] = new Color(v * h, wy - center + depth * .5f * Mathf.Sqrt(Mathf.Max(0, 1 - u*u)), 0, 1);
                 }
             }
         }
@@ -306,8 +351,10 @@ namespace TidalResonance.Editor
             System.Array.Clear(field, 0, field.Length);
             System.Array.Clear(receivers, 0, receivers.Length);
             ceiling = .01f;
-            foreach (Proxy obj in proxies)
+            foreach (Proxy original in proxies)
             {
+                Proxy obj = original;
+                obj.height *= heightScale * (obj.selected ? selectionScale : 1);
                 Bounds b = obj.bounds;
                 if (!extent.Overlaps(new Rect(b.min.x, b.min.y - b.size.y * .4f, b.size.x, b.size.y * 1.4f))) continue;
                 ceiling = Mathf.Max(ceiling, obj.height);
@@ -331,7 +378,7 @@ namespace TidalResonance.Editor
                 material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
             }
             if (dirty) Scan();
-            if (dirty || lastViewId != scene.GetInstanceID() || cam.transform.position != lastCameraPosition ||
+            if (dirty || rebake || lastViewId != scene.GetInstanceID() || cam.transform.position != lastCameraPosition ||
                 cam.orthographicSize != lastSize || cam.aspect != lastAspect)
             {
                 Bake(cam);
@@ -339,7 +386,7 @@ namespace TidalResonance.Editor
                 lastSize = cam.orthographicSize;
                 lastAspect = cam.aspect;
                 lastViewId = scene.GetInstanceID();
-                dirty = false;
+                dirty = rebake = false;
             }
             int rw = Mathf.Clamp(cam.pixelWidth, 96, 768), rh = Mathf.Max(1, Mathf.RoundToInt(rw / cam.aspect));
             if (!overlay || overlay.width != rw || overlay.height != rh)
@@ -354,9 +401,9 @@ namespace TidalResonance.Editor
             material.SetVector("_Viewport", viewport);
             material.SetVector("_Field", new Vector4(1 / extent.width, 1 / extent.height, ceiling, extent.width / width));
             material.SetVector("_Sun", new Vector4(Mathf.Sin(a), Mathf.Cos(a), slope, elevation / 90));
-            material.SetVector("_Control", new Vector4(strength, fog, view, ridge));
+            material.SetVector("_Control", new Vector4(strength, fog, view, 0));
             var old = RenderTexture.active;
-            try { Graphics.Blit(heights, overlay, material); }
+            try { Graphics.Blit(heights, overlay, material, 0); }
             finally { RenderTexture.active = old; }
 
             Handles.BeginGUI();
