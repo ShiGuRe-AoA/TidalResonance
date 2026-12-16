@@ -6,37 +6,36 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
         _Receivers ("Projected surfaces", 2D) = "black" {}
         _Normals ("World normals", 2D) = "gray" {}
         _Owners ("Solid and canopy owners", 2D) = "black" {}
+        _ShadowMask ("Filtered visibility", 2D) = "white" {}
     }
     SubShader
     {
         Cull Off ZWrite Off ZTest Always
-        Pass
-        {
-            CGPROGRAM
-            #pragma target 3.5
-            #pragma vertex vert_img
-            #pragma fragment frag
+        CGINCLUDE
             #include "UnityCG.cginc"
 
             sampler2D _MainTex, _Receivers, _Owners, _Normals;
             float4 _Viewport; // origin and size inside the padded height field
             float4 _Field;    // inverse world size, max height, world units per texel
             float4 _Sun;      // direction towards sun, elevation slope, normalized angle
-            float4 _Control;  // shadow strength, fog density, debug mode
+            float4 _Control;  // shadow strength, fog density, debug mode, penumbra
+            static const int MaxRadius = 16;
 
-            float Visibility(float2 start, float z, int budget, float receiverId)
+            // Return visibility and travel to the strongest blocker. For
+            // equally opaque hits prefer the nearest one to preserve contact.
+            float2 Visibility(float2 start, float z, int budget, float receiverId)
             {
                 float bias = 1.25 * _Field.w;
-                if (z + bias >= _Field.z || _Sun.w >= .9999) return 1;
+                if (z + bias >= _Field.z || _Sun.w >= .9999) return float2(1, 0);
                 float2 delta = _Sun.xy * _Field.xy;
                 float2 edge = lerp(start, 1 - start, step(0, delta)) / max(abs(delta), .000001);
                 float reach = min((_Field.z - z) / _Sun.z, min(edge.x, edge.y));
-                if (reach <= 0) return 1;
+                if (reach <= 0) return float2(1, 0);
                 // Uniform sub-texel steps prevent distant walls from being
                 // sampled in widely spaced bands at grazing light angles.
                 int steps = clamp((int)ceil(reach / (.8 * _Field.w)), 1, budget);
                 float stride = reach / steps;
-                float visibility = 1;
+                float2 hit = float2(1, 0);
                 [loop]
                 for (int s = 0; s < steps; ++s)
                 {
@@ -59,10 +58,26 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                         if (ids.x == receiverId) solid = 0;
                         if (ids.y == receiverId) leaves = 0;
                     }
-                    visibility = min(visibility, 1 - max(solid, leaves * .89));
-                    if (visibility <= 0) break;
+                    float visibility = 1 - max(solid, leaves * .89);
+                    if (visibility < hit.x) hit = float2(visibility, dist);
+                    if (hit.x <= 0) break;
                 }
-                return visibility;
+                return hit;
+            }
+        ENDCG
+        Pass
+        {
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment frag
+
+            sampler2D _ShadowMask;
+
+            float Shadow(float2 uv, float2 start, float z, float owner)
+            {
+                if (_Control.w > 0) return tex2Dlod(_ShadowMask, float4(uv, 0, 0)).r;
+                return Visibility(start, z, 384, owner).x;
             }
 
             float4 frag(v2f_img input) : SV_Target
@@ -79,7 +94,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 // behind sprites, matching the HTML ground projection.
                 if (_Control.z == 7)
                 {
-                    float ground = Visibility(uv, 0, 384, 0);
+                    float ground = Shadow(input.uv, uv, 0, 0);
                     return float4(ground.xxx, 1);
                 }
 
@@ -89,7 +104,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float3 N = tex2D(_Normals, input.uv).xyz * 2 - 1;
                 if (_Control.z == 5) return float4(receiver.a > 0 ? N * .5 + .5 : float3(0,0,0), 1);
                 if (_Control.z == 6) return float4((z / _Field.z).xxx, 1);
-                float lit = Visibility(baseUV, z, 384, receiver.a);
+                float lit = Shadow(input.uv, baseUV, z, receiver.a);
                 float3 L = normalize(float3(_Sun.xy, _Sun.z));
                 if (receiver.a > 0) lit *= saturate(dot(L, normalize(N)));
                 if (_Control.z == 2) return float4(lit.xxx, 1);
@@ -106,7 +121,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                         float2 q = baseUV - float2(0, dz * _Field.y);
                         float4 cell = tex2Dlod(_MainTex, float4(q, 0, 0));
                         if ((cell.r < z + dz || cell.a > z + dz) && (cell.b < z + dz || cell.g > z + dz))
-                            air += .25 * Visibility(q, z + dz, 80, 0);
+                            air += .25 * Visibility(q, z + dz, 80, 0).x;
                     }
                 }
                 air *= (1 - z / _Field.z) * _Control.y;
@@ -144,6 +159,72 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 pixel.rgb = LinearToGammaSpace(pixel.rgb);
                 #endif
                 return pixel;
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "ShadowMask"
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment shadowMask
+
+            float4 _Receivers_TexelSize;
+
+            float4 shadowMask(v2f_img input) : SV_Target
+            {
+                float4 receiver = _Control.z == 7 ? 0 : tex2D(_Receivers, input.uv);
+                float2 start = _Viewport.xy + _Viewport.zw * input.uv - float2(0, receiver.g * _Field.y);
+                float2 hit = Visibility(start, receiver.r, 384, receiver.a);
+                float pixels = hit.y * _Field.x * _Receivers_TexelSize.z / _Viewport.z;
+                float radius = _Control.w * min(MaxRadius, .85 + pixels * .095);
+                return float4(hit.x, hit.x < 1 ? radius : 0, receiver.a, 1);
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "Penumbra"
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment filterShadow
+
+            float2 _BlurAxis;
+
+            float4 filterShadow(v2f_img input) : SV_Target
+            {
+                float4 center = tex2D(_MainTex, input.uv);
+                float radius = center.g;
+                // Lit pixels have no blocker. Borrow the radius of a nearby
+                // shadow only if its penumbra can actually reach this pixel.
+                int limit = (int)ceil(MaxRadius * _Control.w);
+                [loop]
+                for (int j = 1; j <= limit; j++)
+                {
+                    float2 d = _BlurAxis * j;
+                    float4 a = tex2Dlod(_MainTex, float4(input.uv - d, 0, 0));
+                    float4 b = tex2Dlod(_MainTex, float4(input.uv + d, 0, 0));
+                    if (a.b == center.b && a.g >= j) radius = max(radius, a.g);
+                    if (b.b == center.b && b.g >= j) radius = max(radius, b.g);
+                }
+                if (radius < .5) return center;
+                // Filter visibility only. Normals, albedo and air scattering
+                // are evaluated independently in the final composite.
+                float sum = center.r, total = 1;
+                int taps = (int)ceil(radius);
+                [loop]
+                for (int k = 1; k <= taps; k++)
+                {
+                    float2 d = _BlurAxis * k;
+                    float w = exp2(-4 * k * k / (radius * radius)) * saturate(radius + 1 - k);
+                    float4 a = tex2Dlod(_MainTex, float4(input.uv - d, 0, 0));
+                    float4 b = tex2Dlod(_MainTex, float4(input.uv + d, 0, 0));
+                    if (a.b == center.b) { sum += a.r * w; total += w; }
+                    if (b.b == center.b) { sum += b.r * w; total += w; }
+                }
+                return float4(sum / total, radius, center.b, 1);
             }
             ENDCG
         }

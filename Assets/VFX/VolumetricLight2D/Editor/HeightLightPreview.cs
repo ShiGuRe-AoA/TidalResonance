@@ -34,7 +34,7 @@ namespace TidalResonance.Editor
         private Color[] field, receivers;
         private Rect extent;
         private int view, width, height;
-        private float direction = 310, elevation = 32, strength = .62f, fog = .48f;
+        private float direction = 310, elevation = 32, strength = .62f, softness = .5f, fog = .48f;
         private float heightScale = 1, ridge = .3f, thickness = .85f, selectionScale = 1;
         private LightShape selectedShape;
         private bool dirty = true, rebake = true, enabledPreview = true;
@@ -49,7 +49,7 @@ namespace TidalResonance.Editor
         private static void Open()
         {
             var window = GetWindow<HeightLightPreview>("光影预览");
-            window.minSize = new Vector2(380, 455);
+            window.minSize = new Vector2(380, 475);
             window.Show();
         }
 
@@ -119,6 +119,7 @@ namespace TidalResonance.Editor
             direction = EditorGUILayout.Slider("太阳方位角", direction, 0, 360);
             elevation = EditorGUILayout.Slider("太阳高度角", elevation, 15, 90);
             strength = EditorGUILayout.Slider("投影强度", strength, 0, 1);
+            softness = EditorGUILayout.Slider("投影柔化", softness, 0, 1);
             fog = EditorGUILayout.Slider("空气散射", fog, 0, 1);
             if (EditorGUI.EndChangeCheck()) SceneView.RepaintAll();
 
@@ -461,10 +462,7 @@ namespace TidalResonance.Editor
             material.SetVector("_Viewport", viewport);
             material.SetVector("_Field", new Vector4(1 / extent.width, 1 / extent.height, ceiling, extent.width / width));
             material.SetVector("_Sun", new Vector4(Mathf.Sin(a), Mathf.Cos(a), slope, elevation / 90));
-            material.SetVector("_Control", new Vector4(strength, fog, view, 0));
-            var old = RenderTexture.active;
-            try { Graphics.Blit(heights, overlay, material, 0); }
-            finally { RenderTexture.active = old; }
+            RenderOverlay(overlay);
 
             Handles.BeginGUI();
             try
@@ -474,6 +472,44 @@ namespace TidalResonance.Editor
                     ScaleMode.StretchToFill, view == 0);
             }
             finally { Handles.EndGUI(); }
+        }
+
+        private void RenderOverlay(RenderTexture target)
+        {
+            bool soften = softness > 0 && (view == 0 || view == 2 || view == 7);
+            material.SetVector("_Control", new Vector4(strength, fog, view, soften ? softness : 0));
+            var old = RenderTexture.active;
+            RenderTexture mask = null, temp = null;
+            try
+            {
+                if (soften)
+                {
+                    // Keep IDs exact and never interpolate them across sprite boundaries.
+                    var format = surfaces.format == TextureFormat.RGBAFloat
+                        ? RenderTextureFormat.ARGBFloat : RenderTextureFormat.ARGBHalf;
+                    mask = RenderTexture.GetTemporary(target.width, target.height, 0, format, RenderTextureReadWrite.Linear);
+                    temp = RenderTexture.GetTemporary(target.width, target.height, 0, format, RenderTextureReadWrite.Linear);
+                    mask.filterMode = temp.filterMode = FilterMode.Point;
+                    mask.wrapMode = temp.wrapMode = TextureWrapMode.Clamp;
+                    Graphics.Blit(heights, mask, material, 2);
+                    material.SetVector("_BlurAxis", new Vector4(1f / target.width, 0, 0, 0));
+                    Graphics.Blit(mask, temp, material, 3);
+                    material.SetVector("_BlurAxis", new Vector4(0, 1f / target.height, 0, 0));
+                    Graphics.Blit(temp, mask, material, 3);
+                    material.SetTexture("_ShadowMask", mask);
+                }
+                Graphics.Blit(heights, target, material, 0);
+            }
+            finally
+            {
+                RenderTexture.active = old;
+                if (temp) RenderTexture.ReleaseTemporary(temp);
+                if (mask)
+                {
+                    material.SetTexture("_ShadowMask", null);
+                    RenderTexture.ReleaseTemporary(mask);
+                }
+            }
         }
     }
 }
