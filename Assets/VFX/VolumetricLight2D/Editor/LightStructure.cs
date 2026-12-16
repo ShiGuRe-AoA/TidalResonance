@@ -39,8 +39,9 @@ namespace TidalResonance.Editor
         }
     }
 
-    // Horizontal strokes in source space. Keep left/right separate so the
-    // wall between disjoint segments is never implicitly constrained.
+    // Existing hand-authored profiles are read-only. Unity deserializes the
+    // following fields by name even though the preview no longer draws strokes.
+#pragma warning disable CS0649
     [Serializable]
     internal struct LevelSegment
     {
@@ -59,6 +60,7 @@ namespace TidalResonance.Editor
         public List<LevelSegment> segments = new List<LevelSegment>();
     }
 
+#pragma warning restore CS0649
     [Serializable]
     internal sealed class StructureLines
     {
@@ -82,13 +84,15 @@ namespace TidalResonance.Editor
         }
     }
 
-    // Only saved by the structure editor. No references to scene objects.
+    // Keep the asset type and field names for previously saved profiles.
     internal sealed class LightStructure : ScriptableObject
     {
         private const string Folder = "Assets/VFX/VolumetricLight2D/Editor";
+        // Preserve the original source label during Unity reserialization.
+#pragma warning disable CS0169
         [SerializeField] private string source;
-        [SerializeField] private StructureLines lines;
-        internal static event Action Changed;
+#pragma warning restore CS0169
+        [SerializeField] private StructureLines lines = null;
 
         internal static string Key(Sprite sprite)
         {
@@ -147,23 +151,6 @@ namespace TidalResonance.Editor
             if (string.IsNullOrEmpty(key) || !HasProfiles) return null;
             var asset = AssetDatabase.LoadAssetAtPath<LightStructure>(PathFor(key));
             return asset ? asset.lines : null;
-        }
-
-        internal static void Write(string key, string label, StructureLines value)
-        {
-            if (string.IsNullOrEmpty(key)) throw new ArgumentException("需要已导入的素材。");
-            if (!AssetDatabase.IsValidFolder(Folder + "/Profiles"))
-                AssetDatabase.CreateFolder(Folder, "Profiles");
-            var asset = AssetDatabase.LoadAssetAtPath<LightStructure>(PathFor(key));
-            bool create = !asset;
-            if (create) asset = CreateInstance<LightStructure>();
-            else Undo.RecordObject(asset, "保存光影结构线");
-            asset.source = label;
-            asset.lines = JsonUtility.FromJson<StructureLines>(JsonUtility.ToJson(value));
-            if (create) AssetDatabase.CreateAsset(asset, PathFor(key));
-            EditorUtility.SetDirty(asset);
-            AssetDatabase.SaveAssetIfDirty(asset);
-            Changed?.Invoke();
         }
     }
 }

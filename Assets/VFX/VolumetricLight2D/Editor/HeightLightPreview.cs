@@ -51,7 +51,6 @@ namespace TidalResonance.Editor
 
         private void OnEnable()
         {
-            LightStructure.Changed += Refresh;
             SceneView.duringSceneGui += DrawScene;
             EditorApplication.hierarchyChanged += Refresh;
             EditorApplication.projectChanged += Refresh;
@@ -62,7 +61,6 @@ namespace TidalResonance.Editor
 
         private void OnDisable()
         {
-            LightStructure.Changed -= Refresh;
             SceneView.duringSceneGui -= DrawScene;
             EditorApplication.hierarchyChanged -= Refresh;
             EditorApplication.projectChanged -= Refresh;
@@ -136,7 +134,7 @@ namespace TidalResonance.Editor
             selectionScale = multiplier;
             if (EditorGUI.EndChangeCheck()) { rebake = true; SceneView.RepaintAll(); }
             EditorGUILayout.BeginHorizontal();
-            if (GUILayout.Button("编辑结构线")) LightStructureWindow.Open();
+            if (GUILayout.Button("结构预览")) LightStructureWindow.Open();
             if (GUILayout.Button("重新扫描场景")) Refresh();
             EditorGUILayout.EndHorizontal();
 
@@ -283,6 +281,7 @@ namespace TidalResonance.Editor
                     continue;
                 }
 
+                bool suspended = volume.ContactRows != null && volume.ContactRows[col] < 0;
                 // Project each occupied interval into the horizontal ground
                 // field. Keep empty space beneath foliage and respect owner
                 // IDs for cross-object shadows without self-occlusion.
@@ -305,13 +304,17 @@ namespace TidalResonance.Editor
                                 if (field[i].b >= z) continue;
                                 casterIds[i].y = obj.id;
                                 field[i].g = field[i].b = z;
-                                field[i].a = .89f;
                             }
                             field[i].g = Mathf.Min(field[i].g, Mathf.Max(0, z - sy * gain));
                             field[i].b = Mathf.Max(field[i].b, z);
                         }
-                        else if (z > field[i].r)
+                        else if (z > 0)
                         {
+                            // R/A store the upper/lower solid elevations. G/B
+                            // remain independent so foliage can overlap a roof.
+                            float low = suspended ? Mathf.Max(0, z - Mathf.Max(sy * gain, dy)) : 0;
+                            field[i].a = field[i].r == 0 ? low : Mathf.Min(field[i].a, low);
+                            if (z <= field[i].r) continue;
                             field[i].r = z;
                             casterIds[i].x = obj.id;
                         }

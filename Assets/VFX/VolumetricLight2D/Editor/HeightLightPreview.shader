@@ -45,7 +45,10 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     float4 segment = tex2Dlod(_MainTex, float4(uv, 0, 0));
                     float ray = z + _Sun.z * dist + bias;
                     float softness = max(_Field.w, dist * .042);
+                    // An overhang only occludes light passing through its
+                    // vertical span. Grounded walls have a zero lower bound.
                     float solid = saturate((segment.r - ray) / softness);
+                    if (segment.a > 0) solid = min(solid, saturate((ray - segment.a) / softness));
                     float leaves = saturate(min(ray - segment.g, segment.b - ray) / softness);
                     // A sprite's estimated footprint can cross its own visible
                     // face. Retain occlusion from other objects and from both
@@ -56,7 +59,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                         if (ids.x == receiverId) solid = 0;
                         if (ids.y == receiverId) leaves = 0;
                     }
-                    visibility = min(visibility, 1 - max(solid, leaves * segment.a));
+                    visibility = min(visibility, 1 - max(solid, leaves * .89));
                     if (visibility <= 0) break;
                 }
                 return visibility;
@@ -102,7 +105,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                         float dz = (_Field.z - z) * ((n + .5) / 4.0);
                         float2 q = baseUV - float2(0, dz * _Field.y);
                         float4 cell = tex2Dlod(_MainTex, float4(q, 0, 0));
-                        if (cell.r < z + dz && (cell.b < z + dz || cell.g > z + dz))
+                        if ((cell.r < z + dz || cell.a > z + dz) && (cell.b < z + dz || cell.g > z + dz))
                             air += .25 * Visibility(q, z + dz, 80, 0);
                     }
                 }

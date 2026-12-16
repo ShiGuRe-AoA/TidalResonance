@@ -19,6 +19,7 @@ namespace TidalResonance.Editor
         internal readonly StructureLines Lines;
         internal readonly Sample[] Data;
         internal float Peak, MinDepth, MaxDepth;
+        internal readonly int[] ContactRows;
 
         internal SpriteVolume(RoofSilhouette image, StructureLines lines, float depth, float pitch)
         {
@@ -28,6 +29,7 @@ namespace TidalResonance.Editor
             depth *= lines.thickness;
             if (lines.shape == LightShape.Roof)
             {
+                ContactRows = FindContacts(image);
                 Building(depth, pitch);
                 if (lines.levels != null && lines.levels.Count > 0) ApplyLevels();
             }
@@ -50,15 +52,34 @@ namespace TidalResonance.Editor
             internal float far, eave, top, setback, depth, slope, rise;
         }
 
+        // A contact is a sustained part of the lower silhouette. A roof can
+        // extend past the walls, and a doorstep can sit in front of them.
+        // Keep individual source rows for the latter, never bridge open air.
+        private static int[] FindContacts(RoofSilhouette a)
+        {
+            var rows = new int[a.W];
+            Array.Fill(rows, -1);
+            int minWidth = Max(1, RoundToInt(a.Width * .015f));
+            int start = a.Left;
+            int limit = a.Root - Max(1, RoundToInt(a.Span * .2f));
+            for (int x = a.Left; x <= a.Right + 1; x++)
+            {
+                if (x <= a.Right && a.Last[x] >= limit && a.Last[x] >= 0 && a.Last[x] <= a.Root) continue;
+                if (x - start >= minWidth) Array.Copy(a.Last, start, rows, start, x - start);
+                start = x + 1;
+            }
+            return rows;
+        }
+
         private void Building(float thickness, float pitch)
         {
             var a = Image;
             // Ignore narrow overhangs when locating the wall plane. Steps
             // at doors only change the bottom of the wall.
             var floors = new List<int>();
-            for (int x = a.Left; x <= a.Right; x++) if (a.Last[x] >= 0) floors.Add(a.Last[x]);
+            for (int x = a.Left; x <= a.Right; x++) if (ContactRows[x] >= 0) floors.Add(ContactRows[x]);
             floors.Sort();
-            int facade = floors[floors.Count / 2];
+            int facade = floors.Count == 0 ? a.Root : floors[floors.Count / 2];
             var planes = new List<Plane>();
             bool transverse = Lines.roofs.Exists(b => b.rise > 0);
             bool sharedBase = transverse && Lines.roofs[0].setback > 0;
@@ -70,7 +91,7 @@ namespace TidalResonance.Editor
                 floors.Clear();
                 foreach (var v in b.knots) depths[k] = Max(depths[k], (v.z - v.y) * a.H);
                 for (int x = a.Left; x <= a.Right; x++)
-                    if (a.Last[x] >= 0 && b.Sample((x + .5f) / a.W, out _, out _, out _)) floors.Add(a.Last[x]);
+                    if (ContactRows[x] >= 0 && b.Sample((x + .5f) / a.W, out _, out _, out _)) floors.Add(ContactRows[x]);
                 floors.Sort();
                 faces[k] = floors.Count == 0 || sharedBase || b.setback > 0 || b.rise > 0
                     ? facade : floors[floors.Count / 2];
@@ -79,7 +100,7 @@ namespace TidalResonance.Editor
             {
                 if (a.Last[x] < 0) continue;
                 float u = (x + .5f) / a.W;
-                float offset = Lines.Contact(u) * a.H - .5f - a.Root;
+                float offset = Lines.ground.Count == 0 ? 0 : Lines.Contact(u) * a.H - .5f - a.Root;
                 planes.Clear();
                 float face = facade + offset, nearest = -1;
                 for (int k = 0; k < depths.Length; k++)
@@ -107,7 +128,9 @@ namespace TidalResonance.Editor
                 // A gable can overlap the main slope above its eave.
                 // Cross roofs are authored back-to-front, unlike stacked gables.
                 if (!transverse) planes.Sort((p, q) => p.eave.CompareTo(q.eave));
-                float step = a.Last[x] + offset - face;
+                // The old two-point ground line is an offset reference. Never
+                // lower an unsupported eave to its last visible texel.
+                float step = ContactRows[x] < 0 ? 0 : ContactRows[x] + offset - face;
                 for (int y = a.First[x]; y <= a.Last[x]; y++)
                 {
                     int i = y * a.W + x;
@@ -120,7 +143,9 @@ namespace TidalResonance.Editor
                     float ledge = bottom && step != 0 ? step * Clamp01(1 - (face + step - y) / (1.5f * Abs(step))) : 0;
                     if (transverse && planes.Count > 0)
                     {
-                        ProjectFacade(ref s, roof, y, a.Root, ledge, thickness, pitch);
+                        // Keep the wall foot fixed when the ridge pitch changes.
+                        float floorRow = bottom && ContactRows[x] >= 0 ? face + ledge : roof.eave + roof.top;
+                        ProjectFacade(ref s, roof, y, a.Root, floorRow, thickness, pitch);
                         continue;
                     }
                     float origin = face - a.Root - roof.setback * thickness;
@@ -142,7 +167,7 @@ namespace TidalResonance.Editor
         }
 
         private static void ProjectFacade(ref Sample s, Plane roof, int y, int root,
-            float ledge, float thickness, float pitch)
+            float floorRow, float thickness, float pitch)
         {
             // Recover the visible surface from y = root + front - z. The
             // hidden thickness can then change without moving a window or wall.
@@ -152,7 +177,7 @@ namespace TidalResonance.Editor
             float eaveDepth = roof.eave + roof.top - root;
             if (y >= roof.eave)
             {
-                s.z = Max(0, roof.top + ledge - (y - roof.eave));
+                s.z = y >= floorRow ? 0 : Lerp(roof.top, 0, InverseLerp(roof.eave, floorRow, y));
                 s.normal = Vector3.down;
             }
             else if (roof.rise > 0)

@@ -39,10 +39,14 @@ namespace TidalResonance.Editor
         internal static StructureLines Estimate(RoofSilhouette a, LightShape shape)
         {
             var result = new StructureLines { shape = shape };
-            float contact = (a.Root + .5f) / a.H;
-            result.ground.Add(new Vector2(0, contact));
-            result.ground.Add(new Vector2(1, contact));
-            if (shape != LightShape.Roof) return result;
+            // Buildings derive their support from the visible footprint.
+            if (shape != LightShape.Roof)
+            {
+                float contact = (a.Root + .5f) / a.H;
+                result.ground.Add(new Vector2(0, contact));
+                result.ground.Add(new Vector2(1, contact));
+                return result;
+            }
 
             var tile = RoofPixels(a);
             // A sudden step in both sides of the skyline separates lower wings.
