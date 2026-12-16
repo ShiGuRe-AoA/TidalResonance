@@ -8,6 +8,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
         _Owners ("Solid and canopy owners", 2D) = "black" {}
         _ShadowMask ("Filtered visibility", 2D) = "white" {}
         _AirMask ("Sunlit fraction of air", 2D) = "black" {}
+        _LightRamp ("OKLab color and tone", 2D) = "white" {}
     }
     SubShader
     {
@@ -77,6 +78,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             sampler2D _ShadowMask, _AirMask;
             float2 _Fill;       // ambient floor, additional upward-facing fill
             float3 _ShadowTint;
+            sampler2D _LightRamp;
+            float4 _RampParams; // mode, highlight tint, protect dark detail, unused
 
             float Shadow(float2 uv, float2 start, float z, float owner)
             {
@@ -112,21 +115,41 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float3 sunColor = lerp(float3(1,.59,.24), float3(1,.95,.81), _Sun.w);
                 if (_Control.z == 3) return float4(sunColor * air, 1);
 
-                float lit = Shadow(input.uv, baseUV, z, receiver.a);
+                float visibility = Shadow(input.uv, baseUV, z, receiver.a);
+                float facing = 1;
                 float3 L = normalize(float3(_Sun.xy, _Sun.z));
                 // Ground has no stored normal. Preserve its direct visibility
                 // and use an upward normal for the sky term only.
                 if (receiver.a > 0)
                 {
                     N = normalize(N);
-                    lit *= saturate(dot(L, N));
+                    facing = saturate(dot(L, N));
                 }
                 else N = float3(0, 0, 1);
+                float lit = visibility * facing;
                 if (_Control.z == 2) return float4(lit.xxx, 1);
 
                 // Straight-alpha Scene view overlay. The original scene color
                 // and all renderer materials are untouched.
                 float fill = saturate(_Fill.x + _Fill.y * saturate(N.z));
+                if (_RampParams.x > 0)
+                {
+                    // Quantize the surface, never the penumbra. A stepped shadow
+                    // mask would put a second peach-colored outline on the ground.
+                    float u = (floor(facing * 255 + .5) + .5) / 256;
+                    float4 ramp = tex2Dlod(_LightRamp, float4(u, .5, 0, 0));
+                    float shade = _Control.x * (1 - fill);
+                    float tint = lerp((1 - ramp.a) * shade, 1, ramp.a * _RampParams.y);
+                    float ink = _RampParams.z > 0 && receiver.a > 0 ? saturate(.12 + 3.2 * receiver.b) : 1;
+                    float opacity = lerp(shade, tint, visibility) * ink;
+                    float3 pigment = lerp(_ShadowTint * shade, ramp.rgb * tint, visibility) * ink;
+
+                    // First apply the ramp to the original art, then scatter sunlight once.
+                    float haze = saturate(air * .38);
+                    float coverage = lerp(opacity, 1, haze);
+                    float3 rgb = lerp(pigment, sunColor, haze);
+                    return float4(rgb / max(.0001, coverage), coverage);
+                }
                 float dark = (1 - lit) * _Control.x * (1 - fill);
                 float bright = saturate(air * .38 + lit * .055);
                 float alpha = dark * (1 - bright) + bright;

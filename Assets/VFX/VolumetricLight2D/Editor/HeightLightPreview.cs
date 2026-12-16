@@ -13,6 +13,14 @@ namespace TidalResonance.Editor
         private static readonly GUIContent AmbientLabel = new GUIContent("环境亮度", "全阴影时保留的原画比例，散射单独计算。");
         private static readonly GUIContent SkyLabel = new GUIContent("天空补光", "朝上的表面额外保留的原画比例，地面按朝上处理。");
         private static readonly GUIContent TintLabel = new GUIContent("阴影颜色");
+        private static readonly string[] ColorModes = { "原版混合", "OKLab 双色", "OKLab 三色" };
+        private static readonly string[] Stops = { "阴影", "过渡", "亮部" };
+        private static readonly string[] Endpoints = { "阴影", "亮部" };
+        private static readonly GUIContent InkLabel = new GUIContent("保留暗纹", "按已识别物体的原画亮度降低暗部染色量，保留线条和纹理。");
+        private static readonly GUIContent StopLabel = new GUIContent("色标", "用取色器或下方 OKLCH 滑条修改，超出色域时降低彩度。");
+        private static readonly Color DefaultShadow = new Color32(0x59, 0x65, 0x87, 255);
+        private static readonly Color DefaultMid = new Color32(0xda, 0x93, 0x83, 255);
+        private static readonly Color DefaultLight = new Color32(0xff, 0xe6, 0x9b, 255);
 
         private struct Proxy
         {
@@ -39,7 +47,13 @@ namespace TidalResonance.Editor
         private int view, width, height;
         private float direction = 310, elevation = 32, strength = .62f, softness = .5f, fog = .48f;
         private float ambient = .35f, skyFill = .15f;
-        private Color shadowColor = new Color32(0x59, 0x65, 0x87, 255);
+        private Color shadowColor = DefaultShadow, midColor = DefaultMid, lightColor = DefaultLight;
+        private int colorMode = 2, selectedStop = 1;
+        private bool continuous, preserveInk = true, showRamp, rampDirty = true;
+        private float low = .35f, high = .7f, transition = .2f, lightTint = .17f;
+        private readonly Color[] rampPixels = new Color[LightRamp.Size];
+        private Texture2D ramp;
+        private Vector2 scroll;
         private float heightScale = 1, ridge = .3f, thickness = .85f, selectionScale = 1;
         private LightShape selectedShape;
         private bool dirty = true, rebake = true, enabledPreview = true;
@@ -83,6 +97,7 @@ namespace TidalResonance.Editor
             DestroyImmediate(owners);
             DestroyImmediate(surfaces);
             DestroyImmediate(overlay);
+            DestroyImmediate(ramp);
             SceneView.RepaintAll();
         }
 
@@ -112,6 +127,7 @@ namespace TidalResonance.Editor
 
         private void OnGUI()
         {
+            scroll = EditorGUILayout.BeginScrollView(scroll);
             EditorGUI.BeginChangeCheck();
             enabledPreview = EditorGUILayout.ToggleLeft("在 2D Scene 视图显示预览", enabledPreview);
             view = GUILayout.SelectionGrid(view, Views, 4);
@@ -127,8 +143,8 @@ namespace TidalResonance.Editor
             softness = EditorGUILayout.Slider("投影柔化", softness, 0, 1);
             ambient = EditorGUILayout.Slider(AmbientLabel, ambient, 0, 1);
             skyFill = EditorGUILayout.Slider(SkyLabel, skyFill, 0, 1);
-            shadowColor = EditorGUILayout.ColorField(TintLabel, shadowColor, true, false, false);
             fog = EditorGUILayout.Slider("空气散射", fog, 0, 1);
+            DrawColorControls();
             if (EditorGUI.EndChangeCheck()) SceneView.RepaintAll();
 
             EditorGUI.BeginChangeCheck();
@@ -162,6 +178,83 @@ namespace TidalResonance.Editor
                 EditorGUILayout.HelpBox($"已识别 {proxies.Count} 个代理。自动识别项目中的建筑、树木、摊位与角色。其他对象可选中后指定形状。关闭窗口即撤销显示。", MessageType.Info);
             if (skippedMaps > 0)
                 EditorGUILayout.HelpBox("部分 Tilemap 范围过大，已跳过。请选择更小的独立建筑。", MessageType.Warning);
+            EditorGUILayout.EndScrollView();
+        }
+
+        private void DrawColorControls()
+        {
+            EditorGUI.BeginChangeCheck();
+            colorMode = EditorGUILayout.Popup("明暗配色", colorMode, ColorModes);
+            if (colorMode == 0)
+                shadowColor = EditorGUILayout.ColorField(TintLabel, shadowColor, true, false, false);
+            if (EditorGUI.EndChangeCheck()) rampDirty = true;
+            if (colorMode == 0) return;
+
+            EditorGUILayout.BeginHorizontal();
+            showRamp = EditorGUILayout.Foldout(showRamp, "色阶设置", true);
+            Rect bar = GUILayoutUtility.GetRect(80, 16, GUILayout.ExpandWidth(true));
+            if (Event.current.type == EventType.Repaint)
+                GUI.DrawTexture(bar, GetRamp(), ScaleMode.StretchToFill, false);
+            EditorGUILayout.EndHorizontal();
+            if (!showRamp) return;
+
+            bool three = colorMode == 2;
+            lightTint = EditorGUILayout.Slider("亮部染色", lightTint, 0, .6f);
+            preserveInk = EditorGUILayout.Toggle(InkLabel, preserveInk);
+            EditorGUI.BeginChangeCheck();
+            continuous = EditorGUILayout.Toggle("连续渐变", continuous);
+            if (!continuous)
+            {
+                low = EditorGUILayout.Slider("暗部阈值", low, .05f, Mathf.Min(.8f, high - .05f));
+                high = EditorGUILayout.Slider("亮部阈值", high, Mathf.Max(.2f, low + .05f), .95f);
+                float limit = Mathf.Min(Mathf.Min(.5f, high - low), 2 * Mathf.Min(low, 1 - high));
+                transition = EditorGUILayout.Slider("过渡宽度", Mathf.Min(transition, limit), .01f, limit);
+            }
+            if (EditorGUI.EndChangeCheck()) rampDirty = true;
+            selectedStop = GUILayout.Toolbar(Mathf.Min(selectedStop, three ? 2 : 1), three ? Stops : Endpoints);
+            int stop = !three && selectedStop == 1 ? 2 : selectedStop;
+            Color color = stop == 0 ? shadowColor : stop == 1 ? midColor : lightColor;
+            EditorGUI.BeginChangeCheck();
+            color = EditorGUILayout.ColorField(StopLabel, color, true, false, false);
+            Vector3 lch = LightRamp.ToLch(color);
+            EditorGUI.BeginChangeCheck();
+            lch.x = EditorGUILayout.Slider("明度 L", lch.x, 0, 1);
+            lch.y = EditorGUILayout.Slider("彩度 C", lch.y, 0, .32f);
+            lch.z = EditorGUILayout.Slider("色相 H", lch.z, 0, 360);
+            if (EditorGUI.EndChangeCheck()) color = LightRamp.FromLch(lch);
+            if (EditorGUI.EndChangeCheck())
+            {
+                if (stop == 0) shadowColor = color;
+                else if (stop == 1) midColor = color;
+                else lightColor = color;
+                rampDirty = true;
+            }
+            if (GUILayout.Button("恢复默认色阶"))
+            {
+                shadowColor = DefaultShadow;
+                midColor = DefaultMid;
+                lightColor = DefaultLight;
+                low = .35f;
+                high = .7f;
+                transition = .2f;
+                lightTint = .17f;
+                continuous = false;
+                preserveInk = true;
+                rampDirty = true;
+                SceneView.RepaintAll();
+            }
+        }
+
+        private Texture2D GetRamp()
+        {
+            if (ramp && !rampDirty) return ramp;
+            if (!ramp) ramp = DataTexture(LightRamp.Size, 1);
+            LightRamp.Build(rampPixels, shadowColor, midColor, lightColor, colorMode == 2,
+                continuous, low, high, transition);
+            ramp.SetPixels(rampPixels);
+            ramp.Apply(false, false);
+            rampDirty = false;
+            return ramp;
         }
 
         private void SetSun(float azimuth, float altitude, float density)
@@ -306,7 +399,9 @@ namespace TidalResonance.Editor
                         if (!a.Has(j)) continue;
                         var s = volume.Data[j];
                         int i = x + y * nx;
-                        receivers[i] = new Color(s.z * sy * gain, world - origin + s.front * sy, 0, obj.id);
+                        // B stores linear source luminance without reading back the Scene camera.
+                        receivers[i] = new Color(s.z * sy * gain, world - origin + s.front * sy,
+                            LightRamp.Luminance(a.Pixels[j]), obj.id);
                         Vector3 n = s.normal;
                         n.x *= (obj.mirror ? -1 : 1) * sy / sx;
                         n.z /= gain;
@@ -492,6 +587,8 @@ namespace TidalResonance.Editor
                 material.SetVector("_Fill", new Vector4(ambient, skyFill, 0, 0));
                 material.SetVector("_ShadowTint", QualitySettings.activeColorSpace == ColorSpace.Linear
                     ? shadowColor.linear : shadowColor);
+                material.SetVector("_RampParams", new Vector4(colorMode, lightTint, preserveInk ? 1 : 0, 0));
+                if (colorMode != 0) material.SetTexture("_LightRamp", GetRamp());
             }
             // Keep receiver IDs exact in both filters, including large scenes.
             var format = surfaces.format == TextureFormat.RGBAFloat
