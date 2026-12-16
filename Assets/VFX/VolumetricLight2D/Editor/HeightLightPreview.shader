@@ -7,6 +7,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
         _Normals ("World normals", 2D) = "gray" {}
         _Owners ("Solid and canopy owners", 2D) = "black" {}
         _ShadowMask ("Filtered visibility", 2D) = "white" {}
+        _AirMask ("Sunlit fraction of air", 2D) = "black" {}
     }
     SubShader
     {
@@ -19,6 +20,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float4 _Field;    // inverse world size, max height, world units per texel
             float4 _Sun;      // direction towards sun, elevation slope, normalized angle
             float4 _Control;  // shadow strength, fog density, debug mode, penumbra
+            float2 _BlurAxis;
             static const int MaxRadius = 16;
 
             // Return visibility and travel to the strongest blocker. For
@@ -72,7 +74,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #pragma vertex vert_img
             #pragma fragment frag
 
-            sampler2D _ShadowMask;
+            sampler2D _ShadowMask, _AirMask;
 
             float Shadow(float2 uv, float2 start, float z, float owner)
             {
@@ -104,29 +106,14 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float3 N = tex2D(_Normals, input.uv).xyz * 2 - 1;
                 if (_Control.z == 5) return float4(receiver.a > 0 ? N * .5 + .5 : float3(0,0,0), 1);
                 if (_Control.z == 6) return float4((z / _Field.z).xxx, 1);
+                float air = tex2D(_AirMask, input.uv).r * saturate(1 - z / _Field.z) * _Control.y;
+                float3 sunColor = lerp(float3(1,.59,.24), float3(1,.95,.81), _Sun.w);
+                if (_Control.z == 3) return float4(sunColor * air, 1);
+
                 float lit = Shadow(input.uv, baseUV, z, receiver.a);
                 float3 L = normalize(float3(_Sun.xy, _Sun.z));
                 if (receiver.a > 0) lit *= saturate(dot(L, normalize(N)));
                 if (_Control.z == 2) return float4(lit.xxx, 1);
-
-                float air = 0;
-                if (_Control.y > 0)
-                {
-                    // Follow a slanted viewing ray from the receiver into the
-                    // foreground. Only integrate air above the visible surface.
-                    [unroll]
-                    for (int n = 0; n < 4; ++n)
-                    {
-                        float dz = (_Field.z - z) * ((n + .5) / 4.0);
-                        float2 q = baseUV - float2(0, dz * _Field.y);
-                        float4 cell = tex2Dlod(_MainTex, float4(q, 0, 0));
-                        if ((cell.r < z + dz || cell.a > z + dz) && (cell.b < z + dz || cell.g > z + dz))
-                            air += .25 * Visibility(q, z + dz, 80, 0).x;
-                    }
-                }
-                air *= (1 - z / _Field.z) * _Control.y;
-                float3 sunColor = lerp(float3(1,.59,.24), float3(1,.95,.81), _Sun.w);
-                if (_Control.z == 3) return float4(sunColor * air, 1);
 
                 // Straight-alpha Scene view overlay. The original scene color
                 // and all renderer materials are untouched.
@@ -191,8 +178,6 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #pragma vertex vert_img
             #pragma fragment filterShadow
 
-            float2 _BlurAxis;
-
             float4 filterShadow(v2f_img input) : SV_Target
             {
                 float4 center = tex2D(_MainTex, input.uv);
@@ -225,6 +210,75 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     if (b.b == center.b) { sum += b.r * w; total += w; }
                 }
                 return float4(sum / total, radius, center.b, 1);
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "AirSamples"
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment sampleAir
+
+            // A 4x4 Bayer permutation gives 16 distinct offsets per stratum.
+            // The phase is deterministic so a still Scene view never flickers.
+            float AirPhase(uint2 pixel)
+            {
+                uint x = pixel.x ^ pixel.y;
+                uint y = pixel.y;
+                uint rank = ((x & 1u) << 3) | ((y & 1u) << 2) | (x & 2u) | ((y & 2u) >> 1);
+                return (rank + .5) / 16.0;
+            }
+
+            float4 sampleAir(v2f_img input) : SV_Target
+            {
+                float4 receiver = tex2D(_Receivers, input.uv);
+                float2 baseUV = _Viewport.xy + _Viewport.zw * input.uv - float2(0, receiver.g * _Field.y);
+                float phase = AirPhase((uint2)input.pos.xy);
+                float sunlit = 0;
+                [unroll]
+                for (int n = 0; n < 4; ++n)
+                {
+                    float dz = (_Field.z - receiver.r) * ((n + phase) * .25);
+                    float h = receiver.r + dz;
+                    float2 q = baseUV - float2(0, dz * _Field.y);
+                    float4 cell = tex2Dlod(_MainTex, float4(q, 0, 0));
+                    if ((cell.r < h || cell.a > h) && (cell.b < h || cell.g > h))
+                        sunlit += .25 * Visibility(q, h, 80, 0).x;
+                }
+                // Filter only the fraction. Apply the actual path length
+                // and fog strength at the receiving pixel in the composite.
+                return float4(sunlit, receiver.r, receiver.g, receiver.a);
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "ReconstructAir"
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment filterAir
+
+            float4 filterAir(v2f_img input) : SV_Target
+            {
+                float4 center = tex2D(_MainTex, input.uv);
+                float sum = 4 * center.r, total = 4;
+                // [1 2 3 4 3 2 1] weights all four phase residues equally
+                // on flat ground. Respect silhouettes and height/depth jumps.
+                [unroll]
+                for (int k = -3; k <= 3; k++)
+                {
+                    if (k == 0) continue;
+                    float4 q = tex2Dlod(_MainTex, float4(input.uv + k * _BlurAxis, 0, 0));
+                    if (q.a != center.a) continue;
+                    float2 gap = abs(q.gb - center.gb);
+                    float w = (4 - abs(k)) * saturate(1 - max(gap.x, gap.y) / (4 * _Field.w));
+                    sum += w * q.r;
+                    total += w;
+                }
+                return float4(sum / total, center.gba);
             }
             ENDCG
         }

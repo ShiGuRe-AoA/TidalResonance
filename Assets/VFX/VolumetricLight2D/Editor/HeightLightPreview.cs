@@ -477,26 +477,43 @@ namespace TidalResonance.Editor
         private void RenderOverlay(RenderTexture target)
         {
             bool soften = softness > 0 && (view == 0 || view == 2 || view == 7);
+            bool scatter = fog > 0 && (view == 0 || view == 3);
             material.SetVector("_Control", new Vector4(strength, fog, view, soften ? softness : 0));
+            // Keep receiver IDs exact in both filters, including large scenes.
+            var format = surfaces.format == TextureFormat.RGBAFloat
+                ? RenderTextureFormat.ARGBFloat : RenderTextureFormat.ARGBHalf;
+            RenderTexture Buffer()
+            {
+                var rt = RenderTexture.GetTemporary(target.width, target.height, 0, format, RenderTextureReadWrite.Linear);
+                rt.filterMode = FilterMode.Point;
+                rt.wrapMode = TextureWrapMode.Clamp;
+                return rt;
+            }
             var old = RenderTexture.active;
-            RenderTexture mask = null, temp = null;
+            RenderTexture mask = null, air = null, temp = null;
+            void Filter(RenderTexture source, int pass)
+            {
+                material.SetVector("_BlurAxis", new Vector4(1f / target.width, 0, 0, 0));
+                Graphics.Blit(source, temp, material, pass);
+                material.SetVector("_BlurAxis", new Vector4(0, 1f / target.height, 0, 0));
+                Graphics.Blit(temp, source, material, pass);
+            }
             try
             {
+                if (soften || scatter) temp = Buffer();
                 if (soften)
                 {
-                    // Keep IDs exact and never interpolate them across sprite boundaries.
-                    var format = surfaces.format == TextureFormat.RGBAFloat
-                        ? RenderTextureFormat.ARGBFloat : RenderTextureFormat.ARGBHalf;
-                    mask = RenderTexture.GetTemporary(target.width, target.height, 0, format, RenderTextureReadWrite.Linear);
-                    temp = RenderTexture.GetTemporary(target.width, target.height, 0, format, RenderTextureReadWrite.Linear);
-                    mask.filterMode = temp.filterMode = FilterMode.Point;
-                    mask.wrapMode = temp.wrapMode = TextureWrapMode.Clamp;
+                    mask = Buffer();
                     Graphics.Blit(heights, mask, material, 2);
-                    material.SetVector("_BlurAxis", new Vector4(1f / target.width, 0, 0, 0));
-                    Graphics.Blit(mask, temp, material, 3);
-                    material.SetVector("_BlurAxis", new Vector4(0, 1f / target.height, 0, 0));
-                    Graphics.Blit(temp, mask, material, 3);
+                    Filter(mask, 3);
                     material.SetTexture("_ShadowMask", mask);
+                }
+                if (scatter)
+                {
+                    air = Buffer();
+                    Graphics.Blit(heights, air, material, 4);
+                    Filter(air, 5);
+                    material.SetTexture("_AirMask", air);
                 }
                 Graphics.Blit(heights, target, material, 0);
             }
@@ -504,6 +521,11 @@ namespace TidalResonance.Editor
             {
                 RenderTexture.active = old;
                 if (temp) RenderTexture.ReleaseTemporary(temp);
+                if (air)
+                {
+                    material.SetTexture("_AirMask", null);
+                    RenderTexture.ReleaseTemporary(air);
+                }
                 if (mask)
                 {
                     material.SetTexture("_ShadowMask", null);
