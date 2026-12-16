@@ -78,8 +78,9 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             sampler2D _ShadowMask, _AirMask;
             float2 _Fill;       // ambient floor, additional upward-facing fill
             float3 _ShadowTint;
+            float4 _GlobalTint; // project-space color and independent strength
             sampler2D _LightRamp;
-            float4 _RampParams; // mode, highlight tint, protect dark detail, unused
+            float2 _RampParams; // highlight tint, protect dark detail
 
             float Shadow(float2 uv, float2 start, float z, float owner)
             {
@@ -132,29 +133,22 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 // Straight-alpha Scene view overlay. The original scene color
                 // and all renderer materials are untouched.
                 float fill = saturate(_Fill.x + _Fill.y * saturate(N.z));
-                if (_RampParams.x > 0)
-                {
-                    // Quantize the surface, never the penumbra. A stepped shadow
-                    // mask would put a second peach-colored outline on the ground.
-                    float u = (floor(facing * 255 + .5) + .5) / 256;
-                    float4 ramp = tex2Dlod(_LightRamp, float4(u, .5, 0, 0));
-                    float shade = _Control.x * (1 - fill);
-                    float tint = lerp((1 - ramp.a) * shade, 1, ramp.a * _RampParams.y);
-                    float ink = _RampParams.z > 0 && receiver.a > 0 ? saturate(.12 + 3.2 * receiver.b) : 1;
-                    float opacity = lerp(shade, tint, visibility) * ink;
-                    float3 pigment = lerp(_ShadowTint * shade, ramp.rgb * tint, visibility) * ink;
+                // Keep soft shadow visibility independent of the stepped surface ramp.
+                float u = (floor(facing * 255 + .5) + .5) / 256;
+                float4 ramp = tex2Dlod(_LightRamp, float4(u, .5, 0, 0));
+                float shade = _Control.x * (1 - fill);
+                float tint = lerp((1 - ramp.a) * shade, 1, ramp.a * _RampParams.x);
+                float ink = _RampParams.y > 0 && receiver.a > 0 ? saturate(.12 + 3.2 * receiver.b) : 1;
+                float opacity = lerp(shade, tint, visibility) * ink;
+                float3 pigment = lerp(_ShadowTint * shade, ramp.rgb * tint, visibility) * ink;
 
-                    // First apply the ramp to the original art, then scatter sunlight once.
-                    float haze = saturate(air * .38);
-                    float coverage = lerp(opacity, 1, haze);
-                    float3 rgb = lerp(pigment, sunColor, haze);
-                    return float4(rgb / max(.0001, coverage), coverage);
-                }
-                float dark = (1 - lit) * _Control.x * (1 - fill);
-                float bright = saturate(air * .38 + lit * .055);
-                float alpha = dark * (1 - bright) + bright;
-                float3 color = lerp(_ShadowTint * dark, sunColor, bright);
-                return float4(color / max(.0001, alpha), alpha);
+                // Tint the whole composite uniformly, then add untinted air scattering.
+                pigment = lerp(pigment, _GlobalTint.rgb, _GlobalTint.a);
+                opacity = lerp(opacity, 1, _GlobalTint.a);
+                float haze = saturate(air * .38);
+                float coverage = lerp(opacity, 1, haze);
+                float3 rgb = lerp(pigment, sunColor, haze);
+                return float4(rgb / max(.0001, coverage), coverage);
             }
             ENDCG
         }

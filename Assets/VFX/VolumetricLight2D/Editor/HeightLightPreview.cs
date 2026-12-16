@@ -13,13 +13,14 @@ namespace TidalResonance.Editor
         private static readonly GUIContent AmbientLabel = new GUIContent("环境亮度", "全阴影时保留的原画比例，散射单独计算。");
         private static readonly GUIContent SkyLabel = new GUIContent("天空补光", "朝上的表面额外保留的原画比例，地面按朝上处理。");
         private static readonly GUIContent TintLabel = new GUIContent("阴影颜色");
-        private static readonly string[] ColorModes = { "原版混合", "双色", "三色" };
-        private static readonly GUIContent MidLabel = new GUIContent("过渡颜色");
+        private static readonly GUIContent GlobalLabel = new GUIContent("全局色", "统一为地面、物体和阴影染色，空气散射单独叠加。");
+        private static readonly GUIContent GlobalStrengthLabel = new GUIContent("全局色强度", "设为 0 时仅保留双色光影和空气散射。");
         private static readonly GUIContent LightLabel = new GUIContent("亮部颜色");
         private static readonly GUIContent InkLabel = new GUIContent("保留暗纹", "按已识别物体的原画亮度降低暗部染色量，保留线条和纹理。");
         private static readonly GUIContent GradientLabel = new GUIContent("连续渐变比例", "0 保留分段明暗，1 完全连续。中间值混合两条受光曲线，不影响投影柔化。");
         private static readonly Color DefaultShadow = new Color32(0x59, 0x65, 0x87, 255);
-        private static readonly Color DefaultMid = new Color32(0xda, 0x93, 0x83, 255);
+        private static readonly Color DefaultGlobal = new Color32(0xda, 0x93, 0x83, 255);
+        private const float DefaultGlobalStrength = .05f;
         private static readonly Color DefaultLight = new Color32(0xff, 0xe6, 0x9b, 255);
 
         private struct Proxy
@@ -47,8 +48,9 @@ namespace TidalResonance.Editor
         private int view, width, height;
         private float direction = 310, elevation = 32, strength = .62f, softness = .5f, fog = .48f;
         private float ambient = .35f, skyFill = .15f;
-        private Color shadowColor = DefaultShadow, midColor = DefaultMid, lightColor = DefaultLight;
-        private int colorMode = 2;
+        private Color shadowColor = DefaultShadow, lightColor = DefaultLight;
+        private Color globalColor = DefaultGlobal;
+        private float globalStrength = DefaultGlobalStrength;
         private bool preserveInk = true, showRamp, rampDirty = true;
         private float gradientBlend;
         private float low = .35f, high = .7f, transition = .2f, lightTint = .17f;
@@ -184,15 +186,10 @@ namespace TidalResonance.Editor
 
         private void DrawColorControls()
         {
-            EditorGUI.BeginChangeCheck();
-            colorMode = EditorGUILayout.Popup("明暗配色", colorMode, ColorModes);
-            if (colorMode == 0)
-                shadowColor = EditorGUILayout.ColorField(TintLabel, shadowColor, true, false, false);
-            if (EditorGUI.EndChangeCheck()) rampDirty = true;
-            if (colorMode == 0) return;
-
+            globalColor = EditorGUILayout.ColorField(GlobalLabel, globalColor, true, false, false);
+            globalStrength = EditorGUILayout.Slider(GlobalStrengthLabel, globalStrength, 0, 1);
             EditorGUILayout.BeginHorizontal();
-            showRamp = EditorGUILayout.Foldout(showRamp, "色阶设置", true);
+            showRamp = EditorGUILayout.Foldout(showRamp, "双色设置", true);
             Rect bar = GUILayoutUtility.GetRect(80, 16, GUILayout.ExpandWidth(true));
             if (Event.current.type == EventType.Repaint)
                 GUI.DrawTexture(bar, GetRamp(), ScaleMode.StretchToFill, false);
@@ -203,8 +200,6 @@ namespace TidalResonance.Editor
             preserveInk = EditorGUILayout.Toggle(InkLabel, preserveInk);
             EditorGUI.BeginChangeCheck();
             shadowColor = EditorGUILayout.ColorField(TintLabel, shadowColor, true, false, false);
-            if (colorMode == 2)
-                midColor = EditorGUILayout.ColorField(MidLabel, midColor, true, false, false);
             lightColor = EditorGUILayout.ColorField(LightLabel, lightColor, true, false, false);
             gradientBlend = EditorGUILayout.Slider(GradientLabel, gradientBlend, 0, 1);
             using (new EditorGUI.DisabledScope(gradientBlend >= 1f))
@@ -215,10 +210,11 @@ namespace TidalResonance.Editor
                 transition = EditorGUILayout.Slider("过渡宽度", Mathf.Min(transition, limit), .01f, limit);
             }
             if (EditorGUI.EndChangeCheck()) rampDirty = true;
-            if (GUILayout.Button("恢复默认色阶"))
+            if (GUILayout.Button("恢复默认配色（含全局色）"))
             {
+                globalColor = DefaultGlobal;
+                globalStrength = DefaultGlobalStrength;
                 shadowColor = DefaultShadow;
-                midColor = DefaultMid;
                 lightColor = DefaultLight;
                 low = .35f;
                 high = .7f;
@@ -235,7 +231,7 @@ namespace TidalResonance.Editor
         {
             if (ramp && !rampDirty) return ramp;
             if (!ramp) ramp = DataTexture(LightRamp.Size, 1);
-            LightRamp.Build(rampPixels, shadowColor, midColor, lightColor, colorMode == 2,
+            LightRamp.Build(rampPixels, shadowColor, lightColor,
                 gradientBlend, low, high, transition);
             ramp.SetPixels(rampPixels);
             ramp.Apply(false, false);
@@ -571,10 +567,13 @@ namespace TidalResonance.Editor
             if (view == 0)
             {
                 material.SetVector("_Fill", new Vector4(ambient, skyFill, 0, 0));
-                material.SetVector("_ShadowTint", QualitySettings.activeColorSpace == ColorSpace.Linear
-                    ? shadowColor.linear : shadowColor);
-                material.SetVector("_RampParams", new Vector4(colorMode, lightTint, preserveInk ? 1 : 0, 0));
-                if (colorMode != 0) material.SetTexture("_LightRamp", GetRamp());
+                bool linear = QualitySettings.activeColorSpace == ColorSpace.Linear;
+                material.SetVector("_ShadowTint", linear ? shadowColor.linear : shadowColor);
+                Color globalTint = linear ? globalColor.linear : globalColor;
+                globalTint.a = globalStrength;
+                material.SetVector("_GlobalTint", globalTint);
+                material.SetVector("_RampParams", new Vector4(lightTint, preserveInk ? 1 : 0, 0, 0));
+                material.SetTexture("_LightRamp", GetRamp());
             }
             // Keep receiver IDs exact in both filters, including large scenes.
             var format = surfaces.format == TextureFormat.RGBAFloat
