@@ -22,19 +22,24 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float4 _Sun;      // direction towards sun, elevation slope, normalized angle
             float4 _Control;  // shadow strength, fog density, debug mode
 
-            float Visibility(float2 start, float z, int steps)
+            float Visibility(float2 start, float z, int budget)
             {
                 float bias = 1.25 * _Field.w;
                 if (z + bias >= _Field.z || _Sun.w >= .9999) return 1;
-                float reach = min((_Field.z - z) / _Sun.z, 1 / min(_Field.x, _Field.y));
+                float2 delta = _Sun.xy * _Field.xy;
+                float2 edge = lerp(start, 1 - start, step(0, delta)) / max(abs(delta), .000001);
+                float reach = min((_Field.z - z) / _Sun.z, min(edge.x, edge.y));
+                if (reach <= 0) return 1;
+                // Uniform sub-texel steps prevent distant walls from being
+                // sampled in widely spaced bands at grazing light angles.
+                int steps = clamp((int)ceil(reach / (.8 * _Field.w)), 1, budget);
+                float stride = reach / steps;
                 float visibility = 1;
                 [loop]
-                for (int s = 1; s <= steps; ++s)
+                for (int s = 0; s < steps; ++s)
                 {
-                    float t = (float)s / steps;
-                    float dist = reach * t * (.38 + .62 * t);
-                    float2 uv = start + _Sun.xy * _Field.xy * dist;
-                    if (any(uv < 0) || any(uv >= 1)) break;
+                    float dist = (s + .5) * stride;
+                    float2 uv = start + delta * dist;
                     float4 segment = tex2Dlod(_MainTex, float4(uv, 0, 0));
                     float ray = z + _Sun.z * dist + bias;
                     float softness = max(_Field.w, dist * .042);
@@ -56,10 +61,10 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     return float4(height.xxx, 1);
                 }
 
-                float4 receiver = tex2D(_Receivers, uv);
+                float4 receiver = tex2D(_Receivers, input.uv);
                 float2 baseUV = uv - float2(0, receiver.g * _Field.y);
                 float z = receiver.r;
-                float lit = Visibility(baseUV, z, 44);
+                float lit = Visibility(baseUV, z, 384);
                 // Roof faces south on the visible half. The strip above the
                 // foundation is a wall, so it cannot receive northern sunlight.
                 float3 L = normalize(float3(_Sun.xy, _Sun.z));
@@ -81,7 +86,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                         float2 q = baseUV - float2(0, dz * _Field.y);
                         float4 cell = tex2Dlod(_MainTex, float4(q, 0, 0));
                         if (cell.r < z + dz && (cell.b < z + dz || cell.g > z + dz))
-                            air += .25 * Visibility(q, z + dz, 20);
+                            air += .25 * Visibility(q, z + dz, 80);
                     }
                 }
                 air *= (1 - z / _Field.z) * _Control.y;
