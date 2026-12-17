@@ -32,7 +32,7 @@ namespace TidalResonance.Editor
         private float CurrentElevation => cycling ? sky.altitude : elevation;
         private Sky sky;
 
-        private static readonly (float hour, Sky light)[] DayKeys =
+        private static readonly (float hour, Sky light)[] DefaultDayKeys =
         {
             ( 0, new Sky(46, .42f, .06f, .20f, new Color32(13, 24, 94, 216))),
             ( 5, new Sky(16, .15f, .12f, .22f, new Color32(42, 47, 135, 177))),
@@ -45,13 +45,45 @@ namespace TidalResonance.Editor
             (22, new Sky(38, .38f, .07f, .22f, new Color32(22, 30, 103, 207)))
         };
 
+        private readonly (float hour, Sky light)[] dayKeys = ((float hour, Sky light)[])DefaultDayKeys.Clone();
+        private static readonly string[] AtmosphereTimes = BuildTimeLabels();
+        private static readonly GUIContent EnvironmentLabel = new GUIContent("环境色", "在全局色之后、空气散射之前，统一为画面染色。");
+        private static readonly GUIContent AtmosphereLabel = new GUIContent("散射与环境色", "选中预设时刻后暂停并调整该时刻的参数。调整仅在当前窗口内有效。");
+        private static readonly GUIContent AirColorLabel = new GUIContent("散射光色", "色块显示遮挡和浓度计算前的光色。百分比为日光与月光的混合权重。");
+        private Color manualTint = Color.clear;
+        private float CurrentDensity => cycling ? sky.density : fog;
+        private Color CurrentSkyTint => cycling ? sky.tint : manualTint;
+        private float MoonWeight => cycling ? Mathf.SmoothStep(0, 1, (Mathf.Abs(hour - 12) - 6) / 1.5f) : 0;
+
+        // These are project-space values, shared by the shader and the display swatch.
+        private Color AirColor
+        {
+            get
+            {
+                Color sun = Color.Lerp(new Color(1, .59f, .24f), new Color(1, .95f, .81f), CurrentElevation / 90);
+                return Color.Lerp(sun, new Color(.39f, .57f, 1), MoonWeight);
+            }
+        }
+
+        private static string[] BuildTimeLabels()
+        {
+            var labels = new string[DefaultDayKeys.Length + 1];
+            labels[0] = "实时预览";
+            for (int i = 0; i < DefaultDayKeys.Length; ++i)
+            {
+                int minutes = Mathf.RoundToInt(DefaultDayKeys[i].hour * 60);
+                labels[i + 1] = $"{minutes / 60:00}:{minutes % 60:00}";
+            }
+            return labels;
+        }
+
         private void SetHour(float time)
         {
             hour = Mathf.Repeat(time, 24);
             int i = 0;
-            while (i + 1 < DayKeys.Length && hour >= DayKeys[i + 1].hour) i++;
-            var a = DayKeys[i];
-            var b = DayKeys[(i + 1) % DayKeys.Length];
+            while (i + 1 < dayKeys.Length && hour >= dayKeys[i + 1].hour) i++;
+            var a = dayKeys[i];
+            var b = dayKeys[(i + 1) % dayKeys.Length];
             float t = Mathf.SmoothStep(0, 1, (hour - a.hour) / ((b.hour == 0 ? 24 : b.hour) - a.hour));
             sky = new Sky(Mathf.Lerp(a.light.altitude, b.light.altitude, t),
                 Mathf.Lerp(a.light.direct, b.light.direct, t),
@@ -77,6 +109,97 @@ namespace TidalResonance.Editor
             playing = false;
             SetHour(time);
             SceneView.RepaintAll();
+        }
+
+        private int EditableKey()
+        {
+            if (!cycling || playing) return -1;
+            for (int i = 0; i < dayKeys.Length; ++i)
+                if (Mathf.Approximately(hour, dayKeys[i].hour)) return i;
+            return -1;
+        }
+
+        private void SetAtmosphere(float density, Color tint)
+        {
+            if (!cycling)
+            {
+                fog = density;
+                manualTint = tint;
+                return;
+            }
+            int key = EditableKey();
+            if (key < 0) return;
+            Sky old = dayKeys[key].light;
+            dayKeys[key].light = new Sky(old.altitude, old.direct, density, old.contrast, tint);
+            SetHour(hour);
+        }
+
+        private void DrawAtmosphere()
+        {
+            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+            EditorGUILayout.BeginHorizontal();
+            GUILayout.Label(AtmosphereLabel, EditorStyles.boldLabel);
+            if (cycling)
+            {
+                int key = EditableKey();
+                int selected = EditorGUILayout.Popup(key + 1, AtmosphereTimes, GUILayout.Width(110)) - 1;
+                if (selected != key)
+                {
+                    if (selected >= 0) Seek(dayKeys[selected].hour);
+                    else
+                    {
+                        playing = true;
+                        lastTick = EditorApplication.timeSinceStartup;
+                    }
+                }
+            }
+            int edit = EditableKey();
+            bool locked = cycling && edit < 0;
+            using (new EditorGUI.DisabledScope(locked))
+            {
+                if (GUILayout.Button("还原", GUILayout.Width(46)))
+                {
+                    if (cycling)
+                    {
+                        Sky original = DefaultDayKeys[edit].light;
+                        SetAtmosphere(original.density, original.tint);
+                    }
+                    else SetAtmosphere(.48f, Color.clear);
+                    SceneView.RepaintAll();
+                }
+            }
+            EditorGUILayout.EndHorizontal();
+
+            Rect row = EditorGUILayout.GetControlRect();
+            Rect field = EditorGUI.PrefixLabel(row, AirColorLabel);
+            Color air = AirColor;
+            EditorGUI.DrawRect(new Rect(field.x, field.y + 2, 38, field.height - 4),
+                QualitySettings.activeColorSpace == ColorSpace.Linear ? air.gamma : air);
+            field.xMin += 44;
+            int moon = Mathf.RoundToInt(100 * MoonWeight);
+            EditorGUI.LabelField(field, $"日光 {100 - moon}%   月光 {moon}%");
+
+            Color tint = CurrentSkyTint;
+            if (locked)
+            {
+                EditorGUILayout.LabelField("散射浓度", CurrentDensity.ToString("0.000"));
+                Rect swatch = EditorGUI.PrefixLabel(EditorGUILayout.GetControlRect(), EnvironmentLabel);
+                EditorGUI.DrawRect(new Rect(swatch.x, swatch.y + 2, 38, swatch.height - 4),
+                    new Color(tint.r, tint.g, tint.b));
+                swatch.xMin += 44;
+                EditorGUI.LabelField(swatch, "#" + ColorUtility.ToHtmlStringRGB(tint));
+                EditorGUILayout.LabelField("环境色强度", $"{tint.a:P1}");
+            }
+            else
+            {
+                EditorGUI.BeginChangeCheck();
+                float density = EditorGUILayout.Slider("散射浓度", CurrentDensity, 0, 1);
+                Color color = EditorGUILayout.ColorField(EnvironmentLabel, tint, true, false, false);
+                color.a = EditorGUILayout.Slider("环境色强度", tint.a, 0, 1);
+                if (EditorGUI.EndChangeCheck()) SetAtmosphere(density, color);
+            }
+            if (cycling) EditorGUILayout.LabelField(locked ? "选择时刻可暂停并调整该时刻的参数" : "调整仅在当前窗口有效，前后时段会平滑过渡", EditorStyles.miniLabel);
+            EditorGUILayout.EndVertical();
         }
 
         private void DrawLightingMode()
@@ -120,7 +243,7 @@ namespace TidalResonance.Editor
             if (GUILayout.Button("午夜 00:00")) Seek(0);
             EditorGUILayout.EndHorizontal();
             daySeconds = EditorGUILayout.IntSlider("每昼夜（秒）", daySeconds, 10, 600);
-            EditorGUILayout.LabelField($"方位角 {CurrentDirection:0}°   高度角 {CurrentElevation:0}°   空气散射 {sky.density:0.00}");
+            EditorGUILayout.LabelField($"方位角 {CurrentDirection:0}°   高度角 {CurrentElevation:0}°   直射倍率 {sky.direct:0.00}");
         }
     }
 }

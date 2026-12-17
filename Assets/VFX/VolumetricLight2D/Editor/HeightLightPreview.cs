@@ -176,7 +176,7 @@ namespace TidalResonance.Editor
             softness = EditorGUILayout.Slider("投影柔化", softness, 0, 1);
             ambient = EditorGUILayout.Slider(AmbientLabel, ambient, 0, 1);
             skyFill = EditorGUILayout.Slider(SkyLabel, skyFill, 0, 1);
-            if (!cycling) fog = EditorGUILayout.Slider("空气散射", fog, 0, 1);
+            DrawAtmosphere();
             DrawColorControls();
             if (EditorGUI.EndChangeCheck()) SceneView.RepaintAll();
 
@@ -656,11 +656,11 @@ namespace TidalResonance.Editor
                 material.SetTexture("_MovingOwner", movingOwner);
             }
             bool soften = softness > 0 && (view == 0 || view == 2 || view == 7);
-            float density = cycling ? sky.density : fog;
+            float density = CurrentDensity;
             float direct = cycling ? sky.direct : 1;
             bool scatter = density > 0 && (view == 0 || view == 3);
             material.SetVector("_Control", new Vector4(strength * direct, scatter ? density : 0, view, soften ? softness : 0));
-            material.SetFloat("_Moon", cycling ? Mathf.SmoothStep(0, 1, (Mathf.Abs(hour - 12) - 6) / 1.5f) : 0);
+            material.SetVector("_AirColor", AirColor);
             if (view == 0)
             {
                 material.SetVector("_Fill", new Vector4(ambient, skyFill, 0, 0));
@@ -669,7 +669,7 @@ namespace TidalResonance.Editor
                 Color globalTint = linear ? globalColor.linear : globalColor;
                 globalTint.a = Mathf.Clamp(globalStrength, 0, MaxGlobalStrength);
                 material.SetVector("_GlobalTint", globalTint);
-                Color skyTint = cycling ? sky.tint : Color.clear;
+                Color skyTint = CurrentSkyTint;
                 material.SetVector("_SkyTint", linear ? skyTint.linear : skyTint);
                 material.SetVector("_RampParams", new Vector4(lightTint * direct, preserveInk ? 1 : 0, 0, 0));
                 material.SetTexture("_LightRamp", GetRamp());
