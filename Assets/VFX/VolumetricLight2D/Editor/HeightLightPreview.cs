@@ -7,7 +7,7 @@ using UnityEngine.Tilemaps;
 namespace TidalResonance.Editor
 {
     // Read-only Scene view overlay. No camera, Renderer Feature or scene components.
-    internal sealed class HeightLightPreview : EditorWindow
+    internal sealed partial class HeightLightPreview : EditorWindow
     {
         private static readonly string[] Views = { "合成", "地面高度", "表面受光", "空气散射", "原图", "世界法线", "表面高度", "仅投影" };
         internal static readonly string[] Shapes = { "自动识别", "建筑", "树冠", "岩石", "直立角色", "忽略" };
@@ -41,11 +41,10 @@ namespace TidalResonance.Editor
         private Dictionary<Object, SpriteVolume> roofs = new Dictionary<Object, SpriteVolume>();
         private float lastThickness, lastRidge;
         private Material material;
-        private Texture2D heights, surfaces, owners, normals;
+        private Texture2D surfaces, normals;
         private Color32[] directions;
-        private Vector2[] casterIds;
         private RenderTexture overlay;
-        private Color[] field, receivers;
+        private Color[] receivers;
         private Rect extent;
         private int view, width, height;
         private float direction = 310, elevation = 32, strength = .62f, softness = .5f, fog = .48f;
@@ -99,6 +98,7 @@ namespace TidalResonance.Editor
             EditorApplication.projectChanged -= Refresh;
             Undo.undoRedoPerformed -= Refresh;
             ObjectChangeEvents.changesPublished -= OnObjectsChanged;
+            ClearField();
             DestroyImmediate(material);
             DestroyImmediate(normals);
             DestroyImmediate(heights);
@@ -190,7 +190,7 @@ namespace TidalResonance.Editor
             if (showTimings)
             {
                 EditorGUILayout.LabelField($"扫描 {scanMs:F2} ms    重建 {bakeMs:F2} ms    渲染提交 {submitMs:F2} ms");
-                EditorGUILayout.LabelField($"高度场 {fieldMs:F2} ms    表面 {surfaceMs:F2} ms    上传 {uploadMs:F2} ms");
+                EditorGUILayout.LabelField($"高度场（{builtTiles} 块）{fieldMs:F2} ms    表面 {surfaceMs:F2} ms    上传 {uploadMs:F2} ms");
             }
             EditorGUILayout.EndScrollView();
         }
@@ -349,6 +349,7 @@ namespace TidalResonance.Editor
         private void Scan()
         {
             long started = Clock.GetTimestamp();
+            ClearField();
             proxies.Clear();
             volumes.Clear();
             var previous = roofs;
@@ -463,26 +464,9 @@ namespace TidalResonance.Editor
             fieldMs = surfaceMs = uploadMs = 0;
             float h = cam.orthographicSize * 2, w = h * cam.aspect;
             Vector2 origin = (Vector2)cam.transform.position - new Vector2(w, h) * .5f;
-            // Pad the field to include casters outside the visible rectangle.
-            float margin = Mathf.Max(h, w) * .58f;
-            extent = new Rect(origin.x - margin, origin.y - margin, w + 2 * margin, h + 2 * margin);
-            viewport = new Vector4(margin / extent.width, margin / extent.height, w / extent.width, h / extent.height);
-            float density = 960 / Mathf.Max(extent.width, extent.height);
-            int nx = Mathf.CeilToInt(extent.width * density), ny = Mathf.CeilToInt(extent.height * density);
-            if (!heights || nx != width || ny != height)
-            {
-                DestroyImmediate(heights);
-                DestroyImmediate(owners);
-                width = nx;
-                height = ny;
-                heights = DataTexture(width, height);
-                owners = DataTexture(width, height, TextureFormat.RGFloat);
-                casterIds = new Vector2[width * height];
-                field = new Color[width * height];
-            }
-            // Cast shadows on the padded world field. Sample visible silhouettes
-            // on the actual preview pixel grid without padding or rescaling.
             var visible = new Rect(origin.x, origin.y, w, h);
+            UpdateField(visible);
+            fieldMs = Elapsed(started) - uploadMs;
             // Half precision represents consecutive integer IDs up to 2048.
             var format = proxies.Count <= 2048 ? TextureFormat.RGBAHalf : TextureFormat.RGBAFloat;
             if (!surfaces || surfaces.width != rw || surfaces.height != rh || surfaces.format != format)
@@ -494,39 +478,29 @@ namespace TidalResonance.Editor
                 surfaces = DataTexture(rw, rh, format);
                 receivers = new Color[rw * rh];
             }
-            System.Array.Clear(field, 0, field.Length);
-            System.Array.Clear(casterIds, 0, casterIds.Length);
             System.Array.Clear(receivers, 0, receivers.Length);
             ceiling = .01f;
             foreach (Proxy obj in proxies)
             {
                 var v = obj.volume;
-                float gain = heightScale * (obj.selected ? selectionScale : 1) * v.Lines.height;
+                float gain = Gain(obj);
                 Bounds b = obj.bounds;
                 float unit = b.size.y / v.Image.H;
-                float root = b.max.y - (v.Root + .5f) * unit;
-                var footprint = Rect.MinMaxRect(b.min.x, root - v.MaxDepth * unit, b.max.x, root - v.MinDepth * unit);
+                var footprint = Footprint(obj);
                 bool draw = visible.Overlaps(new Rect(b.min.x, b.min.y, b.size.x, b.size.y));
                 if (!draw && !extent.Overlaps(footprint)) continue;
                 ceiling = Mathf.Max(ceiling, v.Peak * unit * gain);
-                long mark = Clock.GetTimestamp();
-                Rasterize(obj, extent, width, height, gain, false);
-                fieldMs += Elapsed(mark);
                 if (!draw) continue;
-                mark = Clock.GetTimestamp();
+                long mark = Clock.GetTimestamp();
                 Rasterize(obj, visible, rw, rh, gain, true);
                 surfaceMs += Elapsed(mark);
             }
             long upload = Clock.GetTimestamp();
             normals.SetPixels32(directions);
             normals.Apply(false, false);
-            heights.SetPixels(field);
-            heights.Apply(false, false);
-            owners.SetPixelData(casterIds, 0);
-            owners.Apply(false, false);
             surfaces.SetPixels(receivers);
             surfaces.Apply(false, false);
-            uploadMs = Elapsed(upload);
+            uploadMs += Elapsed(upload);
             bakeMs = Elapsed(started);
         }
 
