@@ -80,6 +80,84 @@ namespace TidalResonance.Editor
             }
         }
 
+        // Shading only. Keep detail out of the volume sampled by the shadow caster.
+        private Vector2[] buildingSlopes;
+
+        internal Vector2[] BuildingSlopes()
+        {
+            if (Lines.shape != LightShape.Roof) return null;
+            if (buildingSlopes != null) return buildingSlopes;
+
+            int w = Image.W, h = Image.H;
+            var tones = new float[Data.Length];
+            var relief = new float[Data.Length];
+            var slopes = new Vector2[Data.Length];
+
+            // Record continuous runs once. Each bit allows sampling one pixel
+            // in BOTH directions, without crossing the silhouette or a fold.
+            const byte across = 1, along = 2;
+            var runs = new byte[Data.Length];
+            bool SameFace(int i, int j)
+            {
+                ref var a = ref Data[i];
+                ref var b = ref Data[j];
+                return Image.Has(j) && Math.Abs(a.front - b.front) < 2 &&
+                    a.normal.x * b.normal.x + a.normal.y * b.normal.y + a.normal.z * b.normal.z > .98f;
+            }
+            for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int i = y * w + x;
+                if (!Image.Has(i)) continue;
+                Color32 c = Image.Pixels[i];
+                tones[i] = (c.r + 2 * c.g + c.b) * .25f;
+                if (x > 0 && x + 1 < w && SameFace(i, i - 1) && SameFace(i, i + 1)) runs[i] |= across;
+                if (y > 0 && y + 1 < h && SameFace(i, i - w) && SameFace(i, i + w)) runs[i] |= along;
+            }
+
+            // A narrow groove or raised rim contrasts with both neighbours.
+            // Ignore one-sided colour changes and give wider features less weight.
+            float Ridge(int i, int step, byte axis)
+            {
+                float best = 0;
+                int l = i, r = i;
+                for (int k = 0; k < 3 && (runs[l] & runs[r] & axis) != 0; k++)
+                {
+                    l -= step;
+                    r += step;
+                    float a = tones[i] - tones[l], b = tones[i] - tones[r];
+                    if (a * b <= 0) continue;
+                    float d = (Math.Abs(a) < Math.Abs(b) ? a : b) * (1 - .2f * k);
+                    if (Math.Abs(d) > Math.Abs(best)) best = d;
+                }
+                return best;
+            }
+            for (int i = 0; i < Data.Length; i++)
+            {
+                if (runs[i] == 0) continue;
+                float u = Ridge(i, 1, across), v = Ridge(i, w, along);
+                float d = Math.Abs(u) > Math.Abs(v) ? u : v;
+                relief[i] = Sign(d) * InverseLerp(4, 48, Math.Abs(d));
+            }
+
+            // Masked Sobel, positive Y points up. Bound the perturbation even
+            // on black window trim against a bright wall.
+            for (int i = 0; i < Data.Length; i++)
+            {
+                if (runs[i] != (across | along)) continue;
+                float dx = 0, dy = 0;
+                for (int k = -1; k <= 1; k++)
+                {
+                    int row = i + k * w, col = i + k;
+                    float weight = k == 0 ? 2 : 1;
+                    if ((runs[row] & across) != 0) dx += weight * (relief[row - 1] - relief[row + 1]);
+                    if ((runs[col] & along) != 0) dy += weight * (relief[col + w] - relief[col - w]);
+                }
+                slopes[i] = Vector2.ClampMagnitude(new Vector2(dx, dy) * .125f, .45f);
+            }
+            return buildingSlopes = slopes;
+        }
+
         private struct Plane
         {
             internal float far, eave, top, setback, depth, slope, rise;

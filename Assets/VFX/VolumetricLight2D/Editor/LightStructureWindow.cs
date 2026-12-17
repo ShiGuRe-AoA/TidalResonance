@@ -31,7 +31,15 @@ namespace TidalResonance.Editor
         private void OnEnable()
         {
             LightStructure.RoofModeChanged += RefreshRoof;
+            LightStructure.DetailChanged += RefreshDetail;
             if (source) EditorApplication.delayCall += Restore;
+        }
+
+        private void RefreshDetail()
+        {
+            if (volume?.Lines.shape != LightShape.Roof || channel != 2) return;
+            UpdateDebug();
+            Repaint();
         }
 
         private void RefreshRoof()
@@ -50,6 +58,7 @@ namespace TidalResonance.Editor
         {
             EditorApplication.delayCall -= Restore;
             LightStructure.RoofModeChanged -= RefreshRoof;
+            LightStructure.DetailChanged -= RefreshDetail;
             DestroyImmediate(art);
             DestroyImmediate(debug);
         }
@@ -134,11 +143,18 @@ namespace TidalResonance.Editor
                 return;
             }
             var pixels = new Color32[volume.Data.Length];
+            var slopes = channel == 2 ? volume.BuildingSlopes() : null;
             for (int i = 0; i < pixels.Length; i++)
             {
                 if (!image.Has(i)) continue;
                 var s = volume.Data[i];
                 var direction = s.normal;
+                if (slopes != null)
+                {
+                    // Match the Receivers pass in HeightLightPreview.shader.
+                    Vector2 d = slopes[i] * LightStructure.BuildingDetail;
+                    direction += Vector3.ProjectOnPlane(new Vector3(d.x, d.y, d.y), direction);
+                }
                 direction.z /= volume.Lines.height;
                 var n = direction.normalized * .5f + Vector3.one * .5f;
                 float z = s.z / Mathf.Max(.001f, volume.Peak);
@@ -168,6 +184,7 @@ namespace TidalResonance.Editor
 
             if (saved?.shape == LightShape.Roof && volume.Lines.shape == LightShape.Roof)
                 LightStructure.DrawRoofMode();
+            if (channel == 2 && volume.Lines.shape == LightShape.Roof) LightStructure.DrawBuildingDetail();
             string hint = volume.Lines == saved ? "已保存配置" : "自动估算";
             if (volume.RoofEdges != null && channel == 0 && showStructure) hint += "    ·    蓝檐 红脊 黄接地";
             if (channel == 3) hint += "    ·    黑远白近";

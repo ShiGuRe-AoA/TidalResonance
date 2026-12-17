@@ -106,6 +106,7 @@ namespace TidalResonance.Editor
             Camera.onPostRender += AfterCamera;
             RenderPipelineManager.endCameraRendering += AfterPipelineCamera;
             LightStructure.RoofModeChanged += Refresh;
+            LightStructure.DetailChanged += RefreshDetail;
             EditorApplication.hierarchyChanged += Refresh;
             EditorApplication.projectChanged += Refresh;
             Undo.undoRedoPerformed += Refresh;
@@ -121,6 +122,7 @@ namespace TidalResonance.Editor
             Camera.onPostRender -= AfterCamera;
             RenderPipelineManager.endCameraRendering -= AfterPipelineCamera;
             LightStructure.RoofModeChanged -= Refresh;
+            LightStructure.DetailChanged -= RefreshDetail;
             EditorApplication.hierarchyChanged -= Refresh;
             EditorApplication.projectChanged -= Refresh;
             Undo.undoRedoPerformed -= Refresh;
@@ -165,6 +167,13 @@ namespace TidalResonance.Editor
             Repaint();
         }
 
+        private void RefreshDetail()
+        {
+            rebake = true;
+            Repaint();
+            SceneView.RepaintAll();
+        }
+
         private void Refresh()
         {
             dirty = true;
@@ -196,6 +205,7 @@ namespace TidalResonance.Editor
             ridge = EditorGUILayout.Slider("屋脊增高比例", ridge, .05f, .55f);
             if (LightStructure.HasProfiles) LightStructure.DrawRoofMode();
             if (EditorGUI.EndChangeCheck()) Refresh();
+            LightStructure.DrawBuildingDetail();
             EditorGUI.BeginChangeCheck();
             EditorGUILayout.Space();
             var selected = Selection.activeTransform;
@@ -520,13 +530,16 @@ namespace TidalResonance.Editor
             var normal = DataTexture(image.W, image.H);
             var pixels = data.GetPixelData<Color>(0);
             var vectors = new Color[pixels.Length];
+            var slopes = volume.BuildingSlopes();
             for (int i = 0; i < pixels.Length; i++)
             {
                 if (!image.Has(i)) { pixels[i] = Color.clear; continue; }
                 var sample = volume.Data[i];
-                pixels[i] = new Color(sample.z, sample.front, LightRamp.Luminance(image.Pixels[i]), 1);
+                // Reuse both alpha channels. |slope| <= .45 keeps covered texels above the .5 clip.
+                Vector2 slope = slopes == null ? Vector2.zero : slopes[i];
+                pixels[i] = new Color(sample.z, sample.front, LightRamp.Luminance(image.Pixels[i]), 1 + slope.x);
                 Vector3 n = sample.normal;
-                vectors[i] = new Color(n.x, n.y, n.z, 1);
+                vectors[i] = new Color(n.x, n.y, n.z, slope.y);
             }
             data.Apply(false, true);
             normal.SetPixels(vectors);
@@ -554,6 +567,7 @@ namespace TidalResonance.Editor
                 Graphics.SetRenderTarget(targets, surfaces.depthBuffer);
                 GL.Clear(false, true, Color.clear);
                 material.SetVector("_PixelStep", new Vector4(visible.width / rw, visible.height / rh, 0, 0));
+                material.SetFloat("_BuildingDetail", LightStructure.BuildingDetail);
                 material.SetVector("_Visible", new Vector4(visible.x, visible.y, visible.width, visible.height));
                 foreach (var obj in proxies)
                 {

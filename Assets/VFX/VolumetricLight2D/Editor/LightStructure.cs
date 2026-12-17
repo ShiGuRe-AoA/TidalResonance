@@ -100,6 +100,19 @@ namespace TidalResonance.Editor
         internal static bool UseSavedRoofs { get; private set; }
         internal static event Action RoofModeChanged;
 
+        internal static float BuildingDetail { get; private set; } = .45f;
+        internal static event Action DetailChanged;
+        private static readonly GUIContent DetailLabel = new GUIContent("建筑细节法线强度",
+            "根据砖缝、瓦片等局部纹理调整受光。0 保留原始结构法线，不改变高度和投影。两个预览窗口共用。");
+
+        internal static void DrawBuildingDetail()
+        {
+            float value = EditorGUILayout.Slider(DetailLabel, BuildingDetail, 0, 1);
+            if (value == BuildingDetail) return;
+            BuildingDetail = value;
+            DetailChanged?.Invoke();
+        }
+
         internal static void DrawRoofMode()
         {
             bool saved = GUILayout.Toggle(UseSavedRoofs, "沿用已保存建筑配置");

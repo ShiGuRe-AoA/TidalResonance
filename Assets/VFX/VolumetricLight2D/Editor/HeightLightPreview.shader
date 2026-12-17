@@ -375,7 +375,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             sampler2D _LocalData, _LocalNormal;
             float4 _Visible, _WorldRect;
             float4 _Scale; // world units per row, signed aspect, gain, owner
-            float _RootY, _Lift;
+            float _RootY, _Lift, _BuildingDetail;
 
             float4 surfaceVertex(uint id : SV_VertexID) : SV_POSITION
             {
@@ -399,7 +399,12 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 if (_Scale.y < 0) uv.x = 1 - uv.x;
                 float4 data = tex2Dlod(_LocalData, float4(uv, 0, 0));
                 clip(data.a - .5);
-                float3 n = tex2Dlod(_LocalNormal, float4(uv, 0, 0)).xyz;
+                float4 local = tex2Dlod(_LocalNormal, float4(uv, 0, 0));
+                float3 n = local.xyz;
+                // Sprite up projects from north + height. Project the relief
+                // gradient onto this face before instance scaling and mirroring.
+                float3 slope = float3(data.a - 1, local.a, local.a) * _BuildingDetail;
+                n += slope - n * dot(n, slope);
                 n *= float3(_Scale.y, 1, rcp(_Scale.z));
                 normal = float4(normalize(n) * .5 + .5, 1);
                 receiver = float4(data.x * _Scale.x * _Scale.z + _Lift,
