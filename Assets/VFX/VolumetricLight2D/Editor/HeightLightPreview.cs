@@ -3,6 +3,7 @@ using UnityEditor;
 using Clock = System.Diagnostics.Stopwatch;
 using UnityEngine;
 using UnityEngine.Tilemaps;
+using UnityEngine.Rendering;
 
 namespace TidalResonance.Editor
 {
@@ -100,7 +101,10 @@ namespace TidalResonance.Editor
             SetHour(hour);
             lastTick = EditorApplication.timeSinceStartup;
             EditorApplication.update += TickDay;
-            SceneView.duringSceneGui += DrawScene;
+            SceneView.beforeSceneGui += BeginScene;
+            SceneView.duringSceneGui += DrawDebug;
+            Camera.onPostRender += AfterCamera;
+            RenderPipelineManager.endCameraRendering += AfterPipelineCamera;
             LightStructure.RoofModeChanged += Refresh;
             EditorApplication.hierarchyChanged += Refresh;
             EditorApplication.projectChanged += Refresh;
@@ -112,7 +116,10 @@ namespace TidalResonance.Editor
         private void OnDisable()
         {
             EditorApplication.update -= TickDay;
-            SceneView.duringSceneGui -= DrawScene;
+            SceneView.beforeSceneGui -= BeginScene;
+            SceneView.duringSceneGui -= DrawDebug;
+            Camera.onPostRender -= AfterCamera;
+            RenderPipelineManager.endCameraRendering -= AfterPipelineCamera;
             LightStructure.RoofModeChanged -= Refresh;
             EditorApplication.hierarchyChanged -= Refresh;
             EditorApplication.projectChanged -= Refresh;
@@ -587,9 +594,36 @@ namespace TidalResonance.Editor
             bakeMs = Elapsed(started);
         }
 
+        // SceneView clears its camera target to transparent before duringSceneGui.
+        // Multiply the actual scene at camera completion, once per view repaint.
+        private Camera pendingCamera;
+
+        private void BeginScene(SceneView scene)
+        {
+            if (Event.current.type != EventType.Repaint) return;
+            pendingCamera = enabledPreview && view == 0 && scene.in2DMode ? scene.camera : null;
+        }
+
+        private void AfterPipelineCamera(ScriptableRenderContext context, Camera cam) => AfterCamera(cam);
+
+        private void AfterCamera(Camera cam)
+        {
+            if (!pendingCamera || cam != pendingCamera) return;
+            SceneView scene = SceneView.currentDrawingSceneView;
+            if (!scene || scene.camera != cam || !cam.targetTexture) return;
+            pendingCamera = null;
+            DrawScene(scene);
+        }
+
+        private void DrawDebug(SceneView scene)
+        {
+            if (Event.current.type != EventType.Repaint) return;
+            pendingCamera = null;
+            if (enabledPreview && scene.in2DMode && view != 0 && view != 4) DrawScene(scene);
+        }
+
         private void DrawScene(SceneView scene)
         {
-            if (!enabledPreview || view == 4 || !scene.in2DMode || Event.current.type != EventType.Repaint) return;
             Camera cam = scene.camera;
             if (!cam || cam.pixelWidth == 0 || cam.pixelHeight == 0) return;
             if (!material)
@@ -634,29 +668,32 @@ namespace TidalResonance.Editor
             submitMs = Elapsed(submit);
             if (showTimings) Repaint();
 
+            if (view == 0)
+            {
+                DrawComposite(cam.targetTexture);
+                return;
+            }
             Handles.BeginGUI();
             try
             {
                 float scale = EditorGUIUtility.pixelsPerPoint;
-                DrawComposite(new Rect(0, 0, cam.pixelWidth / scale, cam.pixelHeight / scale), overlay);
+                GUI.DrawTexture(new Rect(0, 0, cam.pixelWidth / scale, cam.pixelHeight / scale),
+                    overlay, ScaleMode.StretchToFill, false);
             }
             finally { Handles.EndGUI(); }
         }
 
-        private void DrawComposite(Rect rect, Texture image)
+        private void DrawComposite(RenderTexture target)
         {
-            // C = scene * (1 - alpha) + pigment. Apply the same RGB gain to
-            // both terms without copying the Scene view or modifying its camera.
-            if (view != 0)
+            // Both passes blend into the existing camera color without sampling it.
+            var previous = RenderTexture.active;
+            try
             {
-                GUI.DrawTexture(rect, image, ScaleMode.StretchToFill, false);
-                return;
+                if (CurrentSkyTint.a > 0)
+                    Graphics.Blit(Texture2D.whiteTexture, target, material, 7);
+                Graphics.Blit(overlay, target, material, 8);
             }
-            if (CurrentSkyTint.a > 0)
-                Graphics.DrawTexture(rect, Texture2D.whiteTexture, material, 7);
-            // IMGUI converts sampled RGB to display space before blending.
-            // Keep the overlay in the same linear space as the Scene view.
-            Graphics.DrawTexture(rect, image, material, 8);
+            finally { RenderTexture.active = previous; }
         }
 
         private void RenderOverlay(RenderTexture target)
