@@ -104,6 +104,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float3 _ShadowTint;
             float4 _GlobalTint; // project-space color and independent strength
             sampler2D _LightRamp;
+            float4 _SkyTint;    // time of day, applied before air
+            float _Moon;
             float2 _RampParams; // highlight tint, protect dark detail
 
             float4 _AirSize; // half-resolution size and inverse size, zero for full resolution
@@ -172,6 +174,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 if (_Control.y > 0)
                     air = AirFraction(input.uv, receiver, baseUV) * saturate(1 - z / _Field.z) * _Control.y;
                 float3 sunColor = lerp(float3(1,.59,.24), float3(1,.95,.81), _Sun.w);
+                sunColor = lerp(sunColor, float3(.39, .57, 1), _Moon);
                 if (_Control.z == 3) return float4(sunColor * air, 1);
 
                 float visibility = Shadow(input.uv, baseUV, z, receiver.a);
@@ -203,6 +206,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 // Tint the whole composite uniformly, then add untinted air scattering.
                 pigment = lerp(pigment, _GlobalTint.rgb, _GlobalTint.a);
                 opacity = lerp(opacity, 1, _GlobalTint.a);
+                pigment = lerp(pigment, _SkyTint.rgb, _SkyTint.a);
+                opacity = lerp(opacity, 1, _SkyTint.a);
                 float haze = saturate(air * .38);
                 float coverage = lerp(opacity, 1, haze);
                 float3 rgb = lerp(pigment, sunColor, haze);

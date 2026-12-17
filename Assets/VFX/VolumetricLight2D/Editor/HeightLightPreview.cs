@@ -92,6 +92,9 @@ namespace TidalResonance.Editor
 
         private void OnEnable()
         {
+            SetHour(hour);
+            lastTick = EditorApplication.timeSinceStartup;
+            EditorApplication.update += TickDay;
             SceneView.duringSceneGui += DrawScene;
             LightStructure.RoofModeChanged += Refresh;
             EditorApplication.hierarchyChanged += Refresh;
@@ -103,6 +106,7 @@ namespace TidalResonance.Editor
 
         private void OnDisable()
         {
+            EditorApplication.update -= TickDay;
             SceneView.duringSceneGui -= DrawScene;
             LightStructure.RoofModeChanged -= Refresh;
             EditorApplication.hierarchyChanged -= Refresh;
@@ -162,18 +166,12 @@ namespace TidalResonance.Editor
             enabledPreview = EditorGUILayout.ToggleLeft("在 2D Scene 视图显示预览", enabledPreview);
             view = GUILayout.SelectionGrid(view, Views, 4);
             EditorGUILayout.Space();
-            EditorGUILayout.BeginHorizontal();
-            if (GUILayout.Button("晨雾")) SetSun(65, 21, .72f);
-            if (GUILayout.Button("正午")) SetSun(170, 82, .14f);
-            if (GUILayout.Button("斜阳")) SetSun(310, 32, .48f);
-            EditorGUILayout.EndHorizontal();
-            direction = EditorGUILayout.Slider("太阳方位角", direction, 0, 360);
-            elevation = EditorGUILayout.Slider("太阳高度角", elevation, 15, 90);
+            DrawLightingMode();
             strength = EditorGUILayout.Slider("投影强度", strength, 0, 1);
             softness = EditorGUILayout.Slider("投影柔化", softness, 0, 1);
             ambient = EditorGUILayout.Slider(AmbientLabel, ambient, 0, 1);
             skyFill = EditorGUILayout.Slider(SkyLabel, skyFill, 0, 1);
-            fog = EditorGUILayout.Slider("空气散射", fog, 0, 1);
+            if (!cycling) fog = EditorGUILayout.Slider("空气散射", fog, 0, 1);
             DrawColorControls();
             if (EditorGUI.EndChangeCheck()) SceneView.RepaintAll();
 
@@ -591,13 +589,13 @@ namespace TidalResonance.Editor
             if (dirty) Scan();
             if (dirty || rebake || !surfaces || surfaces.width != rw || surfaces.height != rh ||
                 !surfaces.IsCreated() || !normals.IsCreated() || !heights.IsCreated() || !owners.IsCreated() ||
-                lastDirection != direction || lastElevation != elevation ||
+                lastDirection != CurrentDirection || lastElevation != CurrentElevation ||
                 lastViewId != scene.GetInstanceID() || cam.transform.position != lastCameraPosition ||
                 cam.orthographicSize != lastSize || cam.aspect != lastAspect)
             {
                 Bake(cam, rw, rh);
-                lastDirection = direction;
-                lastElevation = elevation;
+                lastDirection = CurrentDirection;
+                lastElevation = CurrentElevation;
                 lastCameraPosition = cam.transform.position;
                 lastSize = cam.orthographicSize;
                 lastAspect = cam.aspect;
@@ -610,14 +608,11 @@ namespace TidalResonance.Editor
                 overlay = new RenderTexture(rw, rh, 0, RenderTextureFormat.ARGB32)
                     { hideFlags = HideFlags.HideAndDontSave };
             }
-            float a = direction * Mathf.Deg2Rad;
-            float slope = Mathf.Tan(Mathf.Min(elevation, 89.99f) * Mathf.Deg2Rad);
             material.SetTexture("_Receivers", surfaces);
             material.SetTexture("_Owners", owners);
             material.SetTexture("_Normals", normals);
             material.SetVector("_Viewport", viewport);
             material.SetVector("_Field", new Vector4(1 / extent.width, 1 / extent.height, ceiling, extent.width / width));
-            material.SetVector("_Sun", new Vector4(Mathf.Sin(a), Mathf.Cos(a), slope, elevation / 90));
             long submit = Clock.GetTimestamp();
             RenderOverlay(overlay);
             submitMs = Elapsed(submit);
@@ -635,6 +630,9 @@ namespace TidalResonance.Editor
 
         private void RenderOverlay(RenderTexture target)
         {
+            float a = CurrentDirection * Mathf.Deg2Rad;
+            float slope = Mathf.Tan(Mathf.Min(CurrentElevation, 89.99f) * Mathf.Deg2Rad);
+            material.SetVector("_Sun", new Vector4(Mathf.Sin(a), Mathf.Cos(a), slope, CurrentElevation / 90));
             material.SetFloat("_Moving", movingVisible ? 1 : 0);
             if (movingVisible)
             {
@@ -642,8 +640,11 @@ namespace TidalResonance.Editor
                 material.SetTexture("_MovingOwner", movingOwner);
             }
             bool soften = softness > 0 && (view == 0 || view == 2 || view == 7);
-            bool scatter = fog > 0 && (view == 0 || view == 3);
-            material.SetVector("_Control", new Vector4(strength, scatter ? fog : 0, view, soften ? softness : 0));
+            float density = cycling ? sky.density : fog;
+            float direct = cycling ? sky.direct : 1;
+            bool scatter = density > 0 && (view == 0 || view == 3);
+            material.SetVector("_Control", new Vector4(strength * direct, scatter ? density : 0, view, soften ? softness : 0));
+            material.SetFloat("_Moon", cycling ? Mathf.SmoothStep(0, 1, (Mathf.Abs(hour - 12) - 6) / 1.5f) : 0);
             if (view == 0)
             {
                 material.SetVector("_Fill", new Vector4(ambient, skyFill, 0, 0));
@@ -652,7 +653,9 @@ namespace TidalResonance.Editor
                 Color globalTint = linear ? globalColor.linear : globalColor;
                 globalTint.a = Mathf.Clamp(globalStrength, 0, MaxGlobalStrength);
                 material.SetVector("_GlobalTint", globalTint);
-                material.SetVector("_RampParams", new Vector4(lightTint, preserveInk ? 1 : 0, 0, 0));
+                Color skyTint = cycling ? sky.tint : Color.clear;
+                material.SetVector("_SkyTint", linear ? skyTint.linear : skyTint);
+                material.SetVector("_RampParams", new Vector4(lightTint * direct, preserveInk ? 1 : 0, 0, 0));
                 material.SetTexture("_LightRamp", GetRamp());
             }
             // Keep receiver IDs exact in both filters, including large scenes.

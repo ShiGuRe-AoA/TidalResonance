@@ -103,9 +103,9 @@ namespace TidalResonance.Editor
                 starts.yMax = Mathf.Max(starts.yMax, ground.yMax);
                 ceiling = Mathf.Max(ceiling, Peak(obj));
             }
-            float angle = direction * Mathf.Deg2Rad;
+            float angle = CurrentDirection * Mathf.Deg2Rad;
             Vector2 sun = new Vector2(Mathf.Sin(angle), Mathf.Cos(angle));
-            float cot = elevation >= 90 ? 0 : 1 / Mathf.Tan(elevation * Mathf.Deg2Rad);
+            float cot = CurrentElevation >= 90 ? 0 : 1 / Mathf.Tan(CurrentElevation * Mathf.Deg2Rad);
             // Bound the atmosphere independently of the current sun direction.
             // Any contributor must be within its own projected reach of a ray.
             foreach (var obj in proxies)
