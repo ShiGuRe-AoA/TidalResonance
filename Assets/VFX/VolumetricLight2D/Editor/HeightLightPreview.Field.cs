@@ -88,12 +88,55 @@ namespace TidalResonance.Editor
             return tile;
         }
 
+        // Include the ground beneath visible faces, even if their roots are
+        // outside the viewport. Air samples also travel south by up to ceiling.
+        private Rect LightBounds(Rect visible)
+        {
+            Rect starts = visible;
+            ceiling = .01f;
+            foreach (var obj in proxies)
+            {
+                Bounds b = obj.bounds;
+                if (!visible.Overlaps(new Rect(b.min.x, b.min.y, b.size.x, b.size.y))) continue;
+                Rect ground = Footprint(obj);
+                starts.yMin = Mathf.Min(starts.yMin, ground.yMin);
+                starts.yMax = Mathf.Max(starts.yMax, ground.yMax);
+                ceiling = Mathf.Max(ceiling, Peak(obj));
+            }
+            float angle = direction * Mathf.Deg2Rad;
+            Vector2 sun = new Vector2(Mathf.Sin(angle), Mathf.Cos(angle));
+            float cot = elevation >= 90 ? 0 : 1 / Mathf.Tan(elevation * Mathf.Deg2Rad);
+            // Bound the atmosphere independently of the current sun direction.
+            // Any contributor must be within its own projected reach of a ray.
+            foreach (var obj in proxies)
+            {
+                float peak = Peak(obj);
+                if (peak <= ceiling) continue;
+                Rect footprint = Footprint(obj);
+                float reach = peak * cot;
+                if (footprint.xMin <= starts.xMax + reach && footprint.xMax >= starts.xMin - reach &&
+                    footprint.yMin <= starts.yMax + reach && footprint.yMax >= starts.yMin - reach - peak)
+                    ceiling = peak;
+            }
+            starts.yMin -= ceiling;
+            Vector2 offset = sun * (ceiling * cot);
+            return Rect.MinMaxRect(starts.xMin + Mathf.Min(0, offset.x), starts.yMin + Mathf.Min(0, offset.y),
+                starts.xMax + Mathf.Max(0, offset.x), starts.yMax + Mathf.Max(0, offset.y));
+        }
+
+        private float Peak(Proxy obj) =>
+            obj.volume.Peak * (obj.bounds.size.y / obj.volume.Image.H) * Gain(obj) + obj.lift;
+
         private void UpdateField(Rect visible)
         {
             builtTiles = 0;
             float span = Mathf.Max(visible.width, visible.height);
-            float margin = span * .58f;
-            float step = span * 2.16f / 960;
+            Rect needed = LightBounds(visible);
+            float budget = quality == 2 ? 640 : 960;
+            float step = Mathf.Max(span * 2.16f, Mathf.Max(needed.width, needed.height)) / budget;
+            // Eight zoom levels per octave. Reuse cells across small zoom steps.
+            if (quality != 0)
+                step = .1f * Mathf.Pow(2, Mathf.Ceil(Mathf.Log(step * 10, 2) * 8 - .0001f) / 8);
             float size = step * TileSize;
             if (tileSpan != size || cachedHeight != heightScale || cachedSelection != selectionScale)
             {
@@ -102,10 +145,11 @@ namespace TidalResonance.Editor
                 cachedHeight = heightScale;
                 cachedSelection = selectionScale;
             }
-            var next = new RectInt(Mathf.FloorToInt((visible.x - margin) / size),
-                Mathf.FloorToInt((visible.y - margin) / size),
-                Mathf.CeilToInt((visible.width + margin * 2) / size) + 1,
-                Mathf.CeilToInt((visible.height + margin * 2) / size) + 1);
+            // Extra border keeps edge clamping outside the last shadow sample.
+            var next = new RectInt(Mathf.FloorToInt((needed.xMin - step) / size),
+                Mathf.FloorToInt((needed.yMin - step) / size),
+                Mathf.CeilToInt((needed.width + 2 * step) / size) + 1,
+                Mathf.CeilToInt((needed.height + 2 * step) / size) + 1);
             extent = new Rect(next.x * size, next.y * size, next.width * size, next.height * size);
             viewport = new Vector4((visible.x - extent.x) / extent.width, (visible.y - extent.y) / extent.height,
                 visible.width / extent.width, visible.height / extent.height);

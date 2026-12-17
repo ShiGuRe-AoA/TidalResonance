@@ -73,6 +73,11 @@ namespace TidalResonance.Editor
         private float lastSize, lastAspect;
         private int lastViewId;
         private int skippedMaps;
+        private static readonly string[] QualityLabels = { "精细", "均衡", "性能" };
+        private static readonly GUIContent QualityLabel = new GUIContent("预览精度",
+            "精细使用原始精度。均衡在大视口半分辨率采样散射。性能进一步降低地面精度。表面和法线保持全分辨率。");
+        private int quality = 1;
+        private float lastDirection, lastElevation;
         private bool showTimings;
         private double scanMs, bakeMs, fieldMs, surfaceMs, uploadMs, submitMs;
         private static double Elapsed(long start) => (Clock.GetTimestamp() - start) * 1000d / Clock.Frequency;
@@ -173,6 +178,7 @@ namespace TidalResonance.Editor
             if (EditorGUI.EndChangeCheck()) SceneView.RepaintAll();
 
             EditorGUI.BeginChangeCheck();
+            quality = EditorGUILayout.Popup(QualityLabel, quality, QualityLabels);
             heightScale = EditorGUILayout.Slider("全局高度倍率", heightScale, .4f, 1.6f);
             if (EditorGUI.EndChangeCheck()) { rebake = true; SceneView.RepaintAll(); }
             EditorGUI.BeginChangeCheck();
@@ -407,6 +413,8 @@ namespace TidalResonance.Editor
             float sx = b.size.x / a.W, sy = b.size.y / a.H;
             float dx = region.width / nx, dy = region.height / ny;
             float origin = b.max.y - (volume.Root + .5f) * sy - obj.lift;
+            float pixelHeight = sy * gain;
+            float shell = Mathf.Max(pixelHeight, dy);
             int left = Mathf.Max(0, Mathf.FloorToInt((b.min.x - region.x) / dx));
             int right = Mathf.Min(nx, Mathf.CeilToInt((b.max.x - region.x) / dx));
             for (int x = left; x < right; x++)
@@ -422,11 +430,17 @@ namespace TidalResonance.Editor
                 {
                     int j = row * a.W + col;
                     if (!a.Has(j)) continue;
-                    var s = volume.Data[j];
+                    ref readonly var s = ref volume.Data[j];
+                    int start = Mathf.FloorToInt((origin - s.front * sy - region.y) / dy);
+                    if (start >= ny) continue;
+                    int end = Mathf.FloorToInt((origin - s.back * sy - region.y) / dy);
+                    if (end < 0) continue;
+                    if (start < 0) start = 0;
+                    if (end >= ny) end = ny - 1;
                     float z = s.z * sy * gain + obj.lift;
-                    int start = Mathf.Max(0, Mathf.FloorToInt((origin - s.front * sy - region.y) / dy));
-                    int end = Mathf.Min(ny - 1, Mathf.FloorToInt((origin - s.back * sy - region.y) / dy));
                     bool leaves = volume.IsFoliage(j);
+                    float low = leaves ? Mathf.Max(obj.lift, z - pixelHeight)
+                        : suspended ? Mathf.Max(obj.lift, z - shell) : obj.lift;
                     for (int y = start; y <= end; y++)
                     {
                         int i = x + y * nx;
@@ -438,15 +452,14 @@ namespace TidalResonance.Editor
                                 casterIds[i].y = obj.id;
                                 field[i].g = field[i].b = z;
                             }
-                            field[i].g = Mathf.Min(field[i].g, Mathf.Max(obj.lift, z - sy * gain));
-                            field[i].b = Mathf.Max(field[i].b, z);
+                            if (low < field[i].g) field[i].g = low;
+                            if (z > field[i].b) field[i].b = z;
                         }
                         else if (z > 0)
                         {
                             // R/A store the upper/lower solid elevations. G/B
                             // remain independent so foliage can overlap a roof.
-                            float low = suspended ? Mathf.Max(obj.lift, z - Mathf.Max(sy * gain, dy)) : obj.lift;
-                            field[i].a = field[i].r == 0 ? low : Mathf.Min(field[i].a, low);
+                            if (field[i].r == 0 || low < field[i].a) field[i].a = low;
                             if (z <= field[i].r) continue;
                             field[i].r = z;
                             casterIds[i].x = obj.id;
@@ -521,17 +534,14 @@ namespace TidalResonance.Editor
                 GL.Clear(false, true, Color.clear);
                 material.SetVector("_PixelStep", new Vector4(visible.width / rw, visible.height / rh, 0, 0));
                 material.SetVector("_Visible", new Vector4(visible.x, visible.y, visible.width, visible.height));
-                ceiling = .01f;
                 foreach (var obj in proxies)
                 {
                     Bounds b = obj.bounds;
                     bool draw = visible.Overlaps(new Rect(b.min.x, b.min.y, b.size.x, b.size.y));
-                    if (!draw && !extent.Overlaps(Footprint(obj))) continue;
+                    if (!draw) continue;
                     var v = obj.volume;
                     float gain = Gain(obj);
                     float sx = b.size.x / v.Image.W, sy = b.size.y / v.Image.H;
-                    ceiling = Mathf.Max(ceiling, v.Peak * sy * gain + obj.lift);
-                    if (!draw) continue;
                     var maps = SurfaceMap(v);
                     material.SetTexture("_LocalData", maps.data);
                     material.SetTexture("_LocalNormal", maps.normal);
@@ -580,10 +590,14 @@ namespace TidalResonance.Editor
             if (!dirty) TrackMotion();
             if (dirty) Scan();
             if (dirty || rebake || !surfaces || surfaces.width != rw || surfaces.height != rh ||
+                !surfaces.IsCreated() || !normals.IsCreated() || !heights.IsCreated() || !owners.IsCreated() ||
+                lastDirection != direction || lastElevation != elevation ||
                 lastViewId != scene.GetInstanceID() || cam.transform.position != lastCameraPosition ||
                 cam.orthographicSize != lastSize || cam.aspect != lastAspect)
             {
                 Bake(cam, rw, rh);
+                lastDirection = direction;
+                lastElevation = elevation;
                 lastCameraPosition = cam.transform.position;
                 lastSize = cam.orthographicSize;
                 lastAspect = cam.aspect;
@@ -629,7 +643,7 @@ namespace TidalResonance.Editor
             }
             bool soften = softness > 0 && (view == 0 || view == 2 || view == 7);
             bool scatter = fog > 0 && (view == 0 || view == 3);
-            material.SetVector("_Control", new Vector4(strength, fog, view, soften ? softness : 0));
+            material.SetVector("_Control", new Vector4(strength, scatter ? fog : 0, view, soften ? softness : 0));
             if (view == 0)
             {
                 material.SetVector("_Fill", new Vector4(ambient, skyFill, 0, 0));
@@ -644,9 +658,13 @@ namespace TidalResonance.Editor
             // Keep receiver IDs exact in both filters, including large scenes.
             var format = surfaces.format == RenderTextureFormat.ARGBFloat
                 ? RenderTextureFormat.ARGBFloat : RenderTextureFormat.ARGBHalf;
-            RenderTexture Buffer()
+            bool halfAir = scatter && (quality == 2 || (quality == 1 && target.width * target.height >= 900000));
+            int aw = halfAir ? (target.width + 1) / 2 : target.width;
+            int ah = halfAir ? (target.height + 1) / 2 : target.height;
+            material.SetVector("_AirSize", halfAir ? new Vector4(aw, ah, 1f / aw, 1f / ah) : Vector4.zero);
+            RenderTexture Buffer(int w, int h)
             {
-                var rt = RenderTexture.GetTemporary(target.width, target.height, 0, format, RenderTextureReadWrite.Linear);
+                var rt = RenderTexture.GetTemporary(w, h, 0, format, RenderTextureReadWrite.Linear);
                 rt.filterMode = FilterMode.Point;
                 rt.wrapMode = TextureWrapMode.Clamp;
                 return rt;
@@ -655,24 +673,30 @@ namespace TidalResonance.Editor
             RenderTexture mask = null, air = null, temp = null;
             void Filter(RenderTexture source, int pass)
             {
-                material.SetVector("_BlurAxis", new Vector4(1f / target.width, 0, 0, 0));
+                material.SetVector("_BlurAxis", new Vector4(1f / source.width, 0, 0, 0));
                 Graphics.Blit(source, temp, material, pass);
-                material.SetVector("_BlurAxis", new Vector4(0, 1f / target.height, 0, 0));
+                material.SetVector("_BlurAxis", new Vector4(0, 1f / source.height, 0, 0));
                 Graphics.Blit(temp, source, material, pass);
             }
             try
             {
-                if (soften || scatter) temp = Buffer();
                 if (soften)
                 {
-                    mask = Buffer();
+                    temp = Buffer(target.width, target.height);
+                    mask = Buffer(target.width, target.height);
                     Graphics.Blit(heights, mask, material, 2);
                     Filter(mask, 3);
                     material.SetTexture("_ShadowMask", mask);
                 }
                 if (scatter)
                 {
-                    air = Buffer();
+                    if (halfAir && temp)
+                    {
+                        RenderTexture.ReleaseTemporary(temp);
+                        temp = null;
+                    }
+                    if (!temp) temp = Buffer(aw, ah);
+                    air = Buffer(aw, ah);
                     Graphics.Blit(heights, air, material, 4);
                     Filter(air, 5);
                     material.SetTexture("_AirMask", air);

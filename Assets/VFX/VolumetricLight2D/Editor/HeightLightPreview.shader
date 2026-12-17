@@ -76,6 +76,21 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 }
                 return hit;
             }
+
+            float AirSample(float2 baseUV, float z, float fraction)
+            {
+                float dz = (_Field.z - z) * fraction;
+                float h = z + dz;
+                float2 q = baseUV - float2(0, dz * _Field.y);
+                float4 cell = tex2Dlod(_MainTex, float4(q, 0, 0));
+                bool empty = (cell.r < h || cell.a > h) && (cell.b < h || cell.g > h);
+                if (_Moving > 0)
+                {
+                    float4 moving = tex2Dlod(_MovingHeight, float4(q, 0, 0));
+                    empty = empty && (moving.r < h || moving.a > h) && (moving.b < h || moving.g > h);
+                }
+                return empty ? Visibility(q, h, 80, 0).x : 0;
+            }
         ENDCG
         Pass
         {
@@ -90,6 +105,32 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float4 _GlobalTint; // project-space color and independent strength
             sampler2D _LightRamp;
             float2 _RampParams; // highlight tint, protect dark detail
+
+            float4 _AirSize; // half-resolution size and inverse size, zero for full resolution
+            float AirFraction(float2 uv, float4 receiver, float2 baseUV)
+            {
+                if (_AirSize.x == 0) return tex2D(_AirMask, uv).r;
+                // Reconstruct only across matching owner, elevation and depth.
+                float2 p = uv * _AirSize.xy - .5;
+                float2 f = frac(p);
+                float2 origin = floor(p) + .5;
+                float value = 0, weight = 0;
+                [unroll]
+                for (int i = 0; i < 4; i++)
+                {
+                    float2 k = float2(i & 1, i >> 1);
+                    float4 q = tex2Dlod(_AirMask, float4((origin + k) * _AirSize.zw, 0, 0));
+                    float2 w = lerp(1 - f, f, k);
+                    float2 gap = abs(q.gb - receiver.rg);
+                    float a = q.a == receiver.a ? w.x * w.y * saturate(1 - max(gap.x, gap.y) / (4 * _Field.w)) : 0;
+                    value += q.r * a;
+                    weight += a;
+                }
+                // A one-pixel twig may not have a matching low-resolution tap.
+                if (weight < .001)
+                    return AirSample(baseUV, receiver.r, .5);
+                return value / weight;
+            }
 
             float Shadow(float2 uv, float2 start, float z, float owner)
             {
@@ -127,7 +168,9 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float3 N = tex2D(_Normals, input.uv).xyz * 2 - 1;
                 if (_Control.z == 5) return float4(receiver.a > 0 ? N * .5 + .5 : float3(0,0,0), 1);
                 if (_Control.z == 6) return float4((z / _Field.z).xxx, 1);
-                float air = tex2D(_AirMask, input.uv).r * saturate(1 - z / _Field.z) * _Control.y;
+                float air = 0;
+                if (_Control.y > 0)
+                    air = AirFraction(input.uv, receiver, baseUV) * saturate(1 - z / _Field.z) * _Control.y;
                 float3 sunColor = lerp(float3(1,.59,.24), float3(1,.95,.81), _Sun.w);
                 if (_Control.z == 3) return float4(sunColor * air, 1);
 
@@ -282,18 +325,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 [unroll]
                 for (int n = 0; n < 4; ++n)
                 {
-                    float dz = (_Field.z - receiver.r) * ((n + phase) * .25);
-                    float h = receiver.r + dz;
-                    float2 q = baseUV - float2(0, dz * _Field.y);
-                    float4 cell = tex2Dlod(_MainTex, float4(q, 0, 0));
-                    bool empty = (cell.r < h || cell.a > h) && (cell.b < h || cell.g > h);
-                    if (_Moving > 0)
-                    {
-                        float4 moving = tex2Dlod(_MovingHeight, float4(q, 0, 0));
-                        empty = empty && (moving.r < h || moving.a > h) && (moving.b < h || moving.g > h);
-                    }
-                    if (empty)
-                        sunlit += .25 * Visibility(q, h, 80, 0).x;
+                    sunlit += .25 * AirSample(baseUV, receiver.r, (n + phase) * .25);
                 }
                 // Filter only the fraction. Apply the actual path length
                 // and fog strength at the receiving pixel in the composite.
