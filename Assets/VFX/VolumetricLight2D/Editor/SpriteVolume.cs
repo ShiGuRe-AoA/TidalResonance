@@ -137,7 +137,16 @@ namespace TidalResonance.Editor
                 if (runs[i] == 0) continue;
                 float u = Ridge(i, 1, across), v = Ridge(i, w, along);
                 float d = Math.Abs(u) > Math.Abs(v) ? u : v;
-                relief[i] = Sign(d) * InverseLerp(4, 48, Math.Abs(d));
+                // Tile seams often have much less contrast than window frames.
+                // Lift faint ridges on upward-facing planes, keeping the same
+                // peak response and leaving near-vertical walls unchanged.
+                float contrast = Math.Abs(d);
+                if (Data[i].normal.z > .2f)
+                {
+                    float t = InverseLerp(2, 48, contrast);
+                    relief[i] = Sign(d) * (3 * t / (1 + 2 * t));
+                }
+                else relief[i] = Sign(d) * InverseLerp(4, 48, contrast);
             }
 
             // Masked Sobel, positive Y points up. Bound the perturbation even
