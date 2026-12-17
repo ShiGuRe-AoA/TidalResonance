@@ -106,7 +106,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             sampler2D _LightRamp;
             float3 _AmbientGain; // shared with the Scene view multiply pass
             float3 _AirColor;
-            float2 _RampParams; // highlight tint, protect dark detail
+            float3 _RampParams; // highlight tint, protect dark detail, surface contrast
 
             float4 _AirSize; // half-resolution size and inverse size, zero for full resolution
             float AirFraction(float2 uv, float4 receiver, float2 baseUV)
@@ -200,6 +200,18 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float ink = _RampParams.y > 0 && receiver.a > 0 ? saturate(.12 + 3.2 * receiver.b) : 1;
                 float opacity = lerp(shade, tint, visibility) * ink;
                 float3 pigment = lerp(_ShadowTint * shade, ramp.rgb * tint, visibility) * ink;
+
+                // Change the amplitude even on the flat ends of the two-tone ramp.
+                // Ground has no receiver and its synthetic facing of 1 must not boost it.
+                float response = receiver.a > 0 ? (2 * facing - 1) * _RampParams.z : 0;
+                float darken = max(0, -response);
+                // Retain ambient light on both the artwork and the shadow tint.
+                opacity += max(0, 1 - fill - opacity) * darken;
+                pigment *= 1 - (1 - fill) * darken;
+                // Weight highlights by source luminance so ink lines stay dark.
+                float lift = max(0, response) * visibility * .32 * saturate(3.2 * receiver.b);
+                opacity = lerp(opacity, 1, lift);
+                pigment = lerp(pigment, 1, lift);
 
                 // Tint the whole composite uniformly, then add untinted air scattering.
                 pigment = lerp(pigment, _GlobalTint.rgb, _GlobalTint.a);
