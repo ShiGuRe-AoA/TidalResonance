@@ -42,7 +42,7 @@ namespace TidalResonance.Editor
             var v = obj.volume;
             Bounds b = obj.bounds;
             float unit = b.size.y / v.Image.H;
-            float root = b.max.y - (v.Root + .5f) * unit;
+            float root = b.max.y - (v.Root + .5f) * unit - obj.lift;
             return Rect.MinMaxRect(b.min.x, root - v.MaxDepth * unit, b.max.x, root - v.MinDepth * unit);
         }
 
@@ -63,7 +63,7 @@ namespace TidalResonance.Editor
             bool empty = true;
             foreach (var obj in proxies)
             {
-                if (!area.Overlaps(Footprint(obj))) continue;
+                if (obj.moving || !area.Overlaps(Footprint(obj))) continue;
                 if (empty)
                 {
                     System.Array.Clear(field, 0, field.Length);
@@ -151,6 +151,7 @@ namespace TidalResonance.Editor
                 Graphics.CopyTexture(tile.owner, 0, 0, 0, 0, TileSize, TileSize, owners, 0, 0, x, y);
             }
             resident = next;
+            rebuildMoving = true;
         }
     }
 }

@@ -17,12 +17,27 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #include "UnityCG.cginc"
 
             sampler2D _MainTex, _Receivers, _Owners, _Normals;
+            sampler2D _MovingHeight, _MovingOwner;
+            float _Moving;
             float4 _Viewport; // origin and size inside the padded height field
             float4 _Field;    // inverse world size, max height, world units per texel
             float4 _Sun;      // direction towards sun, elevation slope, normalized angle
             float4 _Control;  // shadow strength, fog density, debug mode, penumbra
             float2 _BlurAxis;
             static const int MaxRadius = 16;
+
+            float Occlusion(float4 segment, float ray, float softness, float2 ids, float receiverId)
+            {
+                float solid = saturate((segment.r - ray) / softness);
+                if (segment.a > 0) solid = min(solid, saturate((ray - segment.a) / softness));
+                float leaves = saturate(min(ray - segment.g, segment.b - ray) / softness);
+                if (receiverId > 0)
+                {
+                    if (ids.x == receiverId) solid = 0;
+                    if (ids.y == receiverId) leaves = 0;
+                }
+                return max(solid, leaves * .89);
+            }
 
             // Return visibility and travel to the strongest blocker. For
             // equally opaque hits prefer the nearest one to preserve contact.
@@ -47,21 +62,15 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     float4 segment = tex2Dlod(_MainTex, float4(uv, 0, 0));
                     float ray = z + _Sun.z * dist + bias;
                     float softness = max(_Field.w, dist * .042);
-                    // An overhang only occludes light passing through its
-                    // vertical span. Grounded walls have a zero lower bound.
-                    float solid = saturate((segment.r - ray) / softness);
-                    if (segment.a > 0) solid = min(solid, saturate((ray - segment.a) / softness));
-                    float leaves = saturate(min(ray - segment.g, segment.b - ray) / softness);
-                    // A sprite's estimated footprint can cross its own visible
-                    // face. Retain occlusion from other objects and from both
-                    // layers for ground and air (ID zero).
-                    if (receiverId > 0)
+                    float2 ids = receiverId > 0 ? tex2Dlod(_Owners, float4(uv, 0, 0)).rg : 0;
+                    float blocked = Occlusion(segment, ray, softness, ids, receiverId);
+                    if (_Moving > 0)
                     {
-                        float2 ids = tex2Dlod(_Owners, float4(uv, 0, 0)).rg;
-                        if (ids.x == receiverId) solid = 0;
-                        if (ids.y == receiverId) leaves = 0;
+                        float4 moving = tex2Dlod(_MovingHeight, float4(uv, 0, 0));
+                        float2 other = receiverId > 0 ? tex2Dlod(_MovingOwner, float4(uv, 0, 0)).rg : 0;
+                        blocked = max(blocked, Occlusion(moving, ray, softness, other, receiverId));
                     }
-                    float visibility = 1 - max(solid, leaves * .89);
+                    float visibility = 1 - blocked;
                     if (visibility < hit.x) hit = float2(visibility, dist);
                     if (hit.x <= 0) break;
                 }
@@ -94,7 +103,13 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float4 field = tex2D(_MainTex, uv);
                 if (_Control.z == 1)
                 {
-                    float height = max(field.r, field.b) / _Field.z;
+                    float height = max(field.r, field.b);
+                    if (_Moving > 0)
+                    {
+                        float4 moving = tex2D(_MovingHeight, uv);
+                        height = max(height, max(moving.r, moving.b));
+                    }
+                    height /= _Field.z;
                     return float4(height.xxx, 1);
                 }
 
@@ -271,7 +286,13 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     float h = receiver.r + dz;
                     float2 q = baseUV - float2(0, dz * _Field.y);
                     float4 cell = tex2Dlod(_MainTex, float4(q, 0, 0));
-                    if ((cell.r < h || cell.a > h) && (cell.b < h || cell.g > h))
+                    bool empty = (cell.r < h || cell.a > h) && (cell.b < h || cell.g > h);
+                    if (_Moving > 0)
+                    {
+                        float4 moving = tex2Dlod(_MovingHeight, float4(q, 0, 0));
+                        empty = empty && (moving.r < h || moving.a > h) && (moving.b < h || moving.g > h);
+                    }
+                    if (empty)
                         sunlit += .25 * Visibility(q, h, 80, 0).x;
                 }
                 // Filter only the fraction. Apply the actual path length
@@ -320,7 +341,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             sampler2D _LocalData, _LocalNormal;
             float4 _Visible, _WorldRect;
             float4 _Scale; // world units per row, signed aspect, gain, owner
-            float _RootY;
+            float _RootY, _Lift;
 
             float4 surfaceVertex(uint id : SV_VertexID) : SV_POSITION
             {
@@ -347,7 +368,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float3 n = tex2Dlod(_LocalNormal, float4(uv, 0, 0)).xyz;
                 n *= float3(_Scale.y, 1, rcp(_Scale.z));
                 normal = float4(normalize(n) * .5 + .5, 1);
-                receiver = float4(data.x * _Scale.x * _Scale.z,
+                receiver = float4(data.x * _Scale.x * _Scale.z + _Lift,
                     world.y - _RootY + data.y * _Scale.x, data.z, _Scale.w);
             }
             ENDCG

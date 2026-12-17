@@ -30,7 +30,11 @@ namespace TidalResonance.Editor
             public int id;
             public Bounds bounds;
             public SpriteVolume volume;
-            public bool selected, mirror;
+            public bool selected, mirror, moving, transformed, flipX;
+            public Renderer source;
+            public Sprite sprite;
+            public Matrix4x4 matrix;
+            public float lift;
         }
 
         private readonly List<Proxy> proxies = new List<Proxy>();
@@ -61,6 +65,7 @@ namespace TidalResonance.Editor
         private Vector2 scroll;
         private float heightScale = 1, ridge = .3f, thickness = .85f, selectionScale = 1;
         private LightShape selectedShape;
+        private float selectionLift;
         private bool dirty = true, rebake = true, enabledPreview = true;
         private float ceiling;
         private Vector4 viewport;
@@ -101,6 +106,7 @@ namespace TidalResonance.Editor
             ObjectChangeEvents.changesPublished -= OnObjectsChanged;
             ClearSurfaceMaps();
             ClearField();
+            ReleaseMovingField();
             DestroyImmediate(material);
             DestroyImmediate(normals);
             DestroyImmediate(heights);
@@ -117,14 +123,23 @@ namespace TidalResonance.Editor
             {
                 if (stream.GetEventType(i) != ObjectChangeKind.ChangeGameObjectOrComponentProperties) continue;
                 stream.GetChangeGameObjectOrComponentPropertiesEvent(i, out var data);
-                if (data.scene.IsValid()) { Refresh(); break; }
+                if (!data.scene.IsValid()) continue;
+                var changed = EditorUtility.InstanceIDToObject(data.instanceId);
+                if (changed is Transform || (changed is SpriteRenderer sr && tracked.Contains(sr)))
+                {
+                    SceneView.RepaintAll();
+                    continue;
+                }
+                Refresh();
+                break;
             }
         }
 
         private void OnSelectionChange()
         {
-            if (selectedShape != LightShape.Auto || selectionScale != 1) Refresh();
+            if (selectedShape != LightShape.Auto || selectionScale != 1 || selectionLift != 0) Refresh();
             selectionScale = 1;
+            selectionLift = 0;
             selectedShape = LightShape.Auto;
             Repaint();
         }
@@ -174,6 +189,11 @@ namespace TidalResonance.Editor
             float multiplier = EditorGUILayout.Slider("选中对象高度倍率", selectionScale, .25f, 2.5f);
             if (selectionScale == 1 && multiplier != 1) Refresh();
             selectionScale = multiplier;
+            if (selected)
+            {
+                float lift = EditorGUILayout.Slider("临时离地高度（世界单位）", selectionLift, 0, 5);
+                if (selectionLift != lift) { selectionLift = lift; Refresh(); }
+            }
             if (EditorGUI.EndChangeCheck()) { rebake = true; SceneView.RepaintAll(); }
             EditorGUILayout.BeginHorizontal();
             if (GUILayout.Button("结构预览")) LightStructureWindow.Open();
@@ -333,7 +353,15 @@ namespace TidalResonance.Editor
                 if (autoRoof) roofs[source] = volume;
                 if (sr && !transformed) volumes[(sr.sprite, shape)] = volume;
             }
-            proxies.Add(new Proxy { id = proxies.Count + 1, bounds = b, volume = volume, mirror = mirror, selected = selected });
+            if (sr) tracked.Add(sr);
+            proxies.Add(new Proxy
+            {
+                id = proxies.Count + 1, bounds = b, volume = volume, mirror = mirror, selected = selected,
+                source = renderer, sprite = sr ? sr.sprite : null, matrix = renderer.localToWorldMatrix,
+                transformed = transformed, flipX = sr && sr.flipX, lift = selected ? selectionLift : 0,
+                moving = shape == LightShape.Upright || (selected && selectionLift > 0) ||
+                         (sr && sr.GetComponentInParent<Rigidbody2D>())
+            });
         }
 
         private static bool SameImage(RoofSilhouette a, RoofSilhouette b)
@@ -353,6 +381,7 @@ namespace TidalResonance.Editor
             long started = Clock.GetTimestamp();
             ClearSurfaceMaps();
             ClearField();
+            tracked.Clear();
             proxies.Clear();
             volumes.Clear();
             var previous = roofs;
@@ -377,7 +406,7 @@ namespace TidalResonance.Editor
             var b = obj.bounds;
             float sx = b.size.x / a.W, sy = b.size.y / a.H;
             float dx = region.width / nx, dy = region.height / ny;
-            float origin = b.max.y - (volume.Root + .5f) * sy;
+            float origin = b.max.y - (volume.Root + .5f) * sy - obj.lift;
             int left = Mathf.Max(0, Mathf.FloorToInt((b.min.x - region.x) / dx));
             int right = Mathf.Min(nx, Mathf.CeilToInt((b.max.x - region.x) / dx));
             for (int x = left; x < right; x++)
@@ -394,7 +423,7 @@ namespace TidalResonance.Editor
                     int j = row * a.W + col;
                     if (!a.Has(j)) continue;
                     var s = volume.Data[j];
-                    float z = s.z * sy * gain;
+                    float z = s.z * sy * gain + obj.lift;
                     int start = Mathf.Max(0, Mathf.FloorToInt((origin - s.front * sy - region.y) / dy));
                     int end = Mathf.Min(ny - 1, Mathf.FloorToInt((origin - s.back * sy - region.y) / dy));
                     bool leaves = volume.IsFoliage(j);
@@ -409,14 +438,14 @@ namespace TidalResonance.Editor
                                 casterIds[i].y = obj.id;
                                 field[i].g = field[i].b = z;
                             }
-                            field[i].g = Mathf.Min(field[i].g, Mathf.Max(0, z - sy * gain));
+                            field[i].g = Mathf.Min(field[i].g, Mathf.Max(obj.lift, z - sy * gain));
                             field[i].b = Mathf.Max(field[i].b, z);
                         }
                         else if (z > 0)
                         {
                             // R/A store the upper/lower solid elevations. G/B
                             // remain independent so foliage can overlap a roof.
-                            float low = suspended ? Mathf.Max(0, z - Mathf.Max(sy * gain, dy)) : 0;
+                            float low = suspended ? Mathf.Max(obj.lift, z - Mathf.Max(sy * gain, dy)) : obj.lift;
                             field[i].a = field[i].r == 0 ? low : Mathf.Min(field[i].a, low);
                             if (z <= field[i].r) continue;
                             field[i].r = z;
@@ -501,14 +530,15 @@ namespace TidalResonance.Editor
                     var v = obj.volume;
                     float gain = Gain(obj);
                     float sx = b.size.x / v.Image.W, sy = b.size.y / v.Image.H;
-                    ceiling = Mathf.Max(ceiling, v.Peak * sy * gain);
+                    ceiling = Mathf.Max(ceiling, v.Peak * sy * gain + obj.lift);
                     if (!draw) continue;
                     var maps = SurfaceMap(v);
                     material.SetTexture("_LocalData", maps.data);
                     material.SetTexture("_LocalNormal", maps.normal);
                     material.SetVector("_WorldRect", new Vector4(b.min.x, b.min.y, b.size.x, b.size.y));
                     material.SetVector("_Scale", new Vector4(sy, (obj.mirror ? -1 : 1) * sy / sx, gain, obj.id));
-                    material.SetFloat("_RootY", b.max.y - (v.Root + .5f) * sy);
+                    material.SetFloat("_RootY", b.max.y - (v.Root + .5f) * sy - obj.lift);
+                    material.SetFloat("_Lift", obj.lift);
                     material.SetPass(6);
                     Graphics.DrawProceduralNow(MeshTopology.Triangles, 6);
                 }
@@ -524,6 +554,7 @@ namespace TidalResonance.Editor
             Vector2 origin = (Vector2)cam.transform.position - new Vector2(w, h) * .5f;
             var visible = new Rect(origin.x, origin.y, w, h);
             UpdateField(visible);
+            UpdateMovingField();
             fieldMs = Elapsed(started) - uploadMs;
             long mark = Clock.GetTimestamp();
             double before = uploadMs;
@@ -546,6 +577,7 @@ namespace TidalResonance.Editor
             float resolution = Mathf.Min(1f, 1536f / Mathf.Max(cam.pixelWidth, cam.pixelHeight));
             int rw = Mathf.Max(1, Mathf.RoundToInt(cam.pixelWidth * resolution));
             int rh = Mathf.Max(1, Mathf.RoundToInt(cam.pixelHeight * resolution));
+            if (!dirty) TrackMotion();
             if (dirty) Scan();
             if (dirty || rebake || !surfaces || surfaces.width != rw || surfaces.height != rh ||
                 lastViewId != scene.GetInstanceID() || cam.transform.position != lastCameraPosition ||
@@ -589,6 +621,12 @@ namespace TidalResonance.Editor
 
         private void RenderOverlay(RenderTexture target)
         {
+            material.SetFloat("_Moving", movingVisible ? 1 : 0);
+            if (movingVisible)
+            {
+                material.SetTexture("_MovingHeight", movingHeight);
+                material.SetTexture("_MovingOwner", movingOwner);
+            }
             bool soften = softness > 0 && (view == 0 || view == 2 || view == 7);
             bool scatter = fog > 0 && (view == 0 || view == 3);
             material.SetVector("_Control", new Vector4(strength, fog, view, soften ? softness : 0));
