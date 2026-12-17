@@ -309,6 +309,49 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             }
             ENDCG
         }
+        Pass
+        {
+            Name "Receivers"
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex surfaceVertex
+            #pragma fragment surfacePixel
+
+            sampler2D _LocalData, _LocalNormal;
+            float4 _Visible, _WorldRect;
+            float4 _Scale; // world units per row, signed aspect, gain, owner
+            float _RootY;
+
+            float4 surfaceVertex(uint id : SV_VertexID) : SV_POSITION
+            {
+                uint index = id < 3 ? id : 5 - id + 1;
+                float2 corner = float2(index & 1, index >> 1);
+                float2 world = _WorldRect.xy + corner * _WorldRect.zw;
+                float2 clipPos = (world - _Visible.xy) / _Visible.zw * 2 - 1;
+                #if UNITY_UV_STARTS_AT_TOP
+                    clipPos.y = -clipPos.y;
+                #endif
+                return float4(clipPos, 0, 1);
+            }
+
+            float2 _PixelStep;
+            void surfacePixel(float4 pos : SV_POSITION, out float4 receiver : SV_Target0,
+                              out float4 normal : SV_Target1)
+            {
+                float2 world = _Visible.xy + pos.xy * _PixelStep;
+                float2 uv = (world - _WorldRect.xy) / _WorldRect.zw;
+                uv.y = 1 - uv.y;
+                if (_Scale.y < 0) uv.x = 1 - uv.x;
+                float4 data = tex2Dlod(_LocalData, float4(uv, 0, 0));
+                clip(data.a - .5);
+                float3 n = tex2Dlod(_LocalNormal, float4(uv, 0, 0)).xyz;
+                n *= float3(_Scale.y, 1, rcp(_Scale.z));
+                normal = float4(normalize(n) * .5 + .5, 1);
+                receiver = float4(data.x * _Scale.x * _Scale.z,
+                    world.y - _RootY + data.y * _Scale.x, data.z, _Scale.w);
+            }
+            ENDCG
+        }
     }
     Fallback Off
 }

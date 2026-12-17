@@ -70,7 +70,7 @@ namespace TidalResonance.Editor
                     System.Array.Clear(casterIds, 0, casterIds.Length);
                     empty = false;
                 }
-                Rasterize(obj, area, TileSize, TileSize, Gain(obj), false);
+                Rasterize(obj, area, TileSize, TileSize, Gain(obj));
             }
             if (empty) return null;
             builtTiles++;

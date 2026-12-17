@@ -41,10 +41,11 @@ namespace TidalResonance.Editor
         private Dictionary<Object, SpriteVolume> roofs = new Dictionary<Object, SpriteVolume>();
         private float lastThickness, lastRidge;
         private Material material;
-        private Texture2D surfaces, normals;
-        private Color32[] directions;
+        private RenderTexture surfaces, normals;
+        private readonly RenderBuffer[] targets = new RenderBuffer[2];
+        private readonly Dictionary<SpriteVolume, (Texture2D data, Texture2D normal)> surfaceMaps =
+            new Dictionary<SpriteVolume, (Texture2D, Texture2D)>();
         private RenderTexture overlay;
-        private Color[] receivers;
         private Rect extent;
         private int view, width, height;
         private float direction = 310, elevation = 32, strength = .62f, softness = .5f, fog = .48f;
@@ -98,6 +99,7 @@ namespace TidalResonance.Editor
             EditorApplication.projectChanged -= Refresh;
             Undo.undoRedoPerformed -= Refresh;
             ObjectChangeEvents.changesPublished -= OnObjectsChanged;
+            ClearSurfaceMaps();
             ClearField();
             DestroyImmediate(material);
             DestroyImmediate(normals);
@@ -349,6 +351,7 @@ namespace TidalResonance.Editor
         private void Scan()
         {
             long started = Clock.GetTimestamp();
+            ClearSurfaceMaps();
             ClearField();
             proxies.Clear();
             volumes.Clear();
@@ -367,7 +370,7 @@ namespace TidalResonance.Editor
 
         // World Y increases north, source rows increase south. Keep the
         // projected surface and ground field on their own sampling grids.
-        private void Rasterize(Proxy obj, Rect region, int nx, int ny, float gain, bool surface)
+        private void Rasterize(Proxy obj, Rect region, int nx, int ny, float gain)
         {
             var volume = obj.volume;
             var a = volume.Image;
@@ -377,36 +380,11 @@ namespace TidalResonance.Editor
             float origin = b.max.y - (volume.Root + .5f) * sy;
             int left = Mathf.Max(0, Mathf.FloorToInt((b.min.x - region.x) / dx));
             int right = Mathf.Min(nx, Mathf.CeilToInt((b.max.x - region.x) / dx));
-            int bottom = Mathf.Max(0, Mathf.FloorToInt((b.min.y - region.y) / dy));
-            int top = Mathf.Min(ny, Mathf.CeilToInt((b.max.y - region.y) / dy));
             for (int x = left; x < right; x++)
             {
                 int col = Mathf.FloorToInt((region.x + (x + .5f) * dx - b.min.x) / sx);
                 if ((uint)col >= a.W) continue;
                 if (obj.mirror) col = a.W - 1 - col;
-                if (surface)
-                {
-                    for (int y = bottom; y < top; y++)
-                    {
-                        float world = region.y + (y + .5f) * dy;
-                        int row = Mathf.FloorToInt((b.max.y - world) / sy);
-                        if ((uint)row >= a.H) continue;
-                        int j = row * a.W + col;
-                        if (!a.Has(j)) continue;
-                        var s = volume.Data[j];
-                        int i = x + y * nx;
-                        // B stores linear source luminance without reading back the Scene camera.
-                        receivers[i] = new Color(s.z * sy * gain, world - origin + s.front * sy,
-                            LightRamp.Luminance(a.Pixels[j]), obj.id);
-                        Vector3 n = s.normal;
-                        n.x *= (obj.mirror ? -1 : 1) * sy / sx;
-                        n.z /= gain;
-                        n.Normalize();
-                        directions[i] = new Color(n.x * .5f + .5f, n.y * .5f + .5f, n.z * .5f + .5f, 1);
-                    }
-                    continue;
-                }
-
                 bool suspended = volume.ContactRows != null && volume.ContactRows[col] < 0;
                 // Project each occupied interval into the horizontal ground
                 // field. Keep empty space beneath foliage and respect owner
@@ -458,6 +436,86 @@ namespace TidalResonance.Editor
             };
         }
 
+        private void ClearSurfaceMaps()
+        {
+            foreach (var pair in surfaceMaps.Values)
+            {
+                DestroyImmediate(pair.data);
+                DestroyImmediate(pair.normal);
+            }
+            surfaceMaps.Clear();
+        }
+
+        // Upload local data once per distinct volume. Instances apply their own scale,
+        // mirror and world position in the receiver pass.
+        private (Texture2D data, Texture2D normal) SurfaceMap(SpriteVolume volume)
+        {
+            if (surfaceMaps.TryGetValue(volume, out var pair)) return pair;
+            long start = Clock.GetTimestamp();
+            var image = volume.Image;
+            var data = DataTexture(image.W, image.H, TextureFormat.RGBAFloat);
+            var normal = DataTexture(image.W, image.H);
+            var pixels = data.GetPixelData<Color>(0);
+            var vectors = new Color[pixels.Length];
+            for (int i = 0; i < pixels.Length; i++)
+            {
+                if (!image.Has(i)) { pixels[i] = Color.clear; continue; }
+                var sample = volume.Data[i];
+                pixels[i] = new Color(sample.z, sample.front, LightRamp.Luminance(image.Pixels[i]), 1);
+                Vector3 n = sample.normal;
+                vectors[i] = new Color(n.x, n.y, n.z, 1);
+            }
+            data.Apply(false, true);
+            normal.SetPixels(vectors);
+            normal.Apply(false, true);
+            uploadMs += Elapsed(start);
+            return surfaceMaps[volume] = (data, normal);
+        }
+
+        private void DrawSurfaces(Rect visible, int rw, int rh)
+        {
+            var format = proxies.Count <= 2048 ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.ARGBFloat;
+            if (!surfaces || surfaces.width != rw || surfaces.height != rh || surfaces.format != format ||
+                !surfaces.IsCreated() || !normals || !normals.IsCreated())
+            {
+                DestroyImmediate(surfaces);
+                DestroyImmediate(normals);
+                surfaces = Target(rw, rh, format);
+                normals = Target(rw, rh, RenderTextureFormat.ARGB32);
+            }
+            var old = RenderTexture.active;
+            try
+            {
+                targets[0] = surfaces.colorBuffer;
+                targets[1] = normals.colorBuffer;
+                Graphics.SetRenderTarget(targets, surfaces.depthBuffer);
+                GL.Clear(false, true, Color.clear);
+                material.SetVector("_PixelStep", new Vector4(visible.width / rw, visible.height / rh, 0, 0));
+                material.SetVector("_Visible", new Vector4(visible.x, visible.y, visible.width, visible.height));
+                ceiling = .01f;
+                foreach (var obj in proxies)
+                {
+                    Bounds b = obj.bounds;
+                    bool draw = visible.Overlaps(new Rect(b.min.x, b.min.y, b.size.x, b.size.y));
+                    if (!draw && !extent.Overlaps(Footprint(obj))) continue;
+                    var v = obj.volume;
+                    float gain = Gain(obj);
+                    float sx = b.size.x / v.Image.W, sy = b.size.y / v.Image.H;
+                    ceiling = Mathf.Max(ceiling, v.Peak * sy * gain);
+                    if (!draw) continue;
+                    var maps = SurfaceMap(v);
+                    material.SetTexture("_LocalData", maps.data);
+                    material.SetTexture("_LocalNormal", maps.normal);
+                    material.SetVector("_WorldRect", new Vector4(b.min.x, b.min.y, b.size.x, b.size.y));
+                    material.SetVector("_Scale", new Vector4(sy, (obj.mirror ? -1 : 1) * sy / sx, gain, obj.id));
+                    material.SetFloat("_RootY", b.max.y - (v.Root + .5f) * sy);
+                    material.SetPass(6);
+                    Graphics.DrawProceduralNow(MeshTopology.Triangles, 6);
+                }
+            }
+            finally { RenderTexture.active = old; }
+        }
+
         private void Bake(Camera cam, int rw, int rh)
         {
             long started = Clock.GetTimestamp();
@@ -467,40 +525,10 @@ namespace TidalResonance.Editor
             var visible = new Rect(origin.x, origin.y, w, h);
             UpdateField(visible);
             fieldMs = Elapsed(started) - uploadMs;
-            // Half precision represents consecutive integer IDs up to 2048.
-            var format = proxies.Count <= 2048 ? TextureFormat.RGBAHalf : TextureFormat.RGBAFloat;
-            if (!surfaces || surfaces.width != rw || surfaces.height != rh || surfaces.format != format)
-            {
-                DestroyImmediate(surfaces);
-                DestroyImmediate(normals);
-                normals = DataTexture(rw, rh, TextureFormat.RGBA32);
-                directions = new Color32[rw * rh];
-                surfaces = DataTexture(rw, rh, format);
-                receivers = new Color[rw * rh];
-            }
-            System.Array.Clear(receivers, 0, receivers.Length);
-            ceiling = .01f;
-            foreach (Proxy obj in proxies)
-            {
-                var v = obj.volume;
-                float gain = Gain(obj);
-                Bounds b = obj.bounds;
-                float unit = b.size.y / v.Image.H;
-                var footprint = Footprint(obj);
-                bool draw = visible.Overlaps(new Rect(b.min.x, b.min.y, b.size.x, b.size.y));
-                if (!draw && !extent.Overlaps(footprint)) continue;
-                ceiling = Mathf.Max(ceiling, v.Peak * unit * gain);
-                if (!draw) continue;
-                long mark = Clock.GetTimestamp();
-                Rasterize(obj, visible, rw, rh, gain, true);
-                surfaceMs += Elapsed(mark);
-            }
-            long upload = Clock.GetTimestamp();
-            normals.SetPixels32(directions);
-            normals.Apply(false, false);
-            surfaces.SetPixels(receivers);
-            surfaces.Apply(false, false);
-            uploadMs += Elapsed(upload);
+            long mark = Clock.GetTimestamp();
+            double before = uploadMs;
+            DrawSurfaces(visible, rw, rh);
+            surfaceMs = Elapsed(mark) - (uploadMs - before);
             bakeMs = Elapsed(started);
         }
 
@@ -576,7 +604,7 @@ namespace TidalResonance.Editor
                 material.SetTexture("_LightRamp", GetRamp());
             }
             // Keep receiver IDs exact in both filters, including large scenes.
-            var format = surfaces.format == TextureFormat.RGBAFloat
+            var format = surfaces.format == RenderTextureFormat.ARGBFloat
                 ? RenderTextureFormat.ARGBFloat : RenderTextureFormat.ARGBHalf;
             RenderTexture Buffer()
             {
