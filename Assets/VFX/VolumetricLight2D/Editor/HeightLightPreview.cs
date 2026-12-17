@@ -18,6 +18,8 @@ namespace TidalResonance.Editor
         private static readonly GUIContent GlobalStrengthLabel = new GUIContent("全局色强度", "设为 0 时仅保留双色光影和空气散射。");
         private static readonly GUIContent LightLabel = new GUIContent("亮部颜色");
         private static readonly GUIContent InkLabel = new GUIContent("保留暗纹", "按已识别物体的原画亮度降低暗部染色量，保留线条和纹理。");
+        private static readonly GUIContent ContrastLabel = new GUIContent("光照对比度",
+            "增强物体迎光面和背光面的明暗差异。0 保留原曲线，不改变投影柔化和环境补光。");
         private static readonly GUIContent GradientLabel = new GUIContent("连续渐变比例", "0 保留分段明暗，1 完全连续。中间值混合两条受光曲线，不影响投影柔化。");
         private static readonly Color DefaultShadow = new Color32(0x59, 0x65, 0x87, 255);
         private static readonly Color DefaultGlobal = new Color32(0xda, 0x93, 0x83, 255);
@@ -58,8 +60,11 @@ namespace TidalResonance.Editor
         private Color globalColor = DefaultGlobal;
         private float globalStrength = DefaultGlobalStrength;
         private bool preserveInk = true, showRamp, rampDirty = true;
-        private float gradientBlend;
+        private float gradientBlend, contrast, lastContrast;
+        private bool followDayContrast = true;
+        private float CurrentContrast => cycling && followDayContrast ? sky.contrast : contrast;
         private float low = .35f, high = .7f, transition = .2f, lightTint = .17f;
+        private readonly Color[] baseRamp = new Color[LightRamp.Size];
         private readonly Color[] rampPixels = new Color[LightRamp.Size];
         private Texture2D ramp;
         private Vector2 scroll;
@@ -223,6 +228,13 @@ namespace TidalResonance.Editor
 
         private void DrawColorControls()
         {
+            if (cycling) followDayContrast = EditorGUILayout.Toggle("对比度随昼夜变化", followDayContrast);
+            using (new EditorGUI.DisabledScope(cycling && followDayContrast))
+            {
+                EditorGUI.BeginChangeCheck();
+                float value = EditorGUILayout.Slider(ContrastLabel, CurrentContrast, 0, 1);
+                if (EditorGUI.EndChangeCheck()) contrast = value;
+            }
             globalColor = EditorGUILayout.ColorField(GlobalLabel, globalColor, true, false, false);
             globalStrength = EditorGUILayout.Slider(GlobalStrengthLabel, globalStrength, 0, MaxGlobalStrength);
             EditorGUILayout.BeginHorizontal();
@@ -257,7 +269,8 @@ namespace TidalResonance.Editor
                 high = .7f;
                 transition = .2f;
                 lightTint = .17f;
-                gradientBlend = 0;
+                gradientBlend = contrast = 0;
+                followDayContrast = true;
                 preserveInk = true;
                 rampDirty = true;
                 SceneView.RepaintAll();
@@ -266,11 +279,14 @@ namespace TidalResonance.Editor
 
         private Texture2D GetRamp()
         {
-            if (ramp && !rampDirty) return ramp;
+            float amount = CurrentContrast;
+            if (ramp && !rampDirty && lastContrast == amount) return ramp;
+            if (!ramp || rampDirty)
+                LightRamp.Build(baseRamp, shadowColor, lightColor, gradientBlend, low, high, transition);
             if (!ramp) ramp = DataTexture(LightRamp.Size, 1);
-            LightRamp.Build(rampPixels, shadowColor, lightColor,
-                gradientBlend, low, high, transition);
-            ramp.SetPixels(rampPixels);
+            if (amount > 0) LightRamp.ApplyContrast(baseRamp, rampPixels, amount);
+            ramp.SetPixels(amount > 0 ? rampPixels : baseRamp);
+            lastContrast = amount;
             ramp.Apply(false, false);
             rampDirty = false;
             return ramp;

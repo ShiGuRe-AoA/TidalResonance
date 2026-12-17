@@ -65,6 +65,20 @@ namespace TidalResonance.Editor
             return f*f*(3 - 2*f);
         }
 
+        // Resample the cached OKLab ramp by surface facing only. Keep the two
+        // endpoints fixed and leave the separate shadow visibility mask alone.
+        internal static void ApplyContrast(Color[] source, Color[] result, float contrast)
+        {
+            int last = source.Length - 1;
+            for (int i = 0; i <= last; i++)
+            {
+                float u = (float)i / last;
+                float index = Mathf.Lerp(i, Mathf.SmoothStep(0, 1, u) * last, contrast);
+                int left = Mathf.Min((int)index, last - 1);
+                result[i] = Color.Lerp(source[left], source[left + 1], index - left);
+            }
+        }
+
         // Alpha carries the same remapped light level used to compute the tint in the shader.
         internal static void Build(Color[] pixels, Color shadow, Color highlight,
             float gradientBlend, float low, float high, float width)

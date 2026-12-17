@@ -13,14 +13,15 @@ namespace TidalResonance.Editor
 
         private readonly struct Sky
         {
-            public readonly float altitude, direct, density;
+            public readonly float altitude, direct, density, contrast;
             public readonly Color tint;
 
-            public Sky(float altitude, float direct, float density, Color tint)
+            public Sky(float altitude, float direct, float density, float contrast, Color tint)
             {
                 this.altitude = altitude;
                 this.direct = direct;
                 this.density = density;
+                this.contrast = contrast;
                 this.tint = tint;
             }
         }
@@ -33,15 +34,15 @@ namespace TidalResonance.Editor
 
         private static readonly (float hour, Sky light)[] DayKeys =
         {
-            ( 0, new Sky(46, .42f, .06f, new Color32(13, 24, 94, 216))),
-            ( 5, new Sky(16, .15f, .12f, new Color32(42, 47, 135, 177))),
-            ( 6, new Sky(15, .65f, .36f, new Color32(244, 164, 161, 57))),
-            ( 8, new Sky(34, .95f, .47f, new Color32(255, 206, 146, 20))),
-            (12, new Sky(82, 1,    .14f, new Color32(255, 244, 211, 0))),
-            (16, new Sky(34, 1,    .32f, new Color32(255, 186, 93, 25))),
-            (18, new Sky(15, .82f, .23f, new Color32(212, 81, 44, 94))),
-            (19.5f, new Sky(19, .19f, .13f, new Color32(68, 44, 126, 181))),
-            (22, new Sky(38, .38f, .07f, new Color32(22, 30, 103, 207)))
+            ( 0, new Sky(46, .42f, .06f, .20f, new Color32(13, 24, 94, 216))),
+            ( 5, new Sky(16, .15f, .12f, .22f, new Color32(42, 47, 135, 177))),
+            ( 6, new Sky(15, .65f, .36f, .25f, new Color32(244, 164, 161, 57))),
+            ( 8, new Sky(34, .95f, .47f, .45f, new Color32(255, 206, 146, 20))),
+            (12, new Sky(82, 1,    .14f, .70f, new Color32(255, 244, 211, 0))),
+            (16, new Sky(34, 1,    .32f, .55f, new Color32(255, 186, 93, 25))),
+            (18, new Sky(15, .82f, .23f, .65f, new Color32(212, 81, 44, 94))),
+            (19.5f, new Sky(19, .19f, .13f, .32f, new Color32(68, 44, 126, 181))),
+            (22, new Sky(38, .38f, .07f, .22f, new Color32(22, 30, 103, 207)))
         };
 
         private void SetHour(float time)
@@ -54,7 +55,8 @@ namespace TidalResonance.Editor
             float t = Mathf.SmoothStep(0, 1, (hour - a.hour) / ((b.hour == 0 ? 24 : b.hour) - a.hour));
             sky = new Sky(Mathf.Lerp(a.light.altitude, b.light.altitude, t),
                 Mathf.Lerp(a.light.direct, b.light.direct, t),
-                Mathf.Lerp(a.light.density, b.light.density, t), Color.Lerp(a.light.tint, b.light.tint, t));
+                Mathf.Lerp(a.light.density, b.light.density, t),
+                Mathf.Lerp(a.light.contrast, b.light.contrast, t), Color.Lerp(a.light.tint, b.light.tint, t));
         }
 
         private void TickDay()
