@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using UnityEditor;
+using Clock = System.Diagnostics.Stopwatch;
 using UnityEngine;
 using UnityEngine.Tilemaps;
 
@@ -67,6 +68,9 @@ namespace TidalResonance.Editor
         private float lastSize, lastAspect;
         private int lastViewId;
         private int skippedMaps;
+        private bool showTimings;
+        private double scanMs, bakeMs, fieldMs, surfaceMs, uploadMs, submitMs;
+        private static double Elapsed(long start) => (Clock.GetTimestamp() - start) * 1000d / Clock.Frequency;
 
         [MenuItem("Tools/Tidal Resonance/光影预览")]
         private static void Open()
@@ -182,6 +186,12 @@ namespace TidalResonance.Editor
                 EditorGUILayout.HelpBox($"已识别 {proxies.Count} 个代理。自动识别项目中的建筑、树木、摊位与角色。其他对象可选中后指定形状。关闭窗口即撤销显示。", MessageType.Info);
             if (skippedMaps > 0)
                 EditorGUILayout.HelpBox("部分 Tilemap 范围过大，已跳过。请选择更小的独立建筑。", MessageType.Warning);
+            showTimings = EditorGUILayout.Foldout(showTimings, "性能采样（最近一次 CPU 耗时）", true);
+            if (showTimings)
+            {
+                EditorGUILayout.LabelField($"扫描 {scanMs:F2} ms    重建 {bakeMs:F2} ms    渲染提交 {submitMs:F2} ms");
+                EditorGUILayout.LabelField($"高度场 {fieldMs:F2} ms    表面 {surfaceMs:F2} ms    上传 {uploadMs:F2} ms");
+            }
             EditorGUILayout.EndScrollView();
         }
 
@@ -338,6 +348,7 @@ namespace TidalResonance.Editor
 
         private void Scan()
         {
+            long started = Clock.GetTimestamp();
             proxies.Clear();
             volumes.Clear();
             var previous = roofs;
@@ -349,6 +360,7 @@ namespace TidalResonance.Editor
             foreach (var map in FindObjectsByType<TilemapRenderer>(FindObjectsSortMode.None)) Register(map, previous);
             foreach (var sprite in FindObjectsByType<SpriteRenderer>(FindObjectsSortMode.None)) Register(sprite, previous);
             proxies.Sort((a, b) => b.bounds.min.y.CompareTo(a.bounds.min.y));
+            scanMs = Elapsed(started);
             Repaint();
         }
 
@@ -447,6 +459,8 @@ namespace TidalResonance.Editor
 
         private void Bake(Camera cam, int rw, int rh)
         {
+            long started = Clock.GetTimestamp();
+            fieldMs = surfaceMs = uploadMs = 0;
             float h = cam.orthographicSize * 2, w = h * cam.aspect;
             Vector2 origin = (Vector2)cam.transform.position - new Vector2(w, h) * .5f;
             // Pad the field to include casters outside the visible rectangle.
@@ -495,9 +509,15 @@ namespace TidalResonance.Editor
                 bool draw = visible.Overlaps(new Rect(b.min.x, b.min.y, b.size.x, b.size.y));
                 if (!draw && !extent.Overlaps(footprint)) continue;
                 ceiling = Mathf.Max(ceiling, v.Peak * unit * gain);
+                long mark = Clock.GetTimestamp();
                 Rasterize(obj, extent, width, height, gain, false);
-                if (draw) Rasterize(obj, visible, rw, rh, gain, true);
+                fieldMs += Elapsed(mark);
+                if (!draw) continue;
+                mark = Clock.GetTimestamp();
+                Rasterize(obj, visible, rw, rh, gain, true);
+                surfaceMs += Elapsed(mark);
             }
+            long upload = Clock.GetTimestamp();
             normals.SetPixels32(directions);
             normals.Apply(false, false);
             heights.SetPixels(field);
@@ -506,6 +526,8 @@ namespace TidalResonance.Editor
             owners.Apply(false, false);
             surfaces.SetPixels(receivers);
             surfaces.Apply(false, false);
+            uploadMs = Elapsed(upload);
+            bakeMs = Elapsed(started);
         }
 
         private void DrawScene(SceneView scene)
@@ -548,7 +570,10 @@ namespace TidalResonance.Editor
             material.SetVector("_Viewport", viewport);
             material.SetVector("_Field", new Vector4(1 / extent.width, 1 / extent.height, ceiling, extent.width / width));
             material.SetVector("_Sun", new Vector4(Mathf.Sin(a), Mathf.Cos(a), slope, elevation / 90));
+            long submit = Clock.GetTimestamp();
             RenderOverlay(overlay);
+            submitMs = Elapsed(submit);
+            if (showTimings) Repaint();
 
             Handles.BeginGUI();
             try
