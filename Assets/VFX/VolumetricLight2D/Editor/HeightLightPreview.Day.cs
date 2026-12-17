@@ -35,15 +35,15 @@ namespace TidalResonance.Editor
 
         private static readonly (float hour, Sky light)[] DefaultDayKeys =
         {
-            ( 0, new Sky(46, .42f, .06f, .20f, new Color32(13, 24, 94, 216))),
-            ( 5, new Sky(16, .15f, .12f, .22f, new Color32(42, 47, 135, 177))),
+            ( 0, new Sky(46, .42f, .04f, .20f, new Color32(16, 16, 112, 250))),
+            ( 5, new Sky(16, .15f, .06f, .22f, new Color32(37, 36, 133, 229))),
             ( 6, new Sky(15, .65f, .36f, .25f, new Color32(244, 164, 161, 57))),
             ( 8, new Sky(34, .95f, .47f, .45f, new Color32(255, 206, 146, 20))),
             (12, new Sky(82, 1,    .14f, .70f, new Color32(255, 244, 211, 0))),
             (16, new Sky(34, 1,    .32f, .55f, new Color32(255, 186, 93, 25))),
             (18, new Sky(15, .82f, .23f, .65f, new Color32(212, 81, 44, 94))),
-            (19.5f, new Sky(19, .19f, .13f, .32f, new Color32(68, 44, 126, 181))),
-            (22, new Sky(38, .38f, .07f, .22f, new Color32(22, 30, 103, 207)))
+            (19.5f, new Sky(19, .19f, .09f, .32f, new Color32(68, 44, 126, 202))),
+            (22, new Sky(38, .38f, .05f, .22f, new Color32(22, 25, 116, 246)))
         };
 
         private readonly (float hour, Sky light)[] dayKeys = ((float hour, Sky light)[])DefaultDayKeys.Clone();
