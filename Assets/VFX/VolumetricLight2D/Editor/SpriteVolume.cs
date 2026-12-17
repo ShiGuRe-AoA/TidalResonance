@@ -64,9 +64,13 @@ namespace TidalResonance.Editor
             else
             {
                 if (lines.shape == LightShape.Tree) trunkRadii = TraceTrunk(image);
-                Rounded(depth);
-                Normals();
-                if (lines.shape == LightShape.Rock) RockFaces();
+                var distance = Rounded(depth);
+                if (lines.shape == LightShape.Tree) TreeNormals(distance, depth);
+                else
+                {
+                    Normals();
+                    if (lines.shape == LightShape.Rock) RockFaces();
+                }
             }
             foreach (var s in Data)
             {
@@ -379,7 +383,7 @@ namespace TidalResonance.Editor
 
         internal bool IsFoliage(int index) => trunkRadii != null && TrunkRadius(index) == 0;
 
-        private void Rounded(float depth)
+        private float[] Rounded(float depth)
         {
             var a = Image;
             var d = Distance();
@@ -449,6 +453,68 @@ namespace TidalResonance.Editor
                         s.z = rise + s.front - delta;
                     }
                 }
+            }
+            return d;
+        }
+
+        // Keep the unfiltered volume for casting. For shading, smooth the
+        // distance ridges between leaf gaps before taking their gradient.
+        private void TreeNormals(float[] distance, float depth)
+        {
+            var a = Image;
+            int w = a.W, h = a.H;
+            float rx = a.Width * .5f, ry = Max(1, a.Crown - a.Top + 1) * .5f;
+            float cx = (a.Left + a.Right) * .5f, cy = (a.Top + a.Crown) * .5f;
+            int radius = Clamp(RoundToInt(Min(rx, ry) * .07f), 1, 12);
+            var temp = new float[Data.Length];
+            for (int i = (a.Crown + 1) * w; i < Data.Length; i++)
+                if (!IsFoliage(i)) distance[i] = 0;
+
+            // Two separable box passes approximate a tent, with transparent
+            // padding at sprite borders. Only the original mask is rendered.
+            void Blur(float[] src, float[] dst, bool horizontal)
+            {
+                int count = horizontal ? h : w, length = horizontal ? w : h;
+                int stride = horizontal ? 1 : w, step = horizontal ? w : 1;
+                for (int line = 0; line < count; line++)
+                {
+                    int start = line * step;
+                    float sum = 0;
+                    for (int j = -radius; j < length; j++)
+                    {
+                        if (j + radius < length) sum += src[start + (j + radius) * stride];
+                        if (j > radius) sum -= src[start + (j - radius - 1) * stride];
+                        if (j >= 0) dst[start + j * stride] = sum / (2 * radius + 1);
+                    }
+                }
+            }
+            for (int pass = 0; pass < 2; pass++)
+            {
+                Blur(distance, temp, true);
+                Blur(temp, distance, false);
+            }
+
+            // A flat sprite faces south. Tilt towards the sky as the crown gains depth.
+            float tilt = .6f * Clamp01(depth / .85f);
+            float facing = Sqrt(1 - tilt * tilt);
+            for (int i = 0; i < Data.Length; i++)
+            {
+                if (!a.Has(i)) continue;
+                int x = i % w, y = i / w;
+                if (!IsFoliage(i))
+                {
+                    float l = x > 0 ? TrunkRadius(i - 1) : 0;
+                    float r = x + 1 < w ? TrunkRadius(i + 1) : 0;
+                    Data[i].normal = new Vector3((l - r) * .5f * depth, -1, 0).normalized;
+                    continue;
+                }
+
+                // The overall crown sets the dominant slope, leaf clusters add local relief.
+                float dx = distance[x > 0 ? i - 1 : i] - distance[x + 1 < w ? i + 1 : i];
+                float dy = distance[y + 1 < h ? i + w : i] - distance[y > 0 ? i - w : i];
+                float side = ((x - cx) / rx + .65f * dx) * depth;
+                float up = ((cy - y) / ry + .65f * dy) * depth;
+                Data[i].normal = new Vector3(side, tilt * up - facing, facing * up + tilt).normalized;
             }
         }
 
