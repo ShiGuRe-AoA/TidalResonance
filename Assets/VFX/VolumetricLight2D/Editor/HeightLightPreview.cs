@@ -638,10 +638,25 @@ namespace TidalResonance.Editor
             try
             {
                 float scale = EditorGUIUtility.pixelsPerPoint;
-                GUI.DrawTexture(new Rect(0, 0, cam.pixelWidth / scale, cam.pixelHeight / scale), overlay,
-                    ScaleMode.StretchToFill, view == 0);
+                DrawComposite(new Rect(0, 0, cam.pixelWidth / scale, cam.pixelHeight / scale), overlay);
             }
             finally { Handles.EndGUI(); }
+        }
+
+        private void DrawComposite(Rect rect, Texture image)
+        {
+            // C = scene * (1 - alpha) + pigment. Apply the same RGB gain to
+            // both terms without copying the Scene view or modifying its camera.
+            if (view != 0)
+            {
+                GUI.DrawTexture(rect, image, ScaleMode.StretchToFill, false);
+                return;
+            }
+            if (CurrentSkyTint.a > 0)
+                Graphics.DrawTexture(rect, Texture2D.whiteTexture, material, 7);
+            // IMGUI converts sampled RGB to display space before blending.
+            // Keep the overlay in the same linear space as the Scene view.
+            Graphics.DrawTexture(rect, image, material, 8);
         }
 
         private void RenderOverlay(RenderTexture target)
@@ -670,7 +685,8 @@ namespace TidalResonance.Editor
                 globalTint.a = Mathf.Clamp(globalStrength, 0, MaxGlobalStrength);
                 material.SetVector("_GlobalTint", globalTint);
                 Color skyTint = CurrentSkyTint;
-                material.SetVector("_SkyTint", linear ? skyTint.linear : skyTint);
+                Color gain = Color.Lerp(Color.white, linear ? skyTint.linear : skyTint, skyTint.a);
+                material.SetVector("_AmbientGain", gain);
                 material.SetVector("_RampParams", new Vector4(lightTint * direct, preserveInk ? 1 : 0, 0, 0));
                 material.SetTexture("_LightRamp", GetRamp());
             }

@@ -104,7 +104,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float3 _ShadowTint;
             float4 _GlobalTint; // project-space color and independent strength
             sampler2D _LightRamp;
-            float4 _SkyTint;    // time of day, applied before air
+            float3 _AmbientGain; // shared with the Scene view multiply pass
             float3 _AirColor;
             float2 _RampParams; // highlight tint, protect dark detail
 
@@ -204,8 +204,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 // Tint the whole composite uniformly, then add untinted air scattering.
                 pigment = lerp(pigment, _GlobalTint.rgb, _GlobalTint.a);
                 opacity = lerp(opacity, 1, _GlobalTint.a);
-                pigment = lerp(pigment, _SkyTint.rgb, _SkyTint.a);
-                opacity = lerp(opacity, 1, _SkyTint.a);
+                pigment *= _AmbientGain;
                 float haze = saturate(air * .38);
                 float coverage = lerp(opacity, 1, haze);
                 float3 rgb = lerp(pigment, _AirColor, haze);
@@ -405,6 +404,36 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 normal = float4(normalize(n) * .5 + .5, 1);
                 receiver = float4(data.x * _Scale.x * _Scale.z + _Lift,
                     world.y - _RootY + data.y * _Scale.x, data.z, _Scale.w);
+            }
+            ENDCG
+        }
+        // Multiply the original scene before drawing the straight-alpha overlay.
+        Pass
+        {
+            Name "AmbientMultiply"
+            Blend Zero SrcColor
+            ColorMask RGB
+            CGPROGRAM
+            #pragma vertex vert_img
+            #pragma fragment ambientMultiply
+            float3 _AmbientGain;
+            float4 ambientMultiply(v2f_img input) : SV_Target
+            {
+                return float4(_AmbientGain, 1);
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "Composite"
+            Blend SrcAlpha OneMinusSrcAlpha
+            ColorMask RGB
+            CGPROGRAM
+            #pragma vertex vert_img
+            #pragma fragment composite
+            float4 composite(v2f_img input) : SV_Target
+            {
+                return tex2D(_MainTex, input.uv);
             }
             ENDCG
         }

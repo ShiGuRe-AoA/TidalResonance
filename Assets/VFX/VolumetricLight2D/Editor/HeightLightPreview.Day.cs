@@ -48,7 +48,7 @@ namespace TidalResonance.Editor
 
         private readonly (float hour, Sky light)[] dayKeys = ((float hour, Sky light)[])DefaultDayKeys.Clone();
         private static readonly string[] AtmosphereTimes = BuildTimeLabels();
-        private static readonly GUIContent EnvironmentLabel = new GUIContent("环境色", "在全局色之后、空气散射之前，统一为画面染色。");
+        private static readonly GUIContent EnvironmentLabel = new GUIContent("环境色（RGB 乘算）", "在全局色之后、空气散射之前逐通道相乘。白色或强度为 0 时保持原样，黑色且强度为 1 时仅保留散射光。");
         private static readonly GUIContent AtmosphereLabel = new GUIContent("散射与环境色", "选中预设时刻后暂停并调整该时刻的参数。调整仅在当前窗口内有效。");
         private static readonly GUIContent AirColorLabel = new GUIContent("散射光色", "色块显示遮挡和浓度计算前的光色。百分比为日光与月光的混合权重。");
         private Color manualTint = Color.clear;
