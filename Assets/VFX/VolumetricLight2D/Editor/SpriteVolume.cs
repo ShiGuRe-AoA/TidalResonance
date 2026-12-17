@@ -306,7 +306,7 @@ namespace TidalResonance.Editor
 
         // Exact squared Euclidean distance transform. The extra transparent
         // border also handles sprites that touch all four edges.
-        private float[] Distance()
+        private float[] Distance(bool splitLeaves = false)
         {
             int w = Image.W + 2, h = Image.H + 2, size = Max(w, h);
             var d = new float[w * h];
@@ -314,7 +314,8 @@ namespace TidalResonance.Editor
             var sites = new int[size];
             var cuts = new float[size + 1];
             for (int i = 0; i < Data.Length; i++)
-                if (Image.Has(i)) d[(i / Image.W + 1) * w + i % Image.W + 1] = 1e7f;
+                if (Image.Has(i) && (!splitLeaves || (IsFoliage(i) && !LeafBoundary(i))))
+                    d[(i / Image.W + 1) * w + i % Image.W + 1] = 1e7f;
             void Sweep(int first, int stride, int n)
             {
                 for (int j = 0; j < n; j++) row[j] = d[first + stride * j];
@@ -457,19 +458,80 @@ namespace TidalResonance.Editor
             return d;
         }
 
-        // Keep the unfiltered volume for casting. For shading, smooth the
-        // distance ridges between leaf gaps before taking their gradient.
-        private void TreeNormals(float[] distance, float depth)
+        // Colour changes can separate touching leaf clusters. Use contrast
+        // only: the direction of painted light must not set the new normals.
+        private bool LeafBoundary(int i)
+        {
+            var a = Image;
+            Color32 c = a.Pixels[i];
+            bool Edge(int j)
+            {
+                if (!a.Has(j)) return false;
+                Color32 p = a.Pixels[j];
+                int r = p.r - c.r, g = p.g - c.g, b = p.b - c.b;
+                return r * r + g * g + b * b >= 48 * 48;
+            }
+            int x = i % a.W;
+            return (x > 0 && Edge(i - 1)) || (x + 1 < a.W && Edge(i + 1)) ||
+                   (i >= a.W && Edge(i - a.W)) || (i + a.W < Data.Length && Edge(i + a.W));
+        }
+
+        // Find the interiors of broad colour regions, still favouring the
+        // silhouette when small colour variations fragment the foliage.
+        private bool TryLeafRelief(float[] distance, float[] temp, int radius)
         {
             var a = Image;
             int w = a.W, h = a.H;
-            float rx = a.Width * .5f, ry = Max(1, a.Crown - a.Top + 1) * .5f;
-            float cx = (a.Left + a.Right) * .5f, cy = (a.Top + a.Crown) * .5f;
-            int radius = Clamp(RoundToInt(Min(rx, ry) * .07f), 1, 12);
-            var temp = new float[Data.Length];
-            for (int i = (a.Crown + 1) * w; i < Data.Length; i++)
-                if (!IsFoliage(i)) distance[i] = 0;
+            var peaks = Distance(splitLeaves: true);
+            for (int i = 0; i < Data.Length; i++)
+                peaks[i] = Lerp(Min(distance[i], 3 * radius), peaks[i], .65f);
+            Smooth(peaks, temp, Max(1, radius / 2));
 
+            // A local maximum anchors a convex leaf cluster. Suppress close
+            // peaks and break ties in scan order for flat-topped regions.
+            var centers = new List<int>();
+            for (int i = 0; i < Data.Length; i++)
+            {
+                if (distance[i] < radius || peaks[i] < radius * .65f) continue;
+                int x = i % w;
+                bool highest = true;
+                for (int row = Max(0, i / w - 1); highest && row <= Min(h - 1, i / w + 1); row++)
+                for (int col = Max(0, x - 1); col <= Min(w - 1, x + 1); col++)
+                {
+                    int j = row * w + col;
+                    if (peaks[j] > peaks[i] || (peaks[j] == peaks[i] && j < i)) highest = false;
+                }
+                if (highest) centers.Add(i);
+            }
+            if (centers.Count < 2) return false;
+            centers.Sort((i, j) => peaks[i] == peaks[j] ? i.CompareTo(j) : peaks[j].CompareTo(peaks[i]));
+            // Build the upper envelope of the leaf domes in the blur scratch buffer.
+            Array.Clear(temp, 0, temp.Length);
+            int clusters = 0;
+            foreach (int i in centers)
+            {
+                if (temp[i] > 0) continue;
+                clusters++;
+                int cx = i % w, cy = i / w;
+                float r = Clamp(peaks[i] * 1.6f + radius, radius * 2, radius * 4);
+                int reach = CeilToInt(r);
+                for (int y = Max(0, cy - reach); y <= Min(h - 1, cy + reach); y++)
+                for (int x = Max(0, cx - reach); x <= Min(w - 1, cx + reach); x++)
+                {
+                    int j = y * w + x;
+                    float d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+                    temp[j] = Max(temp[j], r - d2 / r);
+                }
+            }
+            if (clusters < 2) return false;
+            for (int i = 0; i < Data.Length; i++)
+                distance[i] = Lerp(distance[i], .8f * temp[i], .65f);
+            return true;
+        }
+
+        private void Smooth(float[] distance, float[] temp, int radius)
+        {
+            int w = Image.W, h = Image.H;
             // Two separable box passes approximate a tent, with transparent
             // padding at sprite borders. Only the original mask is rendered.
             void Blur(float[] src, float[] dst, bool horizontal)
@@ -493,6 +555,24 @@ namespace TidalResonance.Editor
                 Blur(distance, temp, true);
                 Blur(temp, distance, false);
             }
+        }
+
+        // Keep the unfiltered volume for casting. For shading, smooth the
+        // distance ridges between leaf gaps before taking their gradient.
+        private void TreeNormals(float[] distance, float depth)
+        {
+            var a = Image;
+            int w = a.W, h = a.H;
+            float rx = a.Width * .5f, ry = Max(1, a.Crown - a.Top + 1) * .5f;
+            float cx = (a.Left + a.Right) * .5f, cy = (a.Top + a.Crown) * .5f;
+            int radius = Clamp(RoundToInt(Min(rx, ry) * .07f), 1, 12);
+            var temp = new float[Data.Length];
+            for (int i = (a.Crown + 1) * w; i < Data.Length; i++)
+                if (!IsFoliage(i)) distance[i] = 0;
+
+            // Keep the original smooth crown for tiny or indistinct silhouettes.
+            bool clustered = radius >= 2 && depth > 0 && TryLeafRelief(distance, temp, radius);
+            Smooth(distance, temp, clustered ? Max(2, radius - 1) : radius);
 
             // A flat sprite faces south. Tilt towards the sky as the crown gains depth.
             float tilt = .6f * Clamp01(depth / .85f);
