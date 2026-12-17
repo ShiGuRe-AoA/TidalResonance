@@ -28,7 +28,8 @@ namespace TidalResonance.Editor
 
         // One continuous orbit, east at 06:00 and west at 18:00. The low
         // arc represents moonlight. Keep rays inside the preview's 15° limit.
-        private float CurrentDirection => cycling ? hour * 15 : direction;
+        private static float Azimuth(float time) => time * 15;
+        private float CurrentDirection => cycling ? Azimuth(hour) : direction;
         private float CurrentElevation => cycling ? sky.altitude : elevation;
         private Sky sky;
 
@@ -202,6 +203,59 @@ namespace TidalResonance.Editor
             EditorGUILayout.EndVertical();
         }
 
+        private bool showDayKeys = true;
+        private static readonly GUIContent[] KeyColumns =
+        {
+            new GUIContent("时刻", "点击时间暂停并预览该时刻"),
+            new GUIContent("方位", "方位角按每小时 15° 沿轨道计算"),
+            new GUIContent("高度", "太阳或月亮的高度角"),
+            new GUIContent("直射", "投影强度与亮部染色共同使用的倍率"),
+            new GUIContent("对比", "预设光照对比度，仅在跟随昼夜时生效"),
+            new GUIContent("散射", "空气散射浓度"),
+            new GUIContent("环境色", "色块为原色，百分比为环境色强度")
+        };
+
+        private void DrawDayKeys()
+        {
+            showDayKeys = EditorGUILayout.Foldout(showDayKeys, "昼夜预设总览（点击时刻预览）", true);
+            if (!showDayKeys) return;
+            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+            Rect row = EditorGUILayout.GetControlRect();
+            float step = (row.width - 50 - 66) / 5;
+            Rect Cell(int column)
+            {
+                if (column == 0) return new Rect(row.x, row.y, 48, row.height);
+                return new Rect(row.x + 50 + (column - 1) * step, row.y, column == 6 ? 66 : step, row.height);
+            }
+
+            for (int c = 0; c < KeyColumns.Length; c++)
+                GUI.Label(Cell(c), KeyColumns[c], EditorStyles.centeredGreyMiniLabel);
+            int selected = EditableKey();
+            for (int i = 0; i < dayKeys.Length; i++)
+            {
+                row = EditorGUILayout.GetControlRect();
+                var key = dayKeys[i];
+                Sky light = key.light;
+                if (i == selected) EditorGUI.DrawRect(row, new Color(.25f, .56f, .9f, .24f));
+                if (GUI.Button(Cell(0), AtmosphereTimes[i + 1], EditorStyles.miniButton)) Seek(key.hour);
+                GUI.Label(Cell(1), $"{Azimuth(key.hour):0.#}°", EditorStyles.centeredGreyMiniLabel);
+                GUI.Label(Cell(2), $"{light.altitude:0.#}°", EditorStyles.centeredGreyMiniLabel);
+                GUI.Label(Cell(3), light.direct.ToString("0.00"), EditorStyles.centeredGreyMiniLabel);
+                GUI.Label(Cell(4), light.contrast.ToString("0.00"), EditorStyles.centeredGreyMiniLabel);
+                GUI.Label(Cell(5), light.density.ToString("0.00"), EditorStyles.centeredGreyMiniLabel);
+                Rect swatch = Cell(6);
+                Color tint = light.tint;
+                EditorGUI.DrawRect(new Rect(swatch.x + 2, row.y + 3, 15, row.height - 6),
+                    new Color(tint.r, tint.g, tint.b));
+                swatch.xMin += 17;
+                GUI.Label(swatch, new GUIContent($"{tint.a * 100:0.#}%", "#" + ColorUtility.ToHtmlStringRGB(tint)),
+                    EditorStyles.centeredGreyMiniLabel);
+            }
+            if (!followDayContrast)
+                EditorGUILayout.LabelField($"对比度已手动固定为 {contrast:0.00}，表中显示预设值。", EditorStyles.miniLabel);
+            EditorGUILayout.EndVertical();
+        }
+
         private void DrawLightingMode()
         {
             bool cycle = GUILayout.Toolbar(cycling ? 1 : 0, LightingModes) == 1;
@@ -243,7 +297,9 @@ namespace TidalResonance.Editor
             if (GUILayout.Button("午夜 00:00")) Seek(0);
             EditorGUILayout.EndHorizontal();
             daySeconds = EditorGUILayout.IntSlider("每昼夜（秒）", daySeconds, 10, 600);
-            EditorGUILayout.LabelField($"方位角 {CurrentDirection:0}°   高度角 {CurrentElevation:0}°   直射倍率 {sky.direct:0.00}");
+            EditorGUILayout.LabelField($"方位角 {CurrentDirection:0.#}°   高度角 {CurrentElevation:0.#}°   直射倍率 {sky.direct:0.00}");
+            EditorGUILayout.LabelField($"实际投影强度 {strength * sky.direct:0.00}   亮部染色 {lightTint * sky.direct:0.00}   预设对比度 {sky.contrast:0.00}");
+            DrawDayKeys();
         }
     }
 }
