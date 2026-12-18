@@ -100,8 +100,51 @@ namespace TidalResonance.Editor
             WriteSurfaces(data, thickness);
             foreach (var (index, back) in extensions)
                 data[index].back = Min(back, data[index].back);
+            GroundPosts(data, thickness);
             BuildCasterLimits(data);
             FindSurfaceEdges();
+        }
+
+        // A balcony post can be too narrow to anchor a whole facade.
+        // Require a tall, solid leg below the open space on both sides.
+        // Do not pull the balcony, roof or neighbouring wall to its foot.
+        private void GroundPosts(SpriteVolume.Sample[] data, float thickness)
+        {
+            int rise = Max(4 * unit, Round(span * .08));
+            for (int l = image.Left + 1; l < image.Right; l++)
+            {
+                int foot = image.Last[l];
+                if (foot < bottom - .30 * span || foot - image.Last[l - 1] < rise ||
+                    Abs(foot - bases[l]) > rise) continue;
+                int r = l;
+                while (r < image.Right && Abs(image.Last[r + 1] - foot) <= unit) r++;
+                int size = r - l + 1;
+                if (size < 2 || size > Max(3 * unit, width * .035) || r == image.Right) continue;
+                int shoulder = Max(image.Last[l - 1], image.Last[r + 1]);
+                if (shoulder < top || foot - shoulder < Max(rise, 3 * size)) continue;
+
+                bool solid = true;
+                for (int x = l; x <= r && solid; x++)
+                for (int y = shoulder + 1; y <= image.Last[x]; y++)
+                {
+                    int id = owner[y * image.W + x];
+                    if (id == 0 || planes[id].kind != Kind.Wall) { solid = false; break; }
+                }
+                if (!solid) continue;
+
+                for (int x = l; x <= r; x++)
+                {
+                    int contact = Contacts[x] = image.Last[x];
+                    for (int y = shoulder + 1; y <= contact; y++)
+                    {
+                        ref var s = ref data[y * image.W + x];
+                        s.z = contact - y;
+                        s.front = contact - bottom;
+                        s.back = s.front - (size - 1) * thickness;
+                    }
+                }
+                l = r;
+            }
         }
 
         // Separate changes in the wall foot. A high interval between two
