@@ -18,6 +18,7 @@ namespace TidalResonance.Editor
             public int weather, priority;
             public Vector2 center, size;
             public float fade;
+            public float roundness = .85f, irregularity = .35f;
         }
 
         [Serializable]
@@ -40,6 +41,7 @@ namespace TidalResonance.Editor
         {
             public bool enabled;
             public int background;
+            public bool hasEdgeSettings;
             public AnimationCurve difference;
             public List<Zone> zones = new List<Zone>();
             public float softness = .85f, ambient = .55f, fill = .25f;
@@ -74,15 +76,34 @@ namespace TidalResonance.Editor
             var scene = SceneManager.GetActiveScene();
             string key = "Tidal.Weather.v1/" + Application.dataPath + "/" +
                 (string.IsNullOrEmpty(scene.path) ? "session-" + scene.handle : scene.path);
-            if (!reload && weatherKey == key) return;
+            if (!reload && weatherKey == key)
+            {
+                EnsureEdgeSettings();
+                return;
+            }
             weatherKey = key;
             weather = EditorPrefs.HasKey(key) ? JsonUtility.FromJson<WeatherLayout>(EditorPrefs.GetString(key))
                                               : new WeatherLayout();
+            EnsureEdgeSettings();
             selectedZone = 0;
             editZone = false;
             weatherDirty = true;
             if (view == 8 && !weather.enabled) view = 0;
             Repaint();
+        }
+
+        // Older saved layouts and open windows predate the two edge fields.
+        private void EnsureEdgeSettings()
+        {
+            if (weather.hasEdgeSettings) return;
+            var defaults = new Zone();
+            foreach (var z in weather.zones)
+            {
+                z.roundness = defaults.roundness;
+                z.irregularity = defaults.irregularity;
+            }
+            weather.hasEdgeSettings = true;
+            weatherDirty = true;
         }
 
         private void AddWeatherZone(bool half)
@@ -167,6 +188,9 @@ namespace TidalResonance.Editor
             z.fade = Mathf.Max(0, EditorGUILayout.FloatField("边缘内侧过渡宽度", z.fade));
             if (z.fade > FadeWidth(z))
                 EditorGUILayout.LabelField($"过渡宽度已限制为短边的一半（{FadeWidth(z):0.###}）", EditorStyles.miniLabel);
+            z.roundness = EditorGUILayout.Slider("边界圆润度 (%)", z.roundness * 100, 0, 100) * .01f;
+            using (new EditorGUI.DisabledScope(z.fade <= 0))
+                z.irregularity = EditorGUILayout.Slider("边界不规则度 (%)", z.irregularity * 100, 0, 100) * .01f;
             z.priority = EditorGUILayout.IntField("优先级（大值在上）", z.priority);
             EditorGUILayout.BeginHorizontal();
             editZone = GUILayout.Toggle(editZone, "在场景中拖动中心和角点");
@@ -229,11 +253,13 @@ namespace TidalResonance.Editor
             using (new Handles.DrawingScope(z.weather == 1 ? Color.cyan : Color.yellow))
             {
                 Rect rect = new Rect(z.center - z.size * .5f, z.size);
-                Handles.DrawSolidRectangleWithOutline(rect, Color.clear, Handles.color);
+                float radius = CornerRadius(z);
+                if (radius > 0) Handles.DrawSolidRectangleWithOutline(rect, Color.clear, Handles.color * .25f);
+                DrawWeatherOutline(rect, radius, Handles.color);
                 float inset = FadeWidth(z);
                 if (inset > 0)
-                    Handles.DrawSolidRectangleWithOutline(new Rect(rect.min + Vector2.one * inset,
-                        rect.size - Vector2.one * (2 * inset)), Color.clear, Handles.color * .6f);
+                    DrawWeatherOutline(new Rect(rect.min + Vector2.one * inset, rect.size - Vector2.one * (2 * inset)),
+                        Mathf.Max(0, radius - inset), Handles.color * .6f);
                 Handles.Label(rect.max, z.name + " · " + WeatherNames[z.weather]);
                 EditorGUI.BeginChangeCheck();
                 Vector2 lo = Drag(rect.min, Handles.RectangleHandleCap);
@@ -246,6 +272,31 @@ namespace TidalResonance.Editor
                     weatherDirty = true;
                     Repaint();
                     SceneView.RepaintAll();
+                }
+            }
+        }
+
+        private static float CornerRadius(Zone z) => .5f * Mathf.Min(z.size.x, z.size.y) * Mathf.Clamp01(z.roundness);
+
+        private static void DrawWeatherOutline(Rect rect, float radius, Color color)
+        {
+            if (radius <= 0)
+            {
+                Handles.DrawSolidRectangleWithOutline(rect, Color.clear, color);
+                return;
+            }
+            using (new Handles.DrawingScope(color))
+            {
+                Vector2 extent = rect.size * .5f - Vector2.one * radius;
+                Vector2 normal = Vector2.right;
+                for (int i = 0; i < 4; i++)
+                {
+                    Vector2 tangent = new Vector2(-normal.y, normal.x);
+                    Vector2 corner = rect.center + Vector2.Scale(normal + tangent, extent);
+                    Vector2 start = rect.center + Vector2.Scale(normal - tangent, extent);
+                    Handles.DrawLine(start + normal * radius, corner + normal * radius);
+                    Handles.DrawWireArc(corner, Vector3.forward, normal, 90, radius);
+                    normal = tangent;
                 }
             }
         }
@@ -294,7 +345,7 @@ namespace TidalResonance.Editor
                     {
                         var z = weather.zones[i];
                         material.SetVector("_WeatherRect", new Vector4(z.center.x, z.center.y, z.size.x * .5f, z.size.y * .5f));
-                        material.SetVector("_WeatherEdge", new Vector4(FadeWidth(z), z.weather, 0, 0));
+                        material.SetVector("_WeatherEdge", new Vector4(FadeWidth(z), z.weather, CornerRadius(z), z.irregularity));
                         Graphics.Blit(Texture2D.whiteTexture, weatherMap, material, 9);
                     }
                     weatherBounds = bounds;

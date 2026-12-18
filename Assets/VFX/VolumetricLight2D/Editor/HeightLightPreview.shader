@@ -520,13 +520,38 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #pragma vertex vert_img
             #pragma fragment weatherZone
             float4 _WeatherBounds, _WeatherRect;
-            float2 _WeatherEdge;
+            #pragma target 3.5
+            float4 _WeatherEdge; // fade width, weather, corner radius, irregularity
+
+            float edgeHash(float2 p)
+            {
+                float3 h = frac(p.xyx * float3(.1031, .1030, .0973));
+                h += dot(h, h.yzx + 33.33);
+                return frac((h.x + h.y) * h.z) * 2 - 1;
+            }
+
+            float edgeNoise(float2 p)
+            {
+                float2 cell = floor(p);
+                float2 f = smoothstep(0, 1, frac(p));
+                return lerp(lerp(edgeHash(cell), edgeHash(cell + float2(1, 0)), f.x),
+                            lerp(edgeHash(cell + float2(0, 1)), edgeHash(cell + 1), f.x), f.y);
+            }
+
             float4 weatherZone(v2f_img input) : SV_Target
             {
                 float2 world = _WeatherBounds.xy + _WeatherBounds.zw * input.uv;
-                float2 inside = _WeatherRect.zw - abs(world - _WeatherRect.xy);
-                float d = min(inside.x, inside.y);
-                float weight = _WeatherEdge.x > 0 ? smoothstep(0, max(.00001, _WeatherEdge.x), d) : step(0, d);
+                float2 q = abs(world - _WeatherRect.xy) - _WeatherRect.zw + _WeatherEdge.z;
+                float d = _WeatherEdge.z - length(max(q, 0)) - min(max(q.x, q.y), 0);
+                float t = _WeatherEdge.x > 0 ? saturate(d / max(.00001, _WeatherEdge.x)) : step(0, d);
+                if (t > 0 && t < 1 && _WeatherEdge.w > 0)
+                {
+                    // Fixed world-space noise. The envelope pins both the outer edge and the full-weight core.
+                    float2 p = world * .25;
+                    float n = .7 * edgeNoise(p) + .3 * edgeNoise(p * 2.13 + 17.7);
+                    t += _WeatherEdge.w * n * t * (1 - t);
+                }
+                float weight = smoothstep(0, 1, t);
                 return float4(_WeatherEdge.y, 0, 0, weight);
             }
             ENDCG
