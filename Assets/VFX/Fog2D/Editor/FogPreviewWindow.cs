@@ -97,6 +97,7 @@ namespace TidalResonance.Editor
             if (create) asset = CreateInstance<FogRegionProfile>();
             else Undo.RecordObject(asset, "保存雾区");
             asset.region = JsonUtility.FromJson<FogRegion>(JsonUtility.ToJson(region));
+            asset.region.Bend = region.Bend;
             if (create) AssetDatabase.CreateAsset(asset, ProfilePath);
             EditorUtility.SetDirty(asset);
             AssetDatabase.SaveAssetIfDirty(asset);
@@ -285,7 +286,7 @@ namespace TidalResonance.Editor
         {
             region.speed = EditorGUILayout.Slider("雾移动速度", region.speed, .5f, 1.5f);
             region.angle = EditorGUILayout.Slider("雾移动方向 (°)", region.angle, 0, 360);
-            region.bend = Percent("雾受涡流影响", region.bend);
+            region.Bend = Percent("雾受涡流影响", region.Bend, 0, FogRegion.MaxBendPercent);
             region.eddy = EditorGUILayout.Slider("涡流尺度", region.eddy, .4f, 2.5f);
             region.stretch = EditorGUILayout.Slider("沿流向拉伸", region.stretch, 1, 2.5f);
             region.power = Percent("湍流强度", region.power);

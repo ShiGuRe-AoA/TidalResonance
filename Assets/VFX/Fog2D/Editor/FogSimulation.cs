@@ -96,7 +96,7 @@ namespace TidalResonance.Editor
             material.SetVector("_Shape", new Vector4(p.eddy * 10, p.stretch, p.power, p.detail));
             material.SetVector("_Motion", new Vector4(axis.x, axis.y, wind, phase));
             material.SetVector("_Wind", new Vector4(velocity.x, velocity.y, travel.x, travel.y));
-            material.SetVector("_Mist", new Vector4(p.size, p.retention, p.bend, p.incoming));
+            material.SetVector("_Mist", new Vector4(p.size, p.retention, p.Bend, p.incoming));
             material.SetFloat("_HorizontalStretch", Mathf.Clamp(p.horizontalStretch, 1, 8));
             material.SetVector("_Weather", new Vector4(progress, p.patchSize, p.variation, p.border));
             material.SetVector("_Appearance", new Vector4(p.density, p.coverage, p.softness, p.refraction * 1.6f));
