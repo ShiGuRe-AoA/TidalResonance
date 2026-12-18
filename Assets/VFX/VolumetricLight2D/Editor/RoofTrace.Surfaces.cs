@@ -328,14 +328,22 @@ namespace TidalResonance.Editor
             }
             p.floor = Middle(bases, p.left, p.right);
             double z = p.floor - p.edge;
-            // A flat skyline and horizontal eave between two outward
-            // slopes describe a level deck. Ignore seams between tile rows.
+            // A chimney can hide the last few columns of a level deck.
+            // Follow only raised pixels inward and extrapolate the adjacent
+            // slope back to the visible corner, not to the chimney top.
+            bool LevelCorner(int edge, int outward)
+            {
+                int corner = edge;
+                int limit = Min(4 * unit, (p.right - p.left) / 6);
+                while (Abs(corner - edge) < limit && image.First[corner] < p.back - 3 * unit)
+                    corner -= outward;
+                if (Abs(image.First[corner] - p.back) > 3 * unit) return false;
+                return faces.Exists(f => f.track == p.members[0].track &&
+                    (outward < 0 ? f.right : f.left) == edge + outward && f.slope * outward > .2 &&
+                    Abs(f.At(corner + outward) - p.edge) <= 3 * unit);
+            }
             if (p.members.All(f => f.track == p.members[0].track) &&
-                Abs(image.First[p.left] - p.back) <= 3 * unit && Abs(image.First[p.right] - p.back) <= 3 * unit &&
-                faces.Exists(f => f.track == p.members[0].track && f.right == p.left - 1 && f.slope < -.2 &&
-                    Abs(f.At(f.right) - p.edge) <= 3 * unit) &&
-                faces.Exists(f => f.track == p.members[0].track && f.left == p.right + 1 &&
-                    f.slope > .2 && Abs(f.At(f.left) - p.edge) <= 3 * unit))
+                LevelCorner(p.left, -1) && LevelCorner(p.right, 1))
             {
                 p.crest = p.back;
                 p.frontId = Plane(Kind.Terrace, 0, 0, z, 0, 0);
