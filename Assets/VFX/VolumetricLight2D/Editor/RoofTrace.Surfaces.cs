@@ -1,0 +1,523 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using UnityEngine;
+using static System.Math;
+
+namespace TidalResonance.Editor
+{
+    // building-surfaces-lab.html. Reuse the measurements in RoofTrace, then
+    // resolve visibility as one plane per opaque texel, from back to front.
+    internal sealed partial class RoofTrace
+    {
+        private enum Kind { Wall, Front, Rear, Side, Terrace, Trim }
+
+        private readonly struct Surface
+        {
+            internal readonly Kind kind;
+            internal readonly Vector3 normal;
+            internal readonly bool wing;
+            private readonly double a, b, c;
+
+            internal Surface(Kind kind, double x, double y, double z, double a, double b, bool wing)
+            {
+                this.kind = kind;
+                this.wing = wing;
+                this.a = a;
+                this.b = b;
+                c = z - a * x - b * y;
+                // z = ax + by + c, ground depth = y + z - bottom.
+                normal = new Vector3((float)-a, (float)b, (float)(1 + b)).normalized;
+            }
+
+            internal double At(int x, double y) => a * x + b * y + c;
+        }
+
+        private sealed class Deck
+        {
+            internal int left, right, back, crest, floor, frontId;
+            internal double edge;
+            internal readonly List<Face> members = new List<Face>();
+        }
+
+        private sealed class Projection
+        {
+            internal Gable g;
+            internal int center;
+            internal Deck host;
+            internal double shoulder, rear;
+            internal bool window;
+        }
+
+        private readonly List<Surface> planes = new List<Surface> { default };
+        private int[] owner, walls;
+        private double roofPitch;
+        private readonly List<int> samples = new List<int>();
+
+        private int Plane(Kind kind, double x, double y, double z, double a, double b, bool wing = false)
+        {
+            planes.Add(new Surface(kind, x, y, z, a, b, wing));
+            return planes.Count - 1;
+        }
+
+        private void Paint(int x, double start, double end, int id)
+        {
+            int last = Min(image.H - 1, Round(end));
+            for (int y = Max(0, Round(start)); y <= last; y++)
+            {
+                int i = y * image.W + x;
+                if (image.Has(i)) owner[i] = id;
+            }
+        }
+
+        private int Middle(int[] values, int l, int r)
+        {
+            if (l > r) (l, r) = (r, l);
+            samples.Clear();
+            for (int x = Max(0, l); x <= Min(image.W - 1, r); x++) samples.Add(values[x]);
+            return samples.Count == 0 ? 0 : Median(samples);
+        }
+
+        private Color32 Pixel(double x, double y) =>
+            image.Pixels[Clamp(Round(y), 0, image.H - 1) * image.W + Clamp(Round(x), 0, image.W - 1)];
+
+        private static double Contrast(Color32 a, Color32 b) =>
+            (Abs(a.r - b.r) + Abs(a.g - b.g) + Abs(a.b - b.b)) / 3.0;
+
+        private void Partition(SpriteVolume.Sample[] data, float thickness, float pitchDelta)
+        {
+            owner = new int[data.Length];
+            walls = new int[image.W];
+            roofPitch = .46 + pitchDelta;
+            Array.Fill(Contacts, -1);
+            PaintWalls();
+            if (!TryTerraces()) PaintRoofs();
+            WriteSurfaces(data, thickness);
+        }
+
+        // Separate changes in the wall foot. A high interval between two
+        // similar piers is an arch, not a third foundation.
+        private void PaintWalls()
+        {
+            var runs = new List<(int l, int r, int row)>();
+            for (int x = image.Left; x <= image.Right; x++)
+            {
+                if (image.Last[x] < bottom - .30 * span) continue;
+                int y = Middle(image.Last, x - unit, x + unit);
+                if (runs.Count > 0)
+                {
+                    var p = runs[runs.Count - 1];
+                    if (x == p.r + 1 && Abs(y - p.row) <= Max(3 * unit, span * .027))
+                    {
+                        runs[runs.Count - 1] = (p.l, x, p.row);
+                        continue;
+                    }
+                }
+                runs.Add((x, x, y));
+            }
+            runs.RemoveAll(p => p.r - p.l < Max(3 * unit, width * .035));
+            var supports = new List<(int l, int r, int row, int id)>();
+            void Add(int l, int r)
+            {
+                int y = Middle(image.Last, l, r);
+                supports.Add((l, r, y, Plane(Kind.Wall, 0, y, 0, 0, -1)));
+            }
+            for (int i = 0; i < runs.Count; i++)
+            {
+                var p = runs[i];
+                if (i > 0 && i + 1 < runs.Count)
+                {
+                    int a = runs[i - 1].row, b = runs[i + 1].row;
+                    if (Min(a, b) - p.row > span * .1 && Abs(a - b) < span * .05) continue;
+                }
+                Add(p.l, p.r);
+            }
+            if (supports.Count == 0) Add(image.Left, image.Right);
+            int k = 0;
+            for (int x = image.Left; x <= image.Right; x++)
+            {
+                while (k + 1 < supports.Count && 2 * x > supports[k].r + supports[k + 1].l) k++;
+                var p = supports[k];
+                bases[x] = p.row;
+                walls[x] = p.id;
+                Paint(x, image.First[x], image.Last[x], p.id);
+                if (Abs(image.Last[x] - p.row) <= Max(4 * unit, span * .04)) Contacts[x] = image.Last[x];
+            }
+        }
+
+        private void PaintRoofs()
+        {
+            var projections = new List<Projection>();
+            foreach (var f in faces)
+            {
+                var g = f.pair;
+                if (g != null && g.left == f.left)
+                {
+                    int mid = Round((g.left + g.right) * .5);
+                    int center = g.dormer && Abs(g.x - mid) > (g.right - g.left) * .09 ? mid : g.x;
+                    projections.Add(new Projection { g = g, center = center });
+                }
+                // Recover a ridge interrupted by a wide vertical strip.
+                if (g != null || f.slope >= -.22) continue;
+                var b = faces.Find(q => q.pair == null && q.slope > .22 && q.left > f.right &&
+                    q.left - f.right < width * .08 && Abs(f.At(f.right) - q.At(q.left)) < 5 * unit &&
+                    Min(f.right - f.left, q.right - q.left) > width * .12);
+                if (b == null) continue;
+                int x = Round((b.intercept - f.intercept) / (f.slope - b.slope));
+                if (x < f.right - 3 * unit || x > b.left + 3 * unit) continue;
+                projections.Add(new Projection { center = x, g = new Gable { left = f.left, right = b.right,
+                    x = x, apex = f.At(x), lip = (f.At(f.left) + b.At(b.right)) * .5 } });
+            }
+
+            var decks = new List<Deck>();
+            foreach (var f in faces.Where(f => f.slope == 0).OrderBy(f => f.left))
+            {
+                if (f.right - f.left < width * .045) continue;
+                var p = decks.Find(a => Abs(a.edge - f.intercept) < unit * 3 && f.left - a.right < .77 * width &&
+                    (f.left - a.right < .12 * width || projections.Exists(v => v.g.behind != null &&
+                        Abs(v.g.edge - a.edge) < 4 * unit && v.g.left < a.right + 6 * unit &&
+                        v.g.right >= f.left - 6 * unit && v.g.right > a.right)));
+                if (p == null)
+                {
+                    p = new Deck { left = f.left, edge = f.intercept };
+                    decks.Add(p);
+                }
+                p.right = Max(p.right, f.right);
+                p.members.Add(f);
+            }
+            decks.RemoveAll(p => p.right - p.left <= width * .19);
+            foreach (var p in decks) PaintDeck(p);
+            foreach (var f in faces)
+            {
+                if (f.pair != null || f.right - f.left < width * .035 || decks.Exists(d => d.members.Contains(f))) continue;
+                if (f.slope == 0 && projections.Exists(v => v.g.dormer && f.left >= v.g.left && f.right <= v.g.right)) continue;
+                int front = Middle(bases, f.left, f.right);
+                int id = f.slope != 0 ? Plane(Kind.Side, f.left, 0, front - f.At(f.left), -f.slope, 0)
+                    : Plane(Kind.Front, 0, f.intercept, front - f.intercept, 0, -roofPitch);
+                int Upper(int l, int r)
+                {
+                    samples.Clear();
+                    foreach (var t in f.track)
+                        if (t.x >= l && t.x <= r) samples.Add(t.start);
+                    return samples.Count == 0 ? 0 : Median(samples);
+                }
+                int roofTop = Upper(f.left, f.right);
+                for (int x = f.left; x <= f.right; x++)
+                {
+                    int local = Upper(Max(f.left, x - 3 * unit), Min(f.right, x + 3 * unit));
+                    int start = Abs(roofTop - local) < span * .22 ? local : roofTop;
+                    if (f.At(x) - start >= 3 * unit) Paint(x, start, f.At(x), id);
+                }
+            }
+            foreach (var p in decks) { Hip(p, 1); Hip(p, -1); }
+            foreach (var p in decks) { LeanTo(p, 1); LeanTo(p, -1); }
+            foreach (var v in projections)
+            {
+                var g = v.g;
+                v.host = decks.Find(p => p.members.Contains(g.behind));
+                if (v.host == null && g.dormer)
+                    v.host = decks.Find(p => p.left < v.center && p.right > v.center && p.edge > g.lip);
+                if (v.host == null) continue;
+                v.window = g.dormer || g.lip < v.host.edge;
+                v.shoulder = v.window ? Round(g.apex - .12 * (g.right - g.left)) : v.host.edge;
+                v.rear = PeakRow(v);
+            }
+            foreach (var v in projections.OrderByDescending(v => v.g.lip))
+            {
+                var g = v.g;
+                if (g.lip - g.apex <= unit) continue;
+                if (v.host != null) PaintProjection(v, projections);
+                else
+                {
+                    var crossing = faces.Find(f => f.pair == g)?.crossing;
+                    if (crossing != null) PaintCross(crossing);
+                    else { PaintGable(v, 1, decks, projections); PaintGable(v, -1, decks, projections); }
+                }
+            }
+        }
+
+        private void PaintDeck(Deck p)
+        {
+            samples.Clear();
+            foreach (var f in p.members)
+            foreach (var t in f.track)
+                if (t.x >= f.left && t.x <= f.right) samples.Add(t.start);
+            samples.Sort();
+            p.back = samples.Count == 0 ? top : samples[(int)(samples.Count * .22)];
+            p.crest = p.back;
+            if (p.back <= top + span * .42)
+            {
+                int row = -1;
+                samples.Clear();
+                foreach (var s in seams)
+                {
+                    if (s.left >= p.right || s.right <= p.left) continue;
+                    if (s.row > p.back + unit && s.row < p.back + (p.edge - p.back) * .43)
+                    { row = s.row; break; }
+                }
+                if (row >= 0)
+                {
+                    foreach (var s in seams)
+                        if (Abs(s.row - row) < 3 * unit && s.left < p.right && s.right > p.left) samples.Add(s.row);
+                    p.crest = Median(samples);
+                }
+            }
+            p.floor = Middle(bases, p.left, p.right);
+            double z = p.floor - p.edge;
+            p.frontId = Plane(Kind.Front, 0, p.edge, z, 0, -roofPitch);
+            int rear = Plane(Kind.Rear, 0, p.crest, z + roofPitch * (p.edge - p.crest), 0, roofPitch);
+            for (int x = p.left; x <= p.right; x++)
+            {
+                Paint(x, p.back, p.crest, rear);
+                Paint(x, p.crest, p.edge, p.frontId);
+            }
+        }
+
+        // Require sustained colour contrast across a diagonal before turning
+        // the end of a horizontal roof into a hip.
+        private void Hip(Deck p, int dir)
+        {
+            int edge = dir == 1 ? p.left : p.right;
+            double run = p.edge - p.crest;
+            if (run < .19 * span || p.right - p.left < width * .23 || image.First[edge] > p.crest + 4 * unit) return;
+            double score = 0;
+            int cut = 0;
+            for (int w = Round(run * .14); w < Min(run * .47, width * .14); w += unit)
+            {
+                double total = 0;
+                int count = 0;
+                for (double t = .12; t <= .84; t += .03)
+                {
+                    double x = edge + dir * w * (1 - t), y = p.crest + t * run;
+                    if (Abs(x - edge) < 2 * unit) continue;
+                    var l = Pixel(x - 2 * unit * dir, y);
+                    var r = Pixel(x + 2 * unit * dir, y);
+                    total += Clamp((r.b - l.b + r.g - l.g) * .5, -32, 48);
+                    count++;
+                }
+                if (total > score && count > 12) { score = total; cut = w; }
+            }
+            if (score < 425) return;
+            int id = Plane(Kind.Side, edge, p.edge, p.floor - p.edge, dir * roofPitch * run / cut, 0);
+            for (int d = 0; d < cut; d++) Paint(edge + dir * d, p.back, p.edge - run * d / cut, id);
+        }
+
+        private void LeanTo(Deck p, int dir)
+        {
+            if (p.right - p.left < width * .6) return;
+            int end = dir == 1 ? p.left : p.right, bound = dir == 1 ? image.Left : image.Right;
+            int length = Abs(end - bound);
+            if (length < .07 * width || length > .24 * width) return;
+            int start = Middle(image.First, end - dir * 4 * unit, end - dir * unit);
+            if (start < p.edge + 5 * unit || start > bottom - .25 * span) return;
+            double m = Clamp((Middle(image.First, bound + dir * unit, bound + dir * 4 * unit) - start) / (double)length, .25, .8);
+            double best = 0;
+            int depth = 0;
+            for (int t = Round(.12 * span); t <= .37 * span; t++)
+            {
+                double score = 0;
+                for (int d = 2 * unit; d < length - 2 * unit; d++)
+                {
+                    int x = end - d * dir;
+                    double y = start + m * d + t;
+                    score += Min(60, Contrast(Pixel(x, y - unit), Pixel(x, y + unit)));
+                }
+                if (score > best) { best = score; depth = t; }
+            }
+            if (best < length * 8) return;
+            int id = Plane(Kind.Side, end, 0, bases[end] - start - depth, m * dir, 0);
+            for (int d = 0; d < length; d++) Paint(end - dir * d, start + d * m - 2 * unit, start + d * m + depth, id);
+        }
+
+        private double PeakRow(Projection v)
+        {
+            var g = v.g;
+            int size = g.right - g.left;
+            double lower = Min(g.apex, v.shoulder) - 3 * unit;
+            double prefer = g.dormer ? g.apex - .51 * size : v.host.crest;
+            int lo = Max(v.host.crest, Round(g.apex - 1.55 * size));
+            double best = Max(lo, Min(lower, prefer)), strength = double.NegativeInfinity;
+            for (int y = lo; y < lower; y += unit)
+            {
+                double score = 0;
+                for (int side = 0; side < 2; side++)
+                {
+                    int x = side == 0 ? g.left : g.right;
+                    double sum = 0;
+                    for (double t = .1; t < .95; t += .04)
+                    {
+                        double a = v.center + (x - v.center) * t, b = y + (v.shoulder - y) * t;
+                        sum += Min(50, Contrast(Pixel(a, b - 2 * unit), Pixel(a, b + 2 * unit)));
+                    }
+                    score += sum / 22;
+                }
+                score -= Abs(y - prefer) / size * 18;
+                if (score > strength) { strength = score; best = y; }
+            }
+            return best;
+        }
+
+        private void PaintProjection(Projection v, List<Projection> all)
+        {
+            var g = v.g;
+            int cx = v.center, size = g.right - g.left;
+            double rear = v.rear;
+            foreach (var q in all)
+                if (q.host == v.host && q.window == v.window && Abs(q.g.apex - g.apex) < unit * 4 &&
+                    Abs(q.g.right - q.g.left - size) < size * .15) rear = Min(rear, q.rear);
+            // Resolve both ends on the supporting plane so the diagonal
+            // valley has the same height on the host and the projection.
+            var host = planes[v.host.frontId];
+            double z = host.At(cx, rear), toe = host.At(cx, v.shoulder);
+            int wall = v.window ? Plane(Kind.Wall, cx, g.apex, z, 0, -1) : 0;
+            double edge = v.host.edge, drop = g.lip - g.apex;
+            double sill = Min(edge, g.lip + Min(size * .26, Max(0, edge - g.apex) * .4));
+            foreach (int end in new[] { g.left, g.right })
+            {
+                int dist = end - cx;
+                if (dist == 0) continue;
+                int id = Plane(Kind.Side, cx, 0, z, -(z - toe) / dist, 0, true);
+                int inner = end == g.left ? g.behind.right : g.mate.left;
+                int overlap = (inner - end) * Sign(-dist);
+                int inset = !v.window && overlap > 6 * unit && overlap < Abs(dist) * .68 ? overlap : 0;
+                for (int x = Min(end, cx); x <= Max(end, cx); x++)
+                {
+                    double t = (double)(x - cx) / dist, pos = t * Abs(dist), corner = Abs(dist) - inset;
+                    double a = pos <= corner ? rear + (v.shoulder - rear) * pos / corner :
+                        v.shoulder + (pos - corner) * drop / Abs(dist);
+                    double b = g.apex + drop * t;
+                    if (v.window) Paint(x, b, sill, wall);
+                    else if (b < edge) Paint(x, b, edge, walls[x]);
+                    Paint(x, Min(a, b), b, id);
+                }
+            }
+        }
+
+        private void PaintCross(CrossRoof c)
+        {
+            var g = c.gable;
+            int cx = g.x;
+            int front = Plane(Kind.Front, cx, c.y, c.Peak, 0, -c.FrontSlope, true);
+            int rear = Plane(Kind.Rear, cx, c.y, c.Peak, 0, c.RearSlope, true);
+            foreach (var f in faces)
+            {
+                if (f.crossing != c || f.slope != 0) continue;
+                for (int x = f.left; x <= f.right; x++)
+                {
+                    Paint(x, c.rear, c.y, rear);
+                    Paint(x, c.y, c.front, front);
+                }
+            }
+            foreach (int end in new[] { g.left, g.right })
+            {
+                int id = Plane(Kind.Side, cx, 0, c.Peak, Sign(cx - end) * c.SideSlope, 0);
+                for (int x = Min(end, cx); x <= Max(end, cx); x++)
+                {
+                    double t = (double)(x - cx) / (end - cx);
+                    Paint(x, image.First[x], g.apex + (g.lip - g.apex) * t, id);
+                    Paint(x, c.y + (c.rear - c.y) * t, c.y, rear);
+                    Paint(x, c.y, c.y + (c.front - c.y) * t, front);
+                }
+            }
+        }
+
+        private void PaintGable(Projection v, int dir, List<Deck> decks, List<Projection> all)
+        {
+            var g = v.g;
+            int end = dir == 1 ? g.left : g.right, cx = v.center;
+            var wing = decks.Find(p => Abs((dir == 1 ? p.right : p.left) - end) < .21 * width &&
+                p.edge < g.lip + .17 * span && p.edge > g.apex - .26 * span && p.back > image.First[cx] + .05 * span);
+            int edge = wing == null ? end : dir == 1 ? wing.right : wing.left;
+            bool joins = wing != null && (cx - edge) * dir > width * .09;
+            bool inside = joins && (edge - end) * dir > 3 * unit;
+            bool chain = joins && (end - edge) * dir > 3 * unit && faces.Exists(f => f.slope * dir < -.18 &&
+                Abs((dir == 1 ? f.left : f.right) - edge) <= 3 * unit && Abs((dir == 1 ? f.right : f.left) - end) <= 3 * unit);
+            if (chain) end = edge + dir;
+            if (end == cx) return;
+            double height = (chain ? wing.edge : g.lip) - g.apex;
+            double slope = height / Abs(cx - end);
+            int id = Plane(Kind.Side, cx, 0, Middle(bases, g.left, g.right) - g.apex, slope * dir, 0);
+            int tip = cx, shoulder = edge, fore = 0, rear = 0;
+            double row = 0;
+            if (joins && !inside)
+            {
+                if (!SideTip(wing.left, wing.right, wing.edge, dir, wing.back, cx, out tip, out row, true))
+                { tip = cx; row = wing.crest; }
+                if (row < wing.edge - 3 * unit)
+                {
+                    while (Abs(edge - shoulder) < wing.right - wing.left && image.First[shoulder] < wing.back - unit)
+                        shoulder -= dir;
+                    double high = planes[id].At(tip, 0);
+                    fore = Plane(Kind.Front, tip, row, high, 0, -slope * Abs(tip - edge) / (wing.edge - row), true);
+                    rear = Plane(Kind.Rear, tip, row, high, 0, slope * Abs(tip - shoulder) / Max(1, row - wing.back), true);
+                    int mid = Clamp(Round((wing.edge + wing.crest) * .5), 0, image.H - 1);
+                    for (int x = wing.left; x <= wing.right; x++)
+                    {
+                        if (planes[owner[mid * image.W + x]].kind == Kind.Side) continue;
+                        Paint(x, wing.back, row, rear);
+                        Paint(x, row, wing.edge, fore);
+                    }
+                }
+            }
+            var above = all.Find(q => q != v && Abs(q.center - cx) < unit * 5 && q.g.lip < g.apex);
+            int gap = 0;
+            if (above != null)
+            {
+                samples.Clear();
+                for (int x = cx - 3 * unit; x <= cx + 3 * unit; x++)
+                    samples.Add(x < image.Left || x > image.Right ? 0 :
+                        columns[x].Find(q => q.face.pair?.left == g.left)?.start ?? 0);
+                gap = Median(samples);
+            }
+            for (int x = Min(end, cx); x <= Max(end, cx); x++)
+            {
+                double t = (double)(x - cx) / (end - cx), start = image.First[x];
+                if (above != null && x >= above.g.left && x <= above.g.right && gap > above.g.apex)
+                    start = gap + Abs(x - cx) * slope;
+                if (inside && dir * (edge - x) >= 0)
+                {
+                    if (wing.crest > image.First[x] + 2 * unit) Paint(x, image.First[x], wing.crest, id);
+                    start = wing.edge + (edge - x) * dir * slope;
+                }
+                Paint(x, start, g.apex + height * t, id);
+                if (fore == 0 || dir * (tip - x) < 0) continue;
+                int d = Abs(x - tip);
+                double far = row + (wing.back - row) * d / Max(1, Abs(tip - shoulder));
+                double near = row + (wing.edge - row) * d / Max(1, Abs(tip - edge));
+                if (row > wing.back + 2 * unit) Paint(x, far, row, rear);
+                Paint(x, row, near, fore);
+            }
+        }
+
+        private void WriteSurfaces(SpriteVolume.Sample[] data, float thickness)
+        {
+            // Keep the raster boundaries (including holes) directly. The Unity
+            // preview and caster both consume texels, not vector paths.
+            Transverse = planes.Exists(p => p.wing) ? new bool[data.Length] : null;
+            int w = image.W;
+            for (int x = image.Left; x <= image.Right; x++)
+            {
+                float rear = float.PositiveInfinity;
+                for (int y = image.First[x]; y <= image.Last[x]; y++)
+                {
+                    int i = y * w + x, id = owner[i];
+                    if (id == 0) { rear = float.PositiveInfinity; continue; }
+                    var p = planes[id];
+                    ref var s = ref data[i];
+                    s.normal = p.normal;
+                    s.z = (float)Max(0, p.At(x, y));
+                    s.front = y - bottom + s.z;
+                    if (Transverse != null) Transverse[i] = p.wing;
+                    // Fill the hidden wall volume only within this connected
+                    // column. Never extrude a peak across an adjacent slope.
+                    rear = Min(rear, s.front);
+                    s.back = p.kind == Kind.Wall ? s.front - (s.front - rear) * thickness : s.front;
+                    if (y > 0 && owner[i - w] == id) s.back = Min(s.back, data[i - w].front);
+                    if (x == 0 || x == w - 1 || y == 0 || y == image.H - 1 ||
+                        owner[i - 1] != id || owner[i + 1] != id || owner[i - w] != id || owner[i + w] != id)
+                        Edges[i] = p.kind == Kind.Wall ? (byte)1 : (byte)3;
+                }
+            }
+        }
+    }
+}

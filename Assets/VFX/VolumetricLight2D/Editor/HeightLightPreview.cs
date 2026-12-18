@@ -47,6 +47,7 @@ namespace TidalResonance.Editor
         // stayed unchanged. Keep at most one scan's automatic fits.
         private Dictionary<Object, SpriteVolume> roofs = new Dictionary<Object, SpriteVolume>();
         private float lastThickness, lastRidge;
+        private bool lastSurfaces;
         private Material material;
         private RenderTexture surfaces, normals;
         private readonly RenderBuffer[] targets = new RenderBuffer[2];
@@ -202,7 +203,7 @@ namespace TidalResonance.Editor
             EditorGUI.BeginChangeCheck();
             thickness = EditorGUILayout.Slider("体积厚度", thickness, 0, 1.6f);
             ridge = EditorGUILayout.Slider("屋脊增高比例", ridge, .05f, .55f);
-            if (LightStructure.HasProfiles) LightStructure.DrawRoofMode();
+            LightStructure.DrawRoofMode(LightStructure.HasProfiles);
             if (EditorGUI.EndChangeCheck()) Refresh();
             LightStructure.DrawBuildingDetail();
             EditorGUI.BeginChangeCheck();
@@ -417,7 +418,8 @@ namespace TidalResonance.Editor
             volumes.Clear();
             var previous = roofs;
             roofs = new Dictionary<Object, SpriteVolume>();
-            if (lastThickness != thickness || lastRidge != ridge) previous.Clear();
+            if (lastThickness != thickness || lastRidge != ridge || lastSurfaces != LightStructure.UseSurfaces) previous.Clear();
+            lastSurfaces = LightStructure.UseSurfaces;
             lastThickness = thickness;
             lastRidge = ridge;
             skippedMaps = 0;

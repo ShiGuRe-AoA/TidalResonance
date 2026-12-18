@@ -8,7 +8,7 @@ namespace TidalResonance.Editor
     // Pixel-space solver shared by whole Tilemaps and Sprites. The input is an
     // upright silhouette, with y increasing towards the viewer. All auxiliary
     // tracks and measurements are discarded after the volume has been built.
-    internal sealed class RoofTrace
+    internal sealed partial class RoofTrace
     {
         private readonly RoofSilhouette image;
         private readonly int width, span, top, bottom, unit;
@@ -48,6 +48,7 @@ namespace TidalResonance.Editor
             internal int left, right;
             internal double slope, intercept, front;
             internal bool weak;
+            internal List<Strip> track;
             internal Gable pair;
             internal readonly List<double> anchors = new List<double>();
             internal double At(int x) => slope * x + intercept;
@@ -107,9 +108,11 @@ namespace TidalResonance.Editor
             Edges = new byte[a.Pixels.Length];
         }
 
-        internal void Build(SpriteVolume.Sample[] data, float thickness, float pitch)
+        internal int[] SurfaceIds => owner;
+
+        internal void Build(SpriteVolume.Sample[] data, float thickness, float pitch, bool partition = false)
         {
-            if (DemoFlatRoof.TryBuild(image, bottom, data, Contacts, Edges, thickness)) return;
+            if (!partition && DemoFlatRoof.TryBuild(image, bottom, data, Contacts, Edges, thickness)) return;
             var tracks = TraceBands();
             foreach (var track in tracks)
             {
@@ -117,7 +120,11 @@ namespace TidalResonance.Editor
                 var parts = new List<Face>();
                 Split(track, parts, 0, track.Count, 0);
                 JoinGables(parts);
-                foreach (var face in parts) AddPatches(face, track);
+                foreach (var face in parts)
+                {
+                    if (partition) face.track = track;
+                    AddPatches(face, track);
+                }
                 faces.AddRange(parts);
             }
             int datum = Supports();
@@ -127,6 +134,11 @@ namespace TidalResonance.Editor
             double rise = slope / (1 + slope);
             SolveDepth(datum, rise);
             FindValleys(pitch - .3f);
+            if (partition)
+            {
+                Partition(data, thickness, pitch - .3f);
+                return;
+            }
             FindSideValleys(pitch - .3f);
             Render(data, thickness, pitch - .3f, rise);
         }
@@ -667,18 +679,19 @@ namespace TidalResonance.Editor
         // Trace a pair of horizontal trim edges locally. A chimney can interrupt
         // the outer run, but both edges must continue INTO the slope and end
         // together, well before the main ridge. Ignore isolated tile seams.
-        private bool SideTip(Face wing, int dir, int rear, int ridge, out int tip, out double row)
+        private bool SideTip(int left, int right, double eave, int dir, int rear, int ridge,
+            out int tip, out double row, bool firstMatch = false)
         {
             tip = -1;
             row = 0;
-            int edge = dir > 0 ? wing.right : wing.left;
+            int edge = dir > 0 ? right : left;
             int run = Abs(ridge - edge);
             var bands = new List<(int y, int end, int weight)>();
             int best = 0;
-            for (int y = rear + unit; y < rear + (wing.intercept - rear) * .4; y++)
+            for (int y = rear + unit; y < image.H && y < rear + (eave - rear) * (firstMatch ? .42 : .4); y++)
             {
                 int support = 0, end = 0, inside = 0;
-                for (int d = wing.left - wing.right; d < run; d++)
+                for (int d = left - right; d < run; d++)
                 {
                     if (d - end > 2 * unit) break;
                     int i = y * image.W + edge + d * dir;
@@ -688,16 +701,17 @@ namespace TidalResonance.Editor
                     if (d <= 0) support++;
                     else { end = d; inside++; }
                 }
-                if (support < (wing.right - wing.left) * .45 || end < run * .22 ||
-                    end > run - 4 * unit || inside < end * .7) continue;
+                if (support < (right - left) * (firstMatch ? .42 : .45) || end < run * (firstMatch ? .2 : .22) ||
+                    end > run - 4 * unit || inside < end * (firstMatch ? .65 : .7)) continue;
                 int weight = support + inside;
                 foreach (var prev in bands)
                 {
-                    if (y - prev.y < unit || y - prev.y > unit * 4 || Abs(prev.end - end) > unit) continue;
+                    if (y - prev.y < unit || y - prev.y > (firstMatch ? unit * 5 - 1 : unit * 4) || Abs(prev.end - end) > unit) continue;
                     if (prev.weight + weight <= best) continue;
                     best = prev.weight + weight;
                     tip = edge + dir * Round((prev.end + end) * .5);
                     row = (prev.y + y) * .5;
+                    if (firstMatch) return true;
                 }
                 bands.Add((y, end, weight));
             }
@@ -744,7 +758,7 @@ namespace TidalResonance.Editor
                     var g = main.pair;
                     if (g == null || g.dormer || g.behind != null || (g.x - edge) * dir < width * .1 ||
                         image.First[g.x] >= rear - span * .08) continue;
-                    if (!SideTip(wing, dir, rear, g.x, out int tip, out double cy)) continue;
+                    if (!SideTip(wing.left, wing.right, wing.intercept, dir, rear, g.x, out int tip, out double cy)) continue;
                     int shoulder = edge;
                     while (Abs(edge - shoulder) < wing.right - wing.left && image.First[shoulder] < rear - unit)
                         shoulder -= dir;

@@ -23,10 +23,11 @@ namespace TidalResonance.Editor
         internal readonly int Root;
         internal readonly byte[] RoofEdges;
         internal readonly bool[] Transverse;
+        internal readonly int[] SurfaceIds;
         private readonly float[] trunkRadii;
 
         internal static SpriteVolume Create(RoofSilhouette image, LightShape shape, StructureLines saved,
-            float depth, float pitch)
+            float depth, float pitch, bool keepFaces = false)
         {
             if (saved != null && saved.shape == shape && (shape != LightShape.Roof || LightStructure.UseSavedRoofs))
                 return new SpriteVolume(image, saved, depth, pitch);
@@ -38,10 +39,11 @@ namespace TidalResonance.Editor
                 lines.ground.Add(new Vector2(0, contact));
                 lines.ground.Add(new Vector2(1, contact));
             }
-            return new SpriteVolume(image, lines, depth, pitch, shape == LightShape.Roof);
+            return new SpriteVolume(image, lines, depth, pitch, shape == LightShape.Roof, keepFaces);
         }
 
-        private SpriteVolume(RoofSilhouette image, StructureLines lines, float depth, float pitch, bool autoRoof = false)
+        private SpriteVolume(RoofSilhouette image, StructureLines lines, float depth, float pitch,
+            bool autoRoof = false, bool keepFaces = false)
         {
             Image = image;
             Root = image.Root;
@@ -51,7 +53,8 @@ namespace TidalResonance.Editor
             if (autoRoof)
             {
                 var trace = new RoofTrace(image);
-                trace.Build(Data, depth, pitch);
+                trace.Build(Data, depth, pitch, LightStructure.UseSurfaces);
+                if (keepFaces) SurfaceIds = trace.SurfaceIds;
                 Root = trace.Root;
                 ContactRows = trace.Contacts;
                 RoofEdges = trace.Edges;

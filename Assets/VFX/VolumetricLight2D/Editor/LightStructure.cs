@@ -98,6 +98,8 @@ namespace TidalResonance.Editor
         // Both windows switch together. Never rewrite a saved profile when
         // comparing it with automatic reconstruction.
         internal static bool UseSavedRoofs { get; private set; }
+        internal static bool UseSurfaces { get; private set; } = true;
+        private static readonly string[] RoofModes = { "原版檐线", "自动分面（HTML）" };
         internal static event Action RoofModeChanged;
 
         internal static float BuildingDetail { get; private set; } = .45f;
@@ -113,10 +115,12 @@ namespace TidalResonance.Editor
             DetailChanged?.Invoke();
         }
 
-        internal static void DrawRoofMode()
+        internal static void DrawRoofMode(bool hasProfile)
         {
-            bool saved = GUILayout.Toggle(UseSavedRoofs, "沿用已保存建筑配置");
-            if (saved == UseSavedRoofs) return;
+            bool surfaces = EditorGUILayout.Popup("建筑自动识别", UseSurfaces ? 1 : 0, RoofModes) == 1;
+            bool saved = hasProfile ? GUILayout.Toggle(UseSavedRoofs, "沿用已保存建筑配置") : UseSavedRoofs;
+            if (saved == UseSavedRoofs && surfaces == UseSurfaces) return;
+            UseSurfaces = surfaces;
             UseSavedRoofs = saved;
             RoofModeChanged?.Invoke();
         }

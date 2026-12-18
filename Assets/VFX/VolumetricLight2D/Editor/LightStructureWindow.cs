@@ -8,6 +8,7 @@ namespace TidalResonance.Editor
     {
         private static readonly string[] Types = { "建筑", "树冠", "岩石", "直立角色" };
         private static readonly string[] Channels = { "原画", "表面高度", "世界法线", "纵深" };
+        private static readonly string[] SurfaceChannels = { "原画", "表面高度", "世界法线", "纵深", "分面" };
         private bool showStructure = true;
         private static readonly Color[] Colors = { new Color(.2f,.65f,1), new Color(1,.28f,.23f),
             new Color(1,.78f,.2f), new Color(.35f,1,.65f) };
@@ -111,7 +112,8 @@ namespace TidalResonance.Editor
 
         private void Preview(LightShape shape)
         {
-            volume = SpriteVolume.Create(image, shape, saved, .85f, .3f);
+            volume = SpriteVolume.Create(image, shape, saved, .85f, .3f, keepFaces: true);
+            if (channel == 4 && volume.SurfaceIds == null) channel = 0;
             UpdateDebug();
         }
 
@@ -141,6 +143,24 @@ namespace TidalResonance.Editor
                 return;
             }
             var pixels = new Color32[volume.Data.Length];
+            if (channel == 4)
+            {
+                var palette = new System.Collections.Generic.Dictionary<int, Color>();
+                for (int i = 0; i < pixels.Length; i++)
+                {
+                    int id = volume.SurfaceIds[i];
+                    if (id == 0) continue;
+                    if (!palette.TryGetValue(id, out Color tint))
+                    {
+                        float angle = id * 2.4f;
+                        float Tone(float offset) => (140 + 78 * Mathf.Cos(angle + offset)) / 255;
+                        palette[id] = tint = new Color(Tone(0), Tone(2.09f), Tone(4.18f));
+                    }
+                    pixels[i] = Color.Lerp(image.Pixels[i], tint, .77f);
+                }
+                debug = Texture(pixels);
+                return;
+            }
             var slopes = channel == 2 ? volume.BuildingSlopes() : null;
             for (int i = 0; i < pixels.Length; i++)
             {
@@ -176,18 +196,20 @@ namespace TidalResonance.Editor
             EditorGUILayout.BeginHorizontal();
             int type = EditorGUILayout.Popup((int)volume.Lines.shape - 1, Types, GUILayout.Width(84));
             if (type != (int)volume.Lines.shape - 1) Preview((LightShape)(type + 1));
-            int mode = GUILayout.Toolbar(channel, Channels);
+            int mode = GUILayout.Toolbar(channel, volume.SurfaceIds == null ? Channels : SurfaceChannels);
             if (mode != channel) { channel = mode; UpdateDebug(); }
             EditorGUILayout.EndHorizontal();
 
-            if (saved?.shape == LightShape.Roof && volume.Lines.shape == LightShape.Roof)
-                LightStructure.DrawRoofMode();
+            if (volume.Lines.shape == LightShape.Roof)
+                LightStructure.DrawRoofMode(saved?.shape == LightShape.Roof);
             if (channel == 2 && volume.Lines.shape == LightShape.Roof) LightStructure.DrawBuildingDetail();
             string hint = volume.Lines == saved ? "已保存配置" : "自动估算";
-            bool flat = volume.RoofEdges != null && DemoFlatRoof.Matches(image);
+            bool surfaces = volume.SurfaceIds != null;
+            if (surfaces) hint = "自动分面";
+            bool flat = !surfaces && volume.RoofEdges != null && DemoFlatRoof.Matches(image);
             if (flat) hint = "平顶分层（临时素材）";
             if (volume.RoofEdges != null && channel == 0 && showStructure)
-                hint += flat ? "    ·    蓝檐 黄接地" : volume.Transverse != null
+                hint += surfaces ? "    ·    绿屋面 蓝立面 黄接地" : flat ? "    ·    蓝檐 黄接地" : volume.Transverse != null
                     ? "    ·    蓝檐 红脊 绿谷 黄接地" : "    ·    蓝檐 红脊 黄接地";
             if (channel == 3) hint += "    ·    黑远白近";
             EditorGUILayout.BeginHorizontal();
