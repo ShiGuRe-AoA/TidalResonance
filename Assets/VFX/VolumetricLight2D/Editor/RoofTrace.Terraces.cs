@@ -163,6 +163,20 @@ namespace TidalResonance.Editor
                     }
                 }
             }
+            // The tower hides the back of the lower deck in the sprite.
+            // Carry the same platform under it across the whole footprint.
+            if (levels.Count > 1)
+            {
+                var lower = levels[0];
+                var upper = levels[1];
+                double back = Max(image.First[upper.left - 1], image.First[upper.right + 1]) + lower.height - bottom;
+                for (int x = upper.left; x <= upper.right; x++)
+                {
+                    int i = lower.deck * image.W + x;
+                    if (planes[owner[i]].kind == Kind.Terrace)
+                        ExtendRoof(x, image.First[x], owner[i], back);
+                }
+            }
             return true;
         }
     }

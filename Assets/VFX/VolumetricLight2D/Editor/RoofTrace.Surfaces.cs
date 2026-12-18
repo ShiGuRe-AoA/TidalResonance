@@ -98,6 +98,8 @@ namespace TidalResonance.Editor
                 PaintChimneys();
             }
             WriteSurfaces(data, thickness);
+            foreach (var (index, back) in extensions)
+                data[index].back = Min(back, data[index].back);
             BuildCasterLimits(data);
             FindSurfaceEdges();
         }
@@ -199,6 +201,13 @@ namespace TidalResonance.Editor
                 if (f.pair != null || f.right - f.left < width * .035 || decks.Exists(d => d.members.Contains(f))) continue;
                 if (f.slope == 0 && projections.Exists(v => v.g.dormer && f.left >= v.g.left && f.right <= v.g.right)) continue;
                 int front = Middle(bases, f.left, f.right);
+                // A change in wall depth under a single roof must not split
+                // the plateau from either of its sloping shoulders.
+                foreach (var deck in decks)
+                    if (planes[deck.frontId].kind == Kind.Terrace &&
+                        (f.right == deck.left - 1 || f.left == deck.right + 1) &&
+                        Abs(f.At(f.slope < 0 ? f.right : f.left) - deck.edge) <= 3 * unit)
+                        front = deck.floor;
                 int id = f.slope != 0 ? Plane(Kind.Side, f.left, 0, front - f.At(f.left), -f.slope, 0)
                     : Plane(Kind.Front, 0, f.intercept, front - f.intercept, 0, -roofPitch);
                 int Upper(int l, int r)
@@ -216,7 +225,8 @@ namespace TidalResonance.Editor
                     if (f.At(x) - start >= 3 * unit) Paint(x, start, f.At(x), id);
                 }
             }
-            foreach (var p in decks) { Hip(p, 1); Hip(p, -1); }
+            foreach (var p in decks)
+                if (planes[p.frontId].kind != Kind.Terrace) { Hip(p, 1); Hip(p, -1); }
             foreach (var p in decks) { LeanTo(p, 1); LeanTo(p, -1); }
             foreach (var v in projections)
             {
@@ -238,7 +248,11 @@ namespace TidalResonance.Editor
                 {
                     var crossing = faces.Find(f => f.pair == g)?.crossing;
                     if (crossing != null) PaintCross(crossing);
-                    else { PaintGable(v, 1, decks, projections); PaintGable(v, -1, decks, projections); }
+                    else if (!PaintAttic(v, projections))
+                    {
+                        PaintGable(v, 1, decks, projections);
+                        PaintGable(v, -1, decks, projections);
+                    }
                 }
             }
         }
@@ -271,15 +285,21 @@ namespace TidalResonance.Editor
             }
             p.floor = Middle(bases, p.left, p.right);
             double z = p.floor - p.edge;
-            p.frontId = Plane(Kind.Front, 0, p.edge, z, 0, -roofPitch);
-            // Two outward-sloping ends on the same eave track bound one
-            // front slope. A repeated tile row within it is not a ridge.
-            if (p.back < p.crest &&
+            // A flat skyline and horizontal eave between two outward
+            // slopes describe a level deck. Ignore seams between tile rows.
+            if (p.members.All(f => f.track == p.members[0].track) &&
+                Abs(image.First[p.left] - p.back) <= 3 * unit && Abs(image.First[p.right] - p.back) <= 3 * unit &&
                 faces.Exists(f => f.track == p.members[0].track && f.right == p.left - 1 && f.slope < -.2 &&
                     Abs(f.At(f.right) - p.edge) <= 3 * unit) &&
-                faces.Exists(f => f.track == p.members[p.members.Count - 1].track && f.left == p.right + 1 &&
+                faces.Exists(f => f.track == p.members[0].track && f.left == p.right + 1 &&
                     f.slope > .2 && Abs(f.At(f.left) - p.edge) <= 3 * unit))
+            {
                 p.crest = p.back;
+                p.frontId = Plane(Kind.Terrace, 0, 0, z, 0, 0);
+                for (int x = p.left; x <= p.right; x++) Paint(x, p.back, p.edge, p.frontId);
+                return;
+            }
+            p.frontId = Plane(Kind.Front, 0, p.edge, z, 0, -roofPitch);
             int rear = Plane(Kind.Rear, 0, p.crest, z + roofPitch * (p.edge - p.crest), 0, roofPitch);
             for (int x = p.left; x <= p.right; x++)
             {
@@ -391,19 +411,38 @@ namespace TidalResonance.Editor
             {
                 int dist = end - cx;
                 if (dist == 0) continue;
-                int id = Plane(Kind.Side, cx, 0, z, -(z - toe) / dist, 0, true);
                 int inner = end == g.left ? g.behind.right : g.mate.left;
                 int overlap = (inner - end) * Sign(-dist);
                 int inset = !v.window && overlap > 6 * unit && overlap < Abs(dist) * .68 ? overlap : 0;
+                int corner = Abs(dist) - inset;
+                // The valley meets the main eave at the inside corner.
+                // Beyond it there may be a vertical strip of visible wall.
+                int step = 0, backing = 0;
+                if (inset > 0)
+                {
+                    samples.Clear();
+                    var face = faces.Find(f => f.pair == g && f.left <= end && f.right >= end);
+                    if (face != null)
+                        foreach (var s in face.track)
+                            if (Abs(s.x - end) < inset && s.start > edge && s.start < s.end)
+                                samples.Add(Round(s.start - edge - Abs(s.x - inner) * drop / Abs(dist)));
+                    if (samples.Count >= inset / 2)
+                        step = Clamp(Median(samples), 0, Round((g.apex + drop - edge) * .5));
+                    backing = Plane(Kind.Wall, 0, v.host.floor, 0, 0, -1);
+                }
+                int id = Plane(Kind.Side, cx, 0, z, -Sign(dist) * (z - toe) / corner, 0, true);
                 for (int x = Min(end, cx); x <= Max(end, cx); x++)
                 {
-                    double t = (double)(x - cx) / dist, pos = t * Abs(dist), corner = Abs(dist) - inset;
+                    double t = (double)(x - cx) / dist, pos = Abs(x - cx);
                     double a = pos <= corner ? rear + (v.shoulder - rear) * pos / corner :
-                        v.shoulder + (pos - corner) * drop / Abs(dist);
+                        v.shoulder + step + (pos - corner) * drop / Abs(dist);
+                    if (pos > corner) Paint(x, edge + 1, a - 1, backing);
                     double b = g.apex + drop * t;
                     if (v.window) Paint(x, b, sill, wall);
                     else if (b < edge) Paint(x, b, edge, walls[x]);
                     Paint(x, Min(a, b), b, id);
+                    if (pos > corner && step > 0)
+                        ExtendRoof(x, Round(a), id, v.host.floor - bottom);
                 }
             }
         }
@@ -433,6 +472,83 @@ namespace TidalResonance.Editor
                     Paint(x, c.y + (c.rear - c.y) * t, c.y, rear);
                     Paint(x, c.y, c.y + (c.front - c.y) * t, front);
                 }
+            }
+        }
+
+        // Stacked gables share a footprint. The upper facade meets the
+        // back edge of the visible lower slope, not the door's ground line.
+        private bool PaintAttic(Projection upper, List<Projection> projections)
+        {
+            var g = upper.g;
+            var lower = projections.Find(p => p != upper && p.host == null &&
+                Abs(p.center - upper.center) < 5 * unit && p.g.apex > g.lip &&
+                p.g.left < g.left && p.g.right > g.right);
+            if (lower == null) return false;
+            var track = faces.Find(f => f.pair == g)?.track;
+            var support = faces.Find(f => f.pair == lower.g)?.track;
+            if (track == null || support == null) return false;
+            // A change of slope can split one end of the attic into two
+            // fits. Use the connected eave track to recover its full width.
+            int cx = lower.center, left = track[0].x, right = track[track.Count - 1].x;
+            if (left <= lower.g.left || right >= lower.g.right || left >= cx - unit || right <= cx + unit ||
+                Abs(left + right - 2 * cx) > 5 * unit) return false;
+            samples.Clear();
+            foreach (var t in support)
+                if (Abs(t.x - cx) <= 3 * unit && t.start > g.lip) samples.Add(t.start);
+            if (samples.Count == 0) return false;
+            int join = Median(samples);
+            int row = Round(lower.g.apex) - 2 * unit;
+            if (row >= image.H || join >= row) return false;
+            int leftPlane = owner[row * image.W + cx - unit], rightPlane = owner[row * image.W + cx + unit];
+            if (planes[leftPlane].kind != Kind.Side || planes[rightPlane].kind != Kind.Side) return false;
+            double foot = join + planes[rightPlane].At(cx, join);
+
+            // Recover the hidden part of the supporting roof from the two
+            // visible shoulders. Reject unequal depths (a real setback).
+            double Rear(int x)
+            {
+                int y = image.First[x];
+                if (y >= image.H) return double.PositiveInfinity;
+                return y + planes[owner[y * image.W + x]].At(x, y) - bottom;
+            }
+            double a = Rear(left - 1), b = Rear(right + 1);
+            if (Abs(a - b) > 4 * unit || Max(a, b) >= foot - bottom) return false;
+            samples.Clear();
+            foreach (var t in track) samples.Add(t.end - t.start);
+            double run = Median(samples);
+            double apex = image.First[cx] + run;
+            if (apex >= join || Max(image.First[left], image.First[right]) + run >= foot) return false;
+            int wall = Plane(Kind.Wall, 0, foot, 0, 0, -1);
+            for (int dir = -1; dir <= 1; dir += 2)
+            {
+                int end = dir < 0 ? left : right;
+                double pitch = (image.First[end] - image.First[cx]) / (double)(end - cx);
+                int roof = Plane(Kind.Side, cx, 0, foot - apex, -pitch, 0);
+                int main = dir < 0 ? leftPlane : rightPlane;
+                for (int x = dir < 0 ? cx - 1 : cx; x != end + dir; x += dir)
+                {
+                    int seam = Round(foot - planes[main].At(x, 0));
+                    int eave = Round(apex + pitch * (x - cx));
+                    Paint(x, image.First[x], eave, roof);
+                    Paint(x, eave + 1, seam - 1, wall);
+                    ExtendRoof(x, seam, main, (a + b) * .5);
+                }
+            }
+            return true;
+        }
+
+        // Record the first visible texel of a supporting plane. Only its
+        // caster spans the covered area. Keep the visible receiver in place.
+        private readonly List<(int index, float back)> extensions = new List<(int, float)>();
+
+        private void ExtendRoof(int x, int start, int id, double back)
+        {
+            for (int y = Max(0, start); y <= image.Last[x]; y++)
+            {
+                int i = y * image.W + x;
+                if (owner[i] != id) continue;
+                extensions.Add((i, (float)back));
+                break;
             }
         }
 
