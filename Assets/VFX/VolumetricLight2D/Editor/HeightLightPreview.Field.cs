@@ -35,7 +35,7 @@ namespace TidalResonance.Editor
         }
 
         private float Gain(Proxy obj) =>
-            heightScale * (obj.selected ? selectionScale : 1) * obj.volume.Lines.height;
+            heightScale * (obj.selected ? selectionScale : 1);
 
         private static Rect Footprint(Proxy obj)
         {

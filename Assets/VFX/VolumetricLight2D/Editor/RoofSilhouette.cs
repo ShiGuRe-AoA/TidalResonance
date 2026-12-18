@@ -12,7 +12,6 @@ namespace TidalResonance.Editor
         internal readonly int W, H, Left, Right, Top, Root, Crown, Span;
         internal readonly int[] First, Last, RowLeft, RowRight;
         internal readonly Color32[] Pixels;
-        internal string SpriteKey { get; private set; }
         internal int Width => Right - Left + 1;
 
         internal RoofSilhouette(int w, int h, Color32[] pixels)
@@ -160,8 +159,6 @@ namespace TidalResonance.Editor
                         (pixels[i], pixels[k]) = (pixels[k], pixels[i]);
                     }
                 var image = new RoofSilhouette(w, h, pixels);
-                // Only an upright, single Sprite has an unambiguous source-pixel layout.
-                if (source && !instance) image.SpriteKey = LightStructure.Key(source);
                 return image.Root >= 0 ? image : null;
             }
             finally

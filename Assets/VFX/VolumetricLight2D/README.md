@@ -30,8 +30,9 @@ git log --oneline -- Assets/VFX/VolumetricLight2D Assets/Editor/HeightLightPrevi
 
 ## 正式建筑换图时
 
-1. 在 `Tools/Tidal Resonance/光影结构线` 选择新 Sprite，检查屋脊、屋檐、墙面和接地线，保存为自己的 `Editor/Profiles/sprite_*.asset`。同一 Sprite 的实例可复用。
-2. 逐项核对 `Editor/Profiles/map_*.asset`。配置按整栋瓦片图案匹配，Root 只是选择入口。同一图案可能有多个实例。确认演示对象全部停用后再单独处理对应配置和配套的 `.meta`。
-3. 核对 `Editor/HeightLightPreview.cs` 的 `Classify` 中 `Building*`、`Hospital`、`NoodleStore`、`CapsHouse`、`Wine`、`Seller` 等场景名称。用新图复测 `Editor/RoofTrace.cs` 的瓦片颜色和双坡识别。保留 Sprite 也依赖的计算。
-4. 若后续完全停用建筑 Tilemap，再复查 `RoofSilhouette.MapBounds`、`CellMatrix`、`Capture` 的拼图分支、`LightStructure.Key(Tilemap)`，以及两个窗口里的 Tilemap 选择和扫描。地形、水面等其他 Tilemap 不在本次替换范围内。
-5. 在光影预览里对照世界法线、表面受光和仅投影。左右换光应交换坡面明暗，墙面应单独受光，缩放实例后投影应保持接地。重开编辑器确认新配置能重载。
+两个预览窗口共用自动分面算法。旧版棱线识别和建筑配置读取已移除，预览不再依赖 `Editor/Profiles`。
+
+1. 在 `Tools/Tidal Resonance/光影结构线` 选择新 Sprite 或单个建筑 Tilemap。将形状设为「建筑」，检查分面、表面高度、世界法线和接地线。
+2. 核对 `Editor/HeightLightPreview.cs` 的 `Classify` 与 `Editor/LightStructure.cs` 的 `IsDemoBuilding`。新素材需要匹配场景分类规则，也可以选中对象后指定形状。用新图复测自动分面的屋檐、屋谷和烟囱。
+3. 若后续停用建筑 Tilemap，再复查 `RoofSilhouette.MapBounds`、`CellMatrix`、`Capture` 的拼图分支，以及两个窗口里的 Tilemap 选择和扫描。地形、水面等其他 Tilemap 不在本次替换范围内。
+4. 在光影预览里对照世界法线、表面受光和仅投影。左右换光应交换坡面明暗，墙面应单独受光，缩放实例后投影应保持接地。

@@ -16,7 +16,7 @@ namespace TidalResonance.Editor
         }
 
         internal readonly RoofSilhouette Image;
-        internal readonly StructureLines Lines;
+        internal readonly LightShape Shape;
         internal readonly Sample[] Data;
         internal float Peak, MinDepth, MaxDepth;
         internal readonly int[] ContactRows;
@@ -27,34 +27,16 @@ namespace TidalResonance.Editor
         internal readonly RoofTrace.CasterLimit[] CasterLimits;
         private readonly float[] trunkRadii;
 
-        internal static SpriteVolume Create(RoofSilhouette image, LightShape shape, StructureLines saved,
-            float depth, float pitch, bool keepFaces = false)
-        {
-            if (saved != null && saved.shape == shape && (shape != LightShape.Roof || LightStructure.UseSavedRoofs))
-                return new SpriteVolume(image, saved, depth, pitch);
-
-            var lines = new StructureLines { shape = shape };
-            if (shape != LightShape.Roof)
-            {
-                float contact = (image.Root + .5f) / image.H;
-                lines.ground.Add(new Vector2(0, contact));
-                lines.ground.Add(new Vector2(1, contact));
-            }
-            return new SpriteVolume(image, lines, depth, pitch, shape == LightShape.Roof, keepFaces);
-        }
-
-        private SpriteVolume(RoofSilhouette image, StructureLines lines, float depth, float pitch,
-            bool autoRoof = false, bool keepFaces = false)
+        internal SpriteVolume(RoofSilhouette image, LightShape shape, float depth, float pitch, bool keepFaces = false)
         {
             Image = image;
             Root = image.Root;
-            Lines = lines;
+            Shape = shape;
             Data = new Sample[image.W * image.H];
-            depth *= lines.thickness;
-            if (autoRoof)
+            if (shape == LightShape.Roof)
             {
                 var trace = new RoofTrace(image);
-                trace.Build(Data, depth, pitch, LightStructure.UseSurfaces);
+                trace.Build(Data, depth, pitch);
                 if (keepFaces) SurfaceIds = trace.SurfaceIds;
                 CasterLimits = trace.CasterLimits;
                 Root = trace.Root;
@@ -62,21 +44,15 @@ namespace TidalResonance.Editor
                 RoofEdges = trace.Edges;
                 Transverse = trace.Transverse;
             }
-            else if (lines.shape == LightShape.Roof)
-            {
-                ContactRows = FindContacts(image);
-                Building(depth, pitch);
-                if (lines.levels != null && lines.levels.Count > 0) ApplyLevels();
-            }
             else
             {
-                if (lines.shape == LightShape.Tree) trunkRadii = TraceTrunk(image);
+                if (shape == LightShape.Tree) trunkRadii = TraceTrunk(image);
                 var distance = Rounded(depth);
-                if (lines.shape == LightShape.Tree) TreeNormals(distance, depth);
+                if (shape == LightShape.Tree) TreeNormals(distance, depth);
                 else
                 {
                     Normals();
-                    if (lines.shape == LightShape.Rock) RockFaces();
+                    if (shape == LightShape.Rock) RockFaces();
                 }
             }
             foreach (var s in Data)
@@ -92,7 +68,7 @@ namespace TidalResonance.Editor
 
         internal Vector2[] BuildingSlopes()
         {
-            if (Lines.shape != LightShape.Roof) return null;
+            if (Shape != LightShape.Roof) return null;
             if (buildingSlopes != null) return buildingSlopes;
 
             int w = Image.W, h = Image.H;
@@ -172,230 +148,6 @@ namespace TidalResonance.Editor
                 slopes[i] = Vector2.ClampMagnitude(new Vector2(dx, dy) * .125f, .45f);
             }
             return buildingSlopes = slopes;
-        }
-
-        private struct Plane
-        {
-            internal float far, eave, top, setback, depth, slope, rise;
-        }
-
-        // A contact is a sustained part of the lower silhouette. A roof can
-        // extend past the walls, and a doorstep can sit in front of them.
-        // Keep individual source rows for the latter, never bridge open air.
-        private static int[] FindContacts(RoofSilhouette a)
-        {
-            var rows = new int[a.W];
-            Array.Fill(rows, -1);
-            int minWidth = Max(1, RoundToInt(a.Width * .015f));
-            int start = a.Left;
-            int limit = a.Root - Max(1, RoundToInt(a.Span * .2f));
-            for (int x = a.Left; x <= a.Right + 1; x++)
-            {
-                if (x <= a.Right && a.Last[x] >= limit && a.Last[x] >= 0 && a.Last[x] <= a.Root) continue;
-                if (x - start >= minWidth) Array.Copy(a.Last, start, rows, start, x - start);
-                start = x + 1;
-            }
-            return rows;
-        }
-
-        private void Building(float thickness, float pitch)
-        {
-            var a = Image;
-            // Ignore narrow overhangs when locating the wall plane. Steps
-            // at doors only change the bottom of the wall.
-            var floors = new List<int>();
-            for (int x = a.Left; x <= a.Right; x++) if (ContactRows[x] >= 0) floors.Add(ContactRows[x]);
-            floors.Sort();
-            int facade = floors.Count == 0 ? a.Root : floors[floors.Count / 2];
-            var planes = new List<Plane>();
-            bool transverse = Lines.roofs.Exists(b => b.rise > 0);
-            bool sharedBase = transverse && Lines.roofs[0].setback > 0;
-            var depths = new float[Lines.roofs.Count];
-            var faces = new int[depths.Length];
-            for (int k = 0; k < depths.Length; k++)
-            {
-                var b = Lines.roofs[k];
-                floors.Clear();
-                foreach (var v in b.knots) depths[k] = Max(depths[k], (v.z - v.y) * a.H);
-                for (int x = a.Left; x <= a.Right; x++)
-                    if (ContactRows[x] >= 0 && b.Sample((x + .5f) / a.W, out _, out _, out _)) floors.Add(ContactRows[x]);
-                floors.Sort();
-                faces[k] = floors.Count == 0 || sharedBase || b.setback > 0 || b.rise > 0
-                    ? facade : floors[floors.Count / 2];
-            }
-            for (int x = a.Left; x <= a.Right; x++)
-            {
-                if (a.Last[x] < 0) continue;
-                float u = (x + .5f) / a.W;
-                float offset = Lines.ground.Count == 0 ? 0 : Lines.Contact(u) * a.H - .5f - a.Root;
-                planes.Clear();
-                float face = facade + offset, nearest = -1;
-                for (int k = 0; k < depths.Length; k++)
-                {
-                    var b = Lines.roofs[k];
-                    if (!b.Sample(u, out float far, out float eave, out float slope)) continue;
-                    float setback = b.setback * a.H;
-                    if (eave > nearest) { nearest = eave; face = faces[k] + offset; }
-                    float bias = 0, gradient = 0;
-                    if (b.peak > 0 && b.peak < b.knots.Count - 1)
-                    {
-                        float center = b.knots[b.peak].x;
-                        float edge = u < center ? b.knots[0].x : b.knots[b.knots.Count - 1].x;
-                        float rise = (pitch - .3f) * a.Span * .25f;
-                        bias = rise * InverseLerp(edge, center, u);
-                        gradient = rise / ((center - edge) * a.W);
-                    }
-                    planes.Add(new Plane {
-                        far = far * a.H, eave = eave * a.H, setback = setback, depth = depths[k],
-                        top = Max(0, faces[k] + offset - setback - eave * a.H + bias),
-                        slope = slope * a.H / a.W - gradient,
-                        rise = b.rise * a.H
-                    });
-                }
-                // A gable can overlap the main slope above its eave.
-                // Cross roofs are authored back-to-front, unlike stacked gables.
-                if (!transverse) planes.Sort((p, q) => p.eave.CompareTo(q.eave));
-                // The old two-point ground line is an offset reference. Never
-                // lower an unsupported eave to its last visible texel.
-                float step = ContactRows[x] < 0 ? 0 : ContactRows[x] + offset - face;
-                for (int y = a.First[x]; y <= a.Last[x]; y++)
-                {
-                    int i = y * a.W + x;
-                    if (!a.Has(i)) continue;
-                    ref Sample s = ref Data[i];
-                    int j = 0;
-                    while (j + 1 < planes.Count && y >= planes[j + 1].far) j++;
-                    var roof = planes.Count > 0 ? planes[j] : new Plane { far = a.First[x], eave = a.First[x], top = Max(0, face - a.First[x]) };
-                    bool bottom = j + 1 >= planes.Count;
-                    float ledge = bottom && step != 0 ? step * Clamp01(1 - (face + step - y) / (1.5f * Abs(step))) : 0;
-                    if (transverse && planes.Count > 0)
-                    {
-                        // Keep the wall foot fixed when the ridge pitch changes.
-                        float floorRow = bottom && ContactRows[x] >= 0 ? face + ledge : roof.eave + roof.top;
-                        ProjectFacade(ref s, roof, y, a.Root, floorRow, thickness, pitch);
-                        continue;
-                    }
-                    float origin = face - a.Root - roof.setback * thickness;
-                    s.front = origin + ledge - Max(0, roof.eave - y) * thickness;
-                    s.back = Min(s.front, origin - roof.depth * thickness);
-                    if (y < roof.eave)
-                    {
-                        s.z = roof.top;
-                        s.normal = new Vector3(roof.slope, 0, 1).normalized;
-                    }
-                    else
-                    {
-                        float floor = bottom ? face + ledge : planes[j + 1].far;
-                        s.z = Lerp(roof.top, bottom ? 0 : planes[j + 1].top, InverseLerp(roof.eave, floor, y));
-                        s.normal = Vector3.down;
-                    }
-                }
-            }
-        }
-
-        private static void ProjectFacade(ref Sample s, Plane roof, int y, int root,
-            float floorRow, float thickness, float pitch)
-        {
-            // Recover the visible surface from y = root + front - z. The
-            // hidden thickness can then change without moving a window or wall.
-            float run = Max(1, roof.eave - roof.far);
-            float rise = Clamp(roof.rise + (pitch - .3f) * run, 0, run * .95f);
-            float slope = roof.rise > 0 ? rise / run : 0;
-            float eaveDepth = roof.eave + roof.top - root;
-            if (y >= roof.eave)
-            {
-                s.z = y >= floorRow ? 0 : Lerp(roof.top, 0, InverseLerp(roof.eave, floorRow, y));
-                s.normal = Vector3.down;
-            }
-            else if (roof.rise > 0)
-            {
-                // Front and rear pitches meet at the detected ridge.
-                float side = y < roof.far ? -1 : 1;
-                s.z = Max(0, roof.top + rise - Abs(y - roof.far) * slope);
-                s.normal = new Vector3(0, -side * slope, 1 - side * slope).normalized;
-            }
-            else
-            {
-                s.z = roof.top;
-                s.normal = new Vector3(roof.slope, 0, 1).normalized;
-            }
-            s.front = y - root + s.z;
-            s.back = Min(s.front, eaveDepth - roof.depth * thickness);
-        }
-
-        // In the oblique projection, row = root + depth - height.
-        // Store both corrections so varying the estimated roof thickness
-        // cannot move a hand-placed point away from its specified level.
-        private readonly struct Pin
-        {
-            internal readonly int row;
-            internal readonly float dz, depth;
-            internal Pin(int row, float dz = 0, float depth = 0)
-            {
-                this.row = row;
-                this.dz = dz;
-                this.depth = depth;
-            }
-        }
-
-        private void ApplyLevels()
-        {
-            var a = Image;
-            var pins = new List<Pin>();
-            var changed = new bool[Data.Length];
-            for (int x = a.Left; x <= a.Right; x++)
-            {
-                float u = (x + .5f) / a.W;
-                pins.Clear();
-                foreach (var group in Lines.levels)
-                foreach (var segment in group.segments)
-                {
-                    if (!segment.Covers(u)) continue;
-                    int y = segment.Row(a.H), i = y * a.W + x;
-                    if (!a.Has(i) || y >= a.Last[x]) continue;
-                    float z = group.height * a.H;
-                    pins.Add(new Pin(y, z - Data[i].z, y - a.Root + z - Data[i].front));
-                }
-                if (pins.Count == 0) continue;
-                pins.Sort((p, q) => p.row.CompareTo(q.row));
-
-                // Preserve unrelated roofs above the edited facade and the
-                // existing contact below it. If the line crosses a roof, move
-                // the slope as a unit instead of adding a single bright stripe.
-                int first = pins[0].row;
-                int roofStart = first;
-                int fixedRow = a.First[x];
-                foreach (var roof in Lines.roofs)
-                {
-                    if (!roof.Sample(u, out float far, out float eave, out _)) continue;
-                    int start = FloorToInt(far * a.H), end = CeilToInt(eave * a.H);
-                    if (start <= first && first < end) roofStart = Min(roofStart, start);
-                    if (end < first) fixedRow = Max(fixedRow, end);
-                }
-                var pin = pins[0];
-                if (fixedRow >= roofStart) fixedRow = a.First[x] - 1;
-                if (roofStart < first) pins.Insert(0, new Pin(roofStart, pin.dz, pin.depth));
-                if (fixedRow >= a.First[x] && fixedRow < roofStart) pins.Insert(0, new Pin(fixedRow));
-                pins.Add(new Pin(a.Last[x]));
-                int next = 1;
-                for (int y = Max(a.First[x], pins[0].row); y < a.Last[x]; y++)
-                {
-                    int i = y * a.W + x;
-                    if (!a.Has(i)) continue;
-                    while (next + 1 < pins.Count && pins[next].row < y) next++;
-                    var p = pins[next - 1];
-                    var q = pins[next];
-                    float t = InverseLerp(p.row, q.row, y);
-                    float dz = Lerp(p.dz, q.dz, t), depth = Lerp(p.depth, q.depth, t);
-                    if (Abs(dz) + Abs(depth) < .00001f) continue;
-                    ref Sample s = ref Data[i];
-                    s.z = Max(0, s.z + dz);
-                    s.front += depth;
-                    s.back += depth;
-                    changed[i] = true;
-                }
-            }
-            Normals(changed);
         }
 
         // Exact squared Euclidean distance transform. The extra transparent
@@ -486,11 +238,9 @@ namespace TidalResonance.Editor
             for (int i = 0; i < Data.Length; i++) peak = Max(peak, d[i]);
             int window = Max(1, RoundToInt(a.Span * .035f)), radius = Max(1, RoundToInt(a.Width * .14f));
             var smooth = new float[a.W];
-            var ground = new float[a.W];
             for (int x = a.Left; x <= a.Right; x++)
             {
-                ground[x] = Lines.Contact((x + .5f) / a.W) * a.H - .5f;
-                if (Lines.shape != LightShape.Rock) continue;
+                if (Shape != LightShape.Rock) continue;
                 float sum = 0, weight = 0;
                 for (int j = Max(0, x - radius); j <= Min(a.W - 1, x + radius); j++)
                 {
@@ -518,34 +268,33 @@ namespace TidalResonance.Editor
                     int i = y * a.W + x;
                     if (!a.Has(i)) continue;
                     ref Sample s = ref Data[i];
-                    float delta = ground[x] - a.Root;
-                    if (Lines.shape == LightShape.Rock)
+                    if (Shape == LightShape.Rock)
                     {
-                        float rise = Max(0, a.Last[x] + delta - y);
+                        float rise = Max(0, a.Last[x] - y);
                         float t = Clamp01(rise / Max(1, (a.Last[x] - a.First[x]) * .65f));
                         float bend = Clamp((smooth[x] - a.Last[x]) * SmoothStep(0, 1, t), -rise * .18f, rise * .18f);
                         float full = Max(1, smooth[x] - a.First[x]);
                         float v = Clamp01((rise + bend) / full), size = full * .36f * depth;
                         float run = size * v * (1 - .52f * Clamp01((d[i] - 1) / Max(1, peak - 1)));
-                        float local = a.Last[x] + delta - a.Root + bend;
+                        float local = a.Last[x] - a.Root + bend;
                         s.front = local - run;
                         s.back = local - size * (1 + Sqrt(1 - v * v));
                         s.z = Max(0, rise + bend - run);
                     }
                     else
                     {
-                        float rise = Max(0, ground[x] - y);
+                        float rise = Max(0, a.Root - y);
                         float size = Min(d[i], a.Width * .12f);
-                        if (Lines.shape == LightShape.Tree)
+                        if (Shape == LightShape.Tree)
                         {
                             float section = Sqrt(Max(0, width * width - (x - center) * (x - center)));
                             float trunk = TrunkRadius(i);
                             size = trunk > 0 ? trunk : Min(section * .38f + d[i] * .65f, a.Width * .31f);
                         }
                         size *= depth;
-                        s.front = delta + size * Clamp01(rise / Max(1, a.Span * .18f));
-                        s.back = delta - size;
-                        s.z = rise + s.front - delta;
+                        s.front = size * Clamp01(rise / Max(1, a.Span * .18f));
+                        s.back = -size;
+                        s.z = rise + s.front;
                     }
                 }
             }
@@ -694,20 +443,19 @@ namespace TidalResonance.Editor
 
         // Surface position = (x, -front, z). Only connected, opaque
         // neighbours contribute to the two tangents.
-        private void Normals(bool[] changed = null)
+        private void Normals()
         {
             int w = Image.W;
             for (int i = 0; i < Data.Length; i++)
             {
-                if (!Image.Has(i) || (changed != null && !changed[i])) continue;
+                if (!Image.Has(i)) continue;
                 float dx = 0, dy = 0, zx = 0, zy = 0, wx = 0, wy = 0;
                 for (int v = -1; v <= 1; v++)
                 for (int u = -1; u <= 1; u++)
                 {
                     int j = i + v * w + u, x = i % w + u;
                     if ((uint)x >= w || (uint)j >= Data.Length || !Image.Has(j)) continue;
-                    if (u < 1 && x + 1 < w && Image.Has(j + 1) &&
-                        (changed == null || Abs(Data[j + 1].front - Data[j].front) < 3))
+                    if (u < 1 && x + 1 < w && Image.Has(j + 1))
                     {
                         float k = v == 0 ? 2 : 1;
                         dx += k * (Data[j + 1].front - Data[j].front);

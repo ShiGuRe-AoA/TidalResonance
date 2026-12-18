@@ -47,7 +47,6 @@ namespace TidalResonance.Editor
         // stayed unchanged. Keep at most one scan's automatic fits.
         private Dictionary<Object, SpriteVolume> roofs = new Dictionary<Object, SpriteVolume>();
         private float lastThickness, lastRidge;
-        private bool lastSurfaces;
         private Material material;
         private RenderTexture surfaces, normals;
         private readonly RenderBuffer[] targets = new RenderBuffer[2];
@@ -105,7 +104,6 @@ namespace TidalResonance.Editor
             SceneView.duringSceneGui += DrawDebug;
             Camera.onPostRender += AfterCamera;
             RenderPipelineManager.endCameraRendering += AfterPipelineCamera;
-            LightStructure.RoofModeChanged += Refresh;
             LightStructure.DetailChanged += RefreshDetail;
             EditorApplication.hierarchyChanged += Refresh;
             EditorApplication.projectChanged += Refresh;
@@ -121,7 +119,6 @@ namespace TidalResonance.Editor
             SceneView.duringSceneGui -= DrawDebug;
             Camera.onPostRender -= AfterCamera;
             RenderPipelineManager.endCameraRendering -= AfterPipelineCamera;
-            LightStructure.RoofModeChanged -= Refresh;
             LightStructure.DetailChanged -= RefreshDetail;
             EditorApplication.hierarchyChanged -= Refresh;
             EditorApplication.projectChanged -= Refresh;
@@ -203,7 +200,6 @@ namespace TidalResonance.Editor
             EditorGUI.BeginChangeCheck();
             thickness = EditorGUILayout.Slider("体积厚度", thickness, 0, 1.6f);
             ridge = EditorGUILayout.Slider("屋脊增高比例", ridge, .05f, .55f);
-            LightStructure.DrawRoofMode(LightStructure.HasProfiles);
             if (EditorGUI.EndChangeCheck()) Refresh();
             LightStructure.DrawBuildingDetail();
             EditorGUI.BeginChangeCheck();
@@ -347,6 +343,7 @@ namespace TidalResonance.Editor
             if (sr && (!sr.sprite || sr.color.a < .2f || sr.drawMode != SpriteDrawMode.Simple)) return;
             string key = sr ? LightStructure.Key(sr.sprite) : null;
             var shape = requested == LightShape.Auto ? Classify(renderer, key) : requested;
+            if (shape == LightShape.Ignore) return;
             var map = sr ? null : renderer.GetComponent<Tilemap>();
             var b = renderer.bounds;
             bool mirror = false, transformed = false;
@@ -354,8 +351,6 @@ namespace TidalResonance.Editor
             {
                 var size = map.cellBounds.size;
                 if ((long)size.x * size.y * size.z > 100000) { skippedMaps++; return; }
-                key = LightStructure.Key(map, true);
-                if (shape == LightShape.Ignore && key == null) return;
                 if (!RoofSilhouette.MapBounds(map, out b)) return;
             }
             else
@@ -366,9 +361,6 @@ namespace TidalResonance.Editor
                 mirror = !transformed && (sr.flipX ^ (matrix.m00 < 0));
             }
             if (b.size.x < .0001f || b.size.y < .0001f) return;
-            var saved = LightStructure.Read(key);
-            if (saved != null && requested == LightShape.Auto) shape = saved.shape;
-            if (shape == LightShape.Ignore) return;
             SpriteVolume volume;
             if (!sr || transformed || !volumes.TryGetValue((sr.sprite, shape), out volume))
             {
@@ -379,9 +371,9 @@ namespace TidalResonance.Editor
                     : RoofSilhouette.Capture(map, b, material);
                 if (image == null) return;
                 Object source = sr && !transformed ? (Object)sr.sprite : renderer;
-                bool autoRoof = shape == LightShape.Roof && (transformed || saved?.shape != shape || !LightStructure.UseSavedRoofs);
+                bool autoRoof = shape == LightShape.Roof;
                 if (!autoRoof || !previous.TryGetValue(source, out volume) || !SameImage(image, volume.Image))
-                    volume = SpriteVolume.Create(image, shape, transformed ? null : saved, thickness, ridge);
+                    volume = new SpriteVolume(image, shape, thickness, ridge);
                 if (autoRoof) roofs[source] = volume;
                 if (sr && !transformed) volumes[(sr.sprite, shape)] = volume;
             }
@@ -418,8 +410,7 @@ namespace TidalResonance.Editor
             volumes.Clear();
             var previous = roofs;
             roofs = new Dictionary<Object, SpriteVolume>();
-            if (lastThickness != thickness || lastRidge != ridge || lastSurfaces != LightStructure.UseSurfaces) previous.Clear();
-            lastSurfaces = LightStructure.UseSurfaces;
+            if (lastThickness != thickness || lastRidge != ridge) previous.Clear();
             lastThickness = thickness;
             lastRidge = ridge;
             skippedMaps = 0;
@@ -479,7 +470,7 @@ namespace TidalResonance.Editor
                     // The visible trunk ends at the silhouette split, but its
                     // shadow caster continues inside the crown. Extend only
                     // the grounded top section, never the hanging leaves.
-                    if (row == a.Crown + 1 && volume.Lines.shape == LightShape.Tree && !leaves)
+                    if (row == a.Crown + 1 && volume.Shape == LightShape.Tree && !leaves)
                         height = Mathf.Lerp(height, volume.Peak, .25f);
                     float z = height * sy * gain + obj.lift;
                     // Roof halves use signed IDs. A filled facade belongs

@@ -623,7 +623,7 @@ namespace TidalResonance.Editor
             double row = 0;
             if (joins && !inside)
             {
-                if (!SideTip(wing.left, wing.right, wing.edge, dir, wing.back, cx, out tip, out row, true))
+                if (!SideTip(wing.left, wing.right, wing.edge, dir, wing.back, cx, out tip, out row))
                 { tip = cx; row = wing.crest; }
                 if (row < wing.edge - 3 * unit)
                 {
