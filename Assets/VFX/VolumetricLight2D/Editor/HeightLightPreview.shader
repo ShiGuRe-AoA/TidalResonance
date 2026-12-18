@@ -26,7 +26,10 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float2 _BlurAxis;
             static const int MaxRadius = 16;
 
-            float Occlusion(float4 segment, float ray, float softness, float2 ids, float3 ignored)
+            // Each additional 0.08 world units of dense foliage halves direct light.
+            static const float LeafHalfDistance = .08;
+
+            float2 Occlusion(float4 segment, float ray, float softness, float2 ids, float3 ignored)
             {
                 float solid = saturate((segment.r - ray) / softness);
                 if (segment.a > 0) solid = min(solid, saturate((ray - segment.a) / softness));
@@ -38,7 +41,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     if (any(ids.xxx == ignored)) solid = 0;
                     if (ids.y == ignored.x) leaves = 0;
                 }
-                return max(solid, leaves * .89);
+                return float2(solid, leaves);
             }
 
             // Normal alpha is 0 for other objects, 1/3 for a facade,
@@ -50,8 +53,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 return float3(id, attached ? -id : id, abs(id) + .5);
             }
 
-            // Return visibility and travel to the strongest blocker. For
-            // equally opaque hits prefer the nearest one to preserve contact.
+            // Solids keep the nearest strongest blocker. Foliage attenuates
+            // along the ray, using its mean distance for the penumbra.
             float2 Visibility(float2 start, float z, int budget, float3 ignored)
             {
                 float bias = 1.25 * _Field.w;
@@ -65,6 +68,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 int steps = clamp((int)ceil(reach / (.8 * _Field.w)), 1, budget);
                 float stride = reach / steps;
                 float2 hit = float2(1, 0);
+                float2 foliage = 0; // total coverage, coverage-weighted distance
                 [loop]
                 for (int s = 0; s < steps; ++s)
                 {
@@ -74,16 +78,29 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     float ray = z + _Sun.z * dist + bias;
                     float softness = max(_Field.w, dist * .042);
                     float2 ids = ignored.x != 0 ? tex2Dlod(_Owners, float4(uv, 0, 0)).rg : 0;
-                    float blocked = Occlusion(segment, ray, softness, ids, ignored);
+                    float2 blocked = Occlusion(segment, ray, softness, ids, ignored);
                     if (_Moving > 0)
                     {
                         float4 moving = tex2Dlod(_MovingHeight, float4(uv, 0, 0));
                         float2 other = ignored.x != 0 ? tex2Dlod(_MovingOwner, float4(uv, 0, 0)).rg : 0;
                         blocked = max(blocked, Occlusion(moving, ray, softness, other, ignored));
                     }
-                    float visibility = 1 - blocked;
+                    float visibility = 1 - blocked.x;
                     if (visibility < hit.x) hit = float2(visibility, dist);
-                    if (hit.x <= 0) break;
+                    if (hit.x <= 0) return hit;
+                    // Static and moving masks cover the same step. Count it once.
+                    foliage += blocked.y * float2(1, dist);
+                }
+                if (foliage.x > 0)
+                {
+                    // Stride is horizontal. Include the vertical travel so the
+                    // extinction depends on world length, not the sample count.
+                    float path = foliage.x * stride * sqrt(1 + _Sun.z * _Sun.z);
+                    float transmission = exp2(-path / LeafHalfDistance);
+                    float leafShadow = hit.x * (1 - transmission);
+                    float totalShadow = (1 - hit.x) + leafShadow;
+                    hit.y = lerp(hit.y, foliage.y / foliage.x, leafShadow / max(totalShadow, .000001));
+                    hit.x *= transmission;
                 }
                 return hit;
             }
