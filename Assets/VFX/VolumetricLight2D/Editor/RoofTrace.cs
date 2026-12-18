@@ -26,6 +26,8 @@ namespace TidalResonance.Editor
             internal int x, start, end;
         }
 
+        private const int SeamContrast = 17;
+
         private struct Seam
         {
             internal int left, right, row;
@@ -51,17 +53,21 @@ namespace TidalResonance.Editor
             internal double At(int x) => slope * x + intercept;
         }
 
-        // The two gable halves and their flanking eaves share a single
-        // intersection. Pixel rows increase towards the front of the house.
+        // A side ridge can stop on a slope before reaching the main ridge.
+        // Direction is +1 entering from the left, -1 from the right, 0 for a cross.
         private sealed class CrossRoof
         {
             internal Gable gable;
+            internal int direction;
+            internal double rearRun, frontRun;
             internal double x, y, rear, front, eaveZ, drop;
             internal double Peak => eaveZ + drop;
-            internal double RearSlope => drop / (y - rear);
+            internal double RearSlope => SideSlope * rearRun / (y - rear);
             internal double FrontSlope => drop / (front - y);
-            internal double SideSlope => drop / (x - gable.left);
-            internal double Fraction(int col) => Math.Min(1, Math.Abs(col - x) / (x - gable.left));
+            internal double SideSlope => drop / frontRun;
+            internal double Distance(int col) => direction == 0 ? Math.Abs(col - x) : (x - col) * direction;
+            internal double RearLine(double d) => y + (rear - y) * d / rearRun;
+            internal double FrontLine(double d) => y + (front - y) * d / frontRun;
         }
 
         private sealed class Patch
@@ -121,6 +127,7 @@ namespace TidalResonance.Editor
             double rise = slope / (1 + slope);
             SolveDepth(datum, rise);
             FindValleys(pitch - .3f);
+            FindSideValleys(pitch - .3f);
             Render(data, thickness, pitch - .3f, rise);
         }
 
@@ -392,7 +399,7 @@ namespace TidalResonance.Editor
                     var p = a.Pixels[i];
                     var q = a.Pixels[i - a.W];
                     double contrast = (Abs(p.r - q.r) + Abs(p.g - q.g) + Abs(p.b - q.b)) / 3.0;
-                    if (contrast < 17) continue;
+                    if (contrast < SeamContrast) continue;
                     length++;
                     l = Min(l, x);
                     r = x;
@@ -642,6 +649,7 @@ namespace TidalResonance.Editor
                         best = new CrossRoof
                         {
                             gable = g, x = cx, y = cy, rear = rear, front = front, eaveZ = eaveZ,
+                            rearRun = cx - g.left, frontRun = cx - g.left,
                             // Vary all four slopes together. Keep the eaves fixed
                             // and the front pitch below the depth reversal limit.
                             drop = Math.Min(drop * (1 + pitchDelta), (front - cy) * .94)
@@ -656,6 +664,108 @@ namespace TidalResonance.Editor
             }
         }
 
+        // Trace a pair of horizontal trim edges locally. A chimney can interrupt
+        // the outer run, but both edges must continue INTO the slope and end
+        // together, well before the main ridge. Ignore isolated tile seams.
+        private bool SideTip(Face wing, int dir, int rear, int ridge, out int tip, out double row)
+        {
+            tip = -1;
+            row = 0;
+            int edge = dir > 0 ? wing.right : wing.left;
+            int run = Abs(ridge - edge);
+            var bands = new List<(int y, int end, int weight)>();
+            int best = 0;
+            for (int y = rear + unit; y < rear + (wing.intercept - rear) * .4; y++)
+            {
+                int support = 0, end = 0, inside = 0;
+                for (int d = wing.left - wing.right; d < run; d++)
+                {
+                    if (d - end > 2 * unit) break;
+                    int i = y * image.W + edge + d * dir;
+                    if (!image.Has(i) || !image.Has(i - image.W)) continue;
+                    Color32 p = image.Pixels[i], q = image.Pixels[i - image.W];
+                    if (Abs(p.r - q.r) + Abs(p.g - q.g) + Abs(p.b - q.b) < 3 * SeamContrast) continue;
+                    if (d <= 0) support++;
+                    else { end = d; inside++; }
+                }
+                if (support < (wing.right - wing.left) * .45 || end < run * .22 ||
+                    end > run - 4 * unit || inside < end * .7) continue;
+                int weight = support + inside;
+                foreach (var prev in bands)
+                {
+                    if (y - prev.y < unit || y - prev.y > unit * 4 || Abs(prev.end - end) > unit) continue;
+                    if (prev.weight + weight <= best) continue;
+                    best = prev.weight + weight;
+                    tip = edge + dir * Round((prev.end + end) * .5);
+                    row = (prev.y + y) * .5;
+                }
+                bands.Add((y, end, weight));
+            }
+            return best > 0;
+        }
+
+        private void FindSideValleys(float pitchDelta)
+        {
+            var chain = new List<Face>();
+            var rows = new List<int>();
+            foreach (var wing in faces)
+            {
+                if (wing.crossing != null || wing.slope != 0 || wing.right - wing.left < width * .12) continue;
+                rows.Clear();
+                for (int col = wing.left; col <= wing.right; col++) rows.Add(image.First[col]);
+                int rear = Median(rows);
+                if (wing.intercept - rear < 8 * unit) continue;
+                for (int dir = 1; dir >= -1; dir -= 2)
+                {
+                    // The same gable can be split at a change of pitch. Walk
+                    // adjacent eave segments rather than requiring a direct pair.
+                    int edge = dir > 0 ? wing.right : wing.left, last = edge;
+                    chain.Clear();
+                    while (true)
+                    {
+                        Face next = null;
+                        foreach (var f in faces)
+                        {
+                            if (f.crossing != null || f.slope * dir >= -.18) continue;
+                            int start = dir > 0 ? f.left : f.right;
+                            if ((start - last) * dir <= 0 || Abs(start - last) > 3 * unit) continue;
+                            double expected = chain.Count == 0 ? wing.intercept : chain[chain.Count - 1].At(last);
+                            if (Math.Abs(f.At(start) - expected) > 5 * unit) continue;
+                            next = f;
+                            break;
+                        }
+                        if (next == null) break;
+                        chain.Add(next);
+                        last = dir > 0 ? next.right : next.left;
+                        if (next.pair != null) break;
+                    }
+                    if (chain.Count == 0) continue;
+                    var main = chain[chain.Count - 1];
+                    var g = main.pair;
+                    if (g == null || g.dormer || g.behind != null || (g.x - edge) * dir < width * .1 ||
+                        image.First[g.x] >= rear - span * .08) continue;
+                    if (!SideTip(wing, dir, rear, g.x, out int tip, out double cy)) continue;
+                    int shoulder = edge;
+                    while (Abs(edge - shoulder) < wing.right - wing.left && image.First[shoulder] < rear - unit)
+                        shoulder -= dir;
+                    double baseZ = chain[0].front - chain[0].At(edge + dir);
+                    double peak = main.front - g.apex + pitchDelta * (g.lip - g.apex);
+                    double slope = (peak - baseZ) / Abs(g.x - edge);
+                    double drop = slope * Abs(tip - edge);
+                    if (baseZ < slope * Abs(edge - shoulder) || drop <= unit ||
+                        drop >= (wing.intercept - cy) * .94) continue;
+                    wing.crossing = new CrossRoof
+                    {
+                        gable = g, direction = dir, x = tip, y = cy, rear = rear, front = wing.intercept,
+                        frontRun = Abs(tip - edge), rearRun = Abs(tip - shoulder), eaveZ = baseZ, drop = drop
+                    };
+                    foreach (var face in chain) face.crossing = wing.crossing;
+                    Transverse ??= new bool[image.Pixels.Length];
+                    break;
+                }
+            }
+        }
+
         private void MarkEdges(int x, Patch p)
         {
             var a = image;
@@ -665,15 +775,13 @@ namespace TidalResonance.Editor
             {
                 var c = f.crossing;
                 if (!p.hidden) Mark(p.end - 1, 1);
+                double d = c.Distance(x);
+                if (x == (c.direction == 0 ? Round(c.x) : c.gable.x))
+                    for (int row = p.start; row < p.end; row++) Mark(row, 2);
+                if (d < 0) return;
                 Mark(Round(c.y), 2);
-                if (g == c.gable)
-                {
-                    if (x == Round(c.x))
-                        for (int row = p.start; row < p.end; row++) Mark(row, 2);
-                    double t = c.Fraction(x);
-                    Mark(Round(c.y + (c.rear - c.y) * t), 3);
-                    Mark(Round(c.y + (c.front - c.y) * t), 3);
-                }
+                if (d <= c.rearRun) Mark(Round(c.RearLine(d)), 3);
+                if (d <= c.frontRun) Mark(Round(c.FrontLine(d)), 3);
                 return;
             }
             foreach (var s in seams)
@@ -732,7 +840,7 @@ namespace TidalResonance.Editor
                     if (q == null && patches.Count > 0 && patches[0].start - y < unit * 5) q = patches[0];
                     Vector3 n = Vector3.down;
                     var crossRoof = q?.face.crossing;
-                    bool wing = crossRoof != null && q.face.pair != crossRoof.gable;
+                    bool wing = crossRoof != null && q.face.slope == 0;
                     if (q != null && y < q.end)
                     {
                         var f = q.face;
@@ -740,11 +848,19 @@ namespace TidalResonance.Editor
                         if (crossRoof != null)
                         {
                             var c = crossRoof;
-                            double t = c.Fraction(x);
-                            wing |= y >= c.y + (c.rear - c.y) * t && y <= c.y + (c.front - c.y) * t;
+                            double distance = c.Distance(x);
+                            wing = distance >= 0 && (distance > c.rearRun || y >= c.RearLine(distance)) &&
+                                (distance > c.frontRun || y <= c.FrontLine(distance));
                             // For h(x,row) and depth = row + h, the world normal
                             // is proportional to (-hx, hrow, 1 + hrow).
-                            if (wing)
+                            if (wing && c.direction != 0 && y < c.rear)
+                            {
+                                // A chimney can rise above the rear outline.
+                                // Keep it upright instead of extending the steep
+                                // rear pitch down through the ground.
+                                z = c.Peak - c.SideSlope * c.rearRun + c.rear - y;
+                            }
+                            else if (wing)
                             {
                                 double gy = y < c.y ? c.RearSlope : -c.FrontSlope;
                                 z = c.Peak + gy * (y - c.y);
@@ -752,8 +868,9 @@ namespace TidalResonance.Editor
                             }
                             else
                             {
-                                z = c.Peak - c.SideSlope * Math.Abs(x - c.x);
-                                n = new Vector3((float)(x < c.x ? -c.SideSlope : c.SideSlope), 0, 1);
+                                z = c.Peak - c.SideSlope * distance;
+                                double ridgeX = c.direction == 0 ? c.x : c.gable.x;
+                                n = new Vector3((float)(x < ridgeX ? -c.SideSlope : c.SideSlope), 0, 1);
                             }
                         }
                         else if (f.slope == 0)
