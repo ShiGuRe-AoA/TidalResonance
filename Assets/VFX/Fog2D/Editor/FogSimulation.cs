@@ -9,7 +9,7 @@ namespace TidalResonance.Editor
         internal const string ShaderPath = "Assets/VFX/Fog2D/Editor/FogPreview.shader";
         private const float Padding = 2;
         private readonly Vector4[] boxes = new Vector4[FogRegion.MaxParts];
-        private Texture2D flow;
+        private Texture2D flow, mist;
         private Material material;
         private RenderTexture current, next;
         private Rect domain;
@@ -40,6 +40,8 @@ namespace TidalResonance.Editor
                 material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
                 flow = FogFlow.Create();
                 material.SetTexture("_Flow", flow);
+                mist = FogFlow.CreateMist();
+                material.SetTexture("_MistNoise", mist);
             }
 
             if (domain != area || !current || !next || !current.IsCreated() || !next.IsCreated())
@@ -68,9 +70,7 @@ namespace TidalResonance.Editor
 
         private static RenderTexture Buffer(int width, int height)
         {
-            var format = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf)
-                ? RenderTextureFormat.RGHalf : RenderTextureFormat.ARGBHalf;
-            return new RenderTexture(width, height, 0, format, RenderTextureReadWrite.Linear)
+            return new RenderTexture(width, height, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
             {
                 filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp,
                 hideFlags = HideFlags.HideAndDontSave, name = "Fog world history"
@@ -143,6 +143,7 @@ namespace TidalResonance.Editor
             Object.DestroyImmediate(next);
             Object.DestroyImmediate(material);
             Object.DestroyImmediate(flow);
+            Object.DestroyImmediate(mist);
         }
     }
 }

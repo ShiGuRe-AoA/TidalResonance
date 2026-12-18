@@ -4,6 +4,7 @@ Shader "Hidden/TidalResonance/FogPreview"
     {
         _MainTex ("Source", 2D) = "black" {}
         _Flow ("Periodic field", 2D) = "gray" {}
+        _MistNoise ("Dual-speed mist", 2D) = "gray" {}
         _Cloud ("World history", 2D) = "black" {}
     }
     SubShader
@@ -12,7 +13,7 @@ Shader "Hidden/TidalResonance/FogPreview"
         CGINCLUDE
         #include "UnityCG.cginc"
 
-        sampler2D _MainTex, _Flow, _Cloud;
+        sampler2D _MainTex, _Flow, _MistNoise, _Cloud;
         float4 _Domain, _Viewport;   // World XY origin and dimensions
         float4 _Parts[8];           // Centers and half sizes, same limit as FogRegion.MaxParts
         int _PartCount, _View;
@@ -54,18 +55,32 @@ Shader "Hidden/TidalResonance/FogPreview"
             return 1 - smoothstep(0, _Weather.w, sqrt(d2));
         }
 
-        // R carries moving structure. G carries local fog volume, including upstream replenishment.
+        float2 fastTravel(float2 delta)
+        {
+            return (2.9 * delta - .22 * float2(-delta.y, delta.x)) / float2(1.8, 1.7);
+        }
+
+        float structureAt(float2 layers)
+        {
+            return smoothstep(.26, .26 + 1.0/2.2, dot(layers, float2(.62, .38)));
+        }
+
+        // R/B carry slow and fast histories. G carries local fog volume.
         float4 Advect(v2f_img input) : SV_Target
         {
             float2 world = _Domain.xy + input.uv * _Domain.zw;
-            float2 v = _Wind.xy + 4.8 * _Mist.z * vortex(world);
+            float2 curl = 4.8 * _Mist.z * vortex(world);
+            float2 v = _Wind.xy + curl;
             float2 prev = input.uv - _Step * v / _Domain.zw;
+            float2 prevFast = input.uv - _Step * (fastTravel(_Wind.xy) + curl) / _Domain.zw;
             float2 history = tex2D(_MainTex, prev).rg;
-            float2 p = (world - _Wind.zw) / (10 * _Mist.x);
+            float historyFast = tex2D(_MainTex, prevFast).b;
+            // 16 base cells per tile, preserving the approximate old 2-unit cloud size.
+            float2 p = world / (32 * _Mist.x);
+            float2 travel = _Wind.zw / (32 * _Mist.x);
+            float slow = tex2D(_MistNoise, p - travel).r;
+            float fast = tex2D(_MistNoise, (p - fastTravel(travel)) * float2(1.8, 1.7)).r;
             float fine = 1 - smoothstep(.30, 1.65, _Mist.x);
-            float3 weights = lerp(float3(.58,.28,.14), float3(.43,.07,.005), fine*(1-_Mist.y));
-            float3 layers = float3(noiseAt(p), noiseAt(p*2.21 - .065*_Wind.zw), noiseAt(p*5.3 + .05*_Wind.wz));
-            float source = .5 + dot(weights, layers-.5);
 
             // The upstream strip lies outside the visible region, even at the transition boundary.
             float2 distanceIn = lerp(1-input.uv, input.uv, step(0,v)) * _Domain.zw;
@@ -73,7 +88,11 @@ Shader "Hidden/TidalResonance/FogPreview"
             float rate = dot(inlet,abs(v)) * 3;
             float renew = _Mist.y * lerp(.08, 1.15, fine);
             bool reset = _Seed > .5 || any(prev < 0) || any(prev > 1);
-            float structure = reset ? source : lerp(history.r, source, 1-exp(-_Step*(rate+renew)));
+            bool resetFast = _Seed > .5 || any(prevFast < 0) || any(prevFast > 1);
+            float refresh = 1-exp(-_Step*(rate+renew));
+            float2 layers = float2(reset ? slow : lerp(history.r, slow, refresh),
+                                   resetFast ? fast : lerp(historyFast, fast, refresh));
+            float structure = structureAt(layers);
 
             // Fixed damp patches and moving structure reach the onset threshold at different times.
             float2 site = world / (5 * _Weather.y);
@@ -85,7 +104,7 @@ Shader "Hidden/TidalResonance/FogPreview"
             float amount = reset ? (_Seed > .5 ? target : incoming) : lerp(history.g, incoming, 1-exp(-_Step*rate));
             float response = target > amount ? 1.6 : lerp(1.2,.32,_Weather.x);
             amount = lerp(amount, target, 1-exp(-_Step*response));
-            return float4(structure, amount, 0, 1);
+            return float4(layers.x, amount, layers.y, 1);
         }
 
         float4 Composite(v2f_img input) : SV_Target
@@ -96,9 +115,9 @@ Shader "Hidden/TidalResonance/FogPreview"
             if (_View == 3) return float4(mask.xxx, 1);
             if (mask <= 0) return _View == 0 ? tex2D(_MainTex, uv) : float4(0,0,0,1);
 
-            float2 cloud = tex2D(_Cloud, (world - _Domain.xy) / _Domain.zw).rg;
+            float3 cloud = tex2D(_Cloud, (world - _Domain.xy) / _Domain.zw).rgb;
             float mid = 1 - _Appearance.y;
-            float pattern = smoothstep(mid-_Appearance.z, mid+_Appearance.z, cloud.r);
+            float pattern = smoothstep(mid-_Appearance.z, mid+_Appearance.z, structureAt(cloud.rb));
             float fog = mask * _Appearance.x * pattern * cloud.g * smoothstep(0,.24,_Weather.x);
             if (_View == 1) return float4(fog.xxx, 1);
             float2 flow = vortex(world);
