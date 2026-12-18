@@ -1,22 +1,55 @@
-using System;
-using System.Collections.Generic;
 using UnityEngine;
 
 namespace TidalResonance.Characters
 {
     [DisallowMultipleComponent]
+    [RequireComponent(typeof(Rigidbody2D), typeof(NpcMotor), typeof(NpcSchedule))]
     public class NpcCharacterCore : MonoBehaviour
     {
         [SerializeField] private Character_SO configuration = null;
+        private NpcSchedule schedule;
+        private NpcMotor motor;
         private string registeredId;
-        private static readonly Dictionary<string, NpcCharacterCore> Characters =
-            new Dictionary<string, NpcCharacterCore>(StringComparer.Ordinal);
 
         public Character_SO Configuration => configuration;
         public string CharacterId => configuration != null ? configuration.CharacterId : string.Empty;
         public string DisplayName => configuration != null ? configuration.DisplayName : string.Empty;
 
-        public NpcSchedule Schedule => GetComponent<NpcSchedule>();
+        public NpcSchedule Schedule => schedule ? schedule : (schedule = GetComponent<NpcSchedule>());
+        public NpcMotor Motor => motor ? motor : (motor = GetComponent<NpcMotor>());
+        public virtual bool IsPlayerControlled => false;
+        public virtual float MoveSpeed => Motor.ConfiguredMaxSpeed;
+        public Vector2 Position => Motor.Position;
+        public Vector2 Velocity => Motor.Velocity;
+        public Vector2 Facing => Motor.Facing;
+
+        // Existing serialized instances may predate the required components.
+        protected virtual void Awake()
+        {
+            if (!Motor) motor = gameObject.AddComponent<NpcMotor>();
+            if (!Schedule) schedule = gameObject.AddComponent<NpcSchedule>();
+        }
+
+        // GameClock can be bootstrapped after the scene's OnEnable callbacks.
+        protected virtual void Start() => Schedule.Bind();
+
+        public void SetNpcMovement(Vector2 direction)
+        {
+            if (isActiveAndEnabled && !IsPlayerControlled)
+                SetMovement(direction);
+        }
+
+        protected void SetMovement(Vector2 direction) =>
+            Motor.SetVelocity(Vector2.ClampMagnitude(direction, 1f) * MoveSpeed);
+
+        protected void StopMoving()
+        {
+            if (Motor) Motor.Halt();
+        }
+
+        public bool TryInteract(NpcAction action) =>
+            isActiveAndEnabled && NpcInteractionTarget.TryInteract(this, action);
+
         public bool TryInject(NpcEvent definition, NpcEventSource source = NpcEventSource.External)
         {
             var schedule = Schedule;
@@ -26,45 +59,32 @@ namespace TidalResonance.Characters
         public bool TryInject(NpcEventData preset, NpcEventSource source = NpcEventSource.External) =>
             preset && TryInject(preset.definition, source);
 
+        public static NpcCharacterCore GetCharacter(string key) =>
+            CharacterRegistry.Instance.GetCharacter(key);
+
         public static bool TryGet(string id, out NpcCharacterCore character)
         {
-            character = null;
-            return !string.IsNullOrWhiteSpace(id) && Characters.TryGetValue(id, out character);
+            character = GetCharacter(id);
+            return character != null;
         }
 
         protected virtual void OnEnable()
         {
-            string characterId = CharacterId;
-            if (string.IsNullOrWhiteSpace(characterId))
+            if (!CharacterRegistry.Instance.TryRegister(this))
             {
-                Debug.LogError("A character needs a Character_SO configuration with a stable ID.", this);
                 enabled = false;
                 return;
             }
 
-            if (Characters.TryGetValue(characterId, out var existing) && existing != this)
-            {
-                Debug.LogError($"Duplicate character ID: {characterId}", this);
-                enabled = false;
-                return;
-            }
-
-            Characters[characterId] = this;
-            registeredId = characterId;
+            registeredId = CharacterId;
+            Schedule.Bind();
         }
 
         protected virtual void OnDisable()
         {
-            if (registeredId != null &&
-                Characters.TryGetValue(registeredId, out var registered) && registered == this)
-            {
-                Characters.Remove(registeredId);
-            }
-
+            StopMoving();
+            CharacterRegistry.Instance.Unregister(registeredId, this);
             registeredId = null;
         }
-
-        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-        private static void ClearRegistry() => Characters.Clear();
     }
 }

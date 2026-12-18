@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace TidalResonance.Characters
 {
-    [RequireComponent(typeof(Rigidbody2D))]
+    [RequireComponent(typeof(PlayerInputController))]
     public sealed class PlayerCharacterCore : NpcCharacterCore
     {
         [SerializeField] private PlayerInputController playerInput = null;
@@ -11,25 +11,18 @@ namespace TidalResonance.Characters
         [SerializeField] private bool startControlled = false;
         [SerializeField, Min(0f)] private float moveSpeed = 2.2f;
 
-        private Rigidbody2D body;
-        private Vector2 moveDirection;
-
         public static PlayerCharacterCore ActivePlayer { get; private set; }
-        public bool IsPlayerControlled => ActivePlayer == this;
-        public Vector2 Facing { get; private set; } = Vector2.down;
-        public float MoveSpeed => moveSpeed;
-        public Vector2 Position => body.position;
-        public Vector2 Velocity => body.velocity;
+        public override bool IsPlayerControlled => ActivePlayer == this;
+        public override float MoveSpeed => moveSpeed;
 
         public event Action<bool> ControlChanged;
         public event Action<Vector2> InteractionRequested;
 
-        private void Awake()
+        protected override void Awake()
         {
-            body = GetComponent<Rigidbody2D>();
-            if (!npcDriver) npcDriver = GetComponent<NpcSchedule>();
-            if (playerInput == null)
-                playerInput = GetComponent<PlayerInputController>();
+            base.Awake();
+            if (!playerInput) playerInput = GetComponent<PlayerInputController>();
+            if (!npcDriver) npcDriver = Schedule;
         }
 
         protected override void OnEnable()
@@ -50,11 +43,12 @@ namespace TidalResonance.Characters
             if (wasControlled)
                 ActivePlayer = null;
 
-            StopMoving();
             if (playerInput != null)
                 playerInput.enabled = false;
             if (npcDriver != null)
                 npcDriver.enabled = false;
+            if (Schedule && Schedule != npcDriver)
+                Schedule.enabled = false;
             base.OnDisable();
 
             if (wasControlled)
@@ -76,12 +70,6 @@ namespace TidalResonance.Characters
             ControlChanged?.Invoke(controlled);
         }
 
-        public void SetNpcMovement(Vector2 direction)
-        {
-            if (isActiveAndEnabled && !IsPlayerControlled)
-                SetMovement(direction);
-        }
-
         internal void ReadPlayerMovement(Vector2 direction)
         {
             if (IsPlayerControlled)
@@ -94,41 +82,13 @@ namespace TidalResonance.Characters
                 InteractionRequested?.Invoke(Facing);
         }
 
-        private void FixedUpdate()
-        {
-            body.velocity = moveDirection * moveSpeed;
-        }
-
-        private void SetMovement(Vector2 direction)
-        {
-            moveDirection = Vector2.ClampMagnitude(direction, 1f);
-            if (moveDirection.sqrMagnitude > 0f)
-                Facing = moveDirection.normalized;
-        }
-
         private void SetDrivers(bool controlled)
         {
-            if (controlled)
-            {
-                if (npcDriver != null)
-                    npcDriver.enabled = false;
-                if (playerInput != null)
-                    playerInput.enabled = true;
-            }
-            else
-            {
-                if (playerInput != null)
-                    playerInput.enabled = false;
-                if (npcDriver != null)
-                    npcDriver.enabled = true;
-            }
-        }
-
-        private void StopMoving()
-        {
-            moveDirection = Vector2.zero;
-            if (body != null)
-                body.velocity = Vector2.zero;
+            // A custom NPC driver replaces the built-in schedule, never runs alongside it.
+            if (!controlled && playerInput) playerInput.enabled = false;
+            if (npcDriver != Schedule) Schedule.enabled = false;
+            if (npcDriver) npcDriver.enabled = !controlled;
+            if (controlled && playerInput) playerInput.enabled = true;
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
