@@ -475,6 +475,12 @@ namespace TidalResonance.Editor
                     if (start < 0) start = 0;
                     if (end >= ny) end = ny - 1;
                     float height = limits == null ? s.z : limits[col].Height(s);
+                    bool leaves = volume.IsFoliage(j);
+                    // The visible trunk ends at the silhouette split, but its
+                    // shadow caster continues inside the crown. Extend only
+                    // the grounded top section, never the hanging leaves.
+                    if (row == a.Crown + 1 && volume.Lines.shape == LightShape.Tree && !leaves)
+                        height = Mathf.Lerp(height, volume.Peak, .25f);
                     float z = height * sy * gain + obj.lift;
                     // Roof halves use signed IDs. A filled facade belongs
                     // to both halves. The RGFloat owner map stores its half
@@ -485,7 +491,6 @@ namespace TidalResonance.Editor
                         if (limits != null && s.normal.z == 0) solidId += .5f;
                         else if (volume.Transverse[j]) solidId = -solidId;
                     }
-                    bool leaves = volume.IsFoliage(j);
                     float underside = Mathf.Max(obj.lift, z - (leaves ? pixelHeight : shell));
                     for (int y = start; y <= end; y++)
                     {
