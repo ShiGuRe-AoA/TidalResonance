@@ -40,6 +40,7 @@ namespace TidalResonance.Editor
         {
             public bool enabled;
             public int background;
+            public AnimationCurve difference;
             public List<Zone> zones = new List<Zone>();
             public float softness = .85f, ambient = .55f, fill = .25f;
             public Color scatter = new Color(.82f, .88f, 1);
@@ -136,6 +137,7 @@ namespace TidalResonance.Editor
                 else EditorGUILayout.HelpBox("添加对照区可直接比较晴天与阴天。放置后区域固定在地图上。", MessageType.Info);
                 if (EditorGUI.EndChangeCheck()) weatherDirty = true;
                 if (view == 8) EditorGUILayout.LabelField("黑色为晴天，白色为阴天，灰色为过渡。", EditorStyles.miniLabel);
+                DrawWeatherDifference();
                 editOvercast = EditorGUILayout.Foldout(editOvercast, "阴天光照参数", true);
                 if (editOvercast) DrawOvercastSettings();
                 EditorGUILayout.BeginHorizontal();
@@ -205,15 +207,10 @@ namespace TidalResonance.Editor
                 CloudKey k = cycling ? weather.keys[index] : weather.manual;
                 k.direct = EditorGUILayout.Slider("直射倍率", k.direct, 0, 1);
                 k.contrast = EditorGUILayout.Slider("光照对比度", k.contrast, 0, 1);
-                if (NightBlend >= 1)
-                    EditorGUILayout.LabelField("夜间环境色与散射", $"跟随晴天，强度为 {NightGain:P0}");
-                else
-                {
-                    k.density = EditorGUILayout.Slider("散射浓度", k.density, 0, 1);
-                    Color tint = EditorGUILayout.ColorField(EnvironmentLabel, k.tint, false, false, false);
-                    tint.a = EditorGUILayout.Slider("环境色强度", k.tint.a, 0, 1);
-                    k.tint = tint;
-                }
+                k.density = EditorGUILayout.Slider("散射浓度", k.density, 0, 1);
+                Color tint = EditorGUILayout.ColorField(EnvironmentLabel, k.tint, false, false, false);
+                tint.a = EditorGUILayout.Slider("环境色强度", k.tint.a, 0, 1);
+                k.tint = tint;
             }
             weather.softness = EditorGUILayout.Slider("投影柔化", weather.softness, 0, 1);
             weather.ambient = EditorGUILayout.Slider("环境亮度", weather.ambient, 0, 1);
@@ -320,7 +317,7 @@ namespace TidalResonance.Editor
             var b = weather.keys[(i + 1) % weather.keys.Length];
             float density = Mathf.Lerp(a.density, b.density, t);
             return new Sky(CurrentElevation, Mathf.Lerp(a.direct, b.direct, t),
-                Mathf.Lerp(density, CurrentDensity * NightGain, NightBlend),
+                density,
                 Mathf.Lerp(a.contrast, b.contrast, t),
                 Color.Lerp(a.tint, b.tint, t));
         }
@@ -328,23 +325,71 @@ namespace TidalResonance.Editor
         private static Color AmbientGain(Color tint) => Color.Lerp(Color.white,
             QualitySettings.activeColorSpace == ColorSpace.Linear ? tint.linear : tint, tint.a);
 
-        // Match the night keys from 19:30 through 05:00. The dawn and dusk
-        // intervals have different durations. Manual lighting stays independent.
-        private const float NightGain = .8f;
-        private float NightBlend => !cycling ? 0 : Mathf.SmoothStep(0, 1,
-            hour < 12 ? 6 - hour : (hour - 18) / 1.5f);
+        private static AnimationCurve DefaultDifference() => new AnimationCurve(
+            new Keyframe(0, .15f), new Keyframe(5, .15f), new Keyframe(8, 1),
+            new Keyframe(16, 1), new Keyframe(20, .15f), new Keyframe(24, .15f));
 
-        private Color OvercastGain(Color tint)
+        // Old scene preferences predate the curve. Also handle an emptied curve.
+        private AnimationCurve DifferenceCurve
         {
-            // Scale the final RGB multiplier, including its white component.
-            // Scaling the tint alone would change hue on dark ground.
-            Color night = AmbientGain(CurrentSkyTint) * NightGain;
-            return Color.Lerp(AmbientGain(tint), night, NightBlend);
+            get
+            {
+                if (weather.difference == null || weather.difference.length == 0)
+                    weather.difference = DefaultDifference();
+                return weather.difference;
+            }
+        }
+
+        private float WeatherDifference => cycling ? Mathf.Clamp01(DifferenceCurve.Evaluate(hour)) : 1f;
+
+        private void DrawWeatherDifference()
+        {
+            var curve = DifferenceCurve;
+            float midnight = curve.Evaluate(0);
+            EditorGUILayout.BeginHorizontal();
+            EditorGUI.BeginChangeCheck();
+            curve = EditorGUILayout.CurveField("天气差异强度", curve, Color.cyan, new Rect(0, 0, 24, 1));
+            if (EditorGUI.EndChangeCheck())
+            {
+                // Keep both ends of the day at the same value even when editing 24:00.
+                if (curve.length > 0)
+                {
+                    float first = curve.Evaluate(0);
+                    float value = Mathf.Approximately(first, midnight) ? curve.Evaluate(24) : first;
+                    SetMidnightKey(curve, 0, value);
+                    SetMidnightKey(curve, 24, value);
+                }
+                weather.difference = curve;
+                SceneView.RepaintAll();
+            }
+            if (GUILayout.Button("还原曲线", GUILayout.Width(78)))
+            {
+                weather.difference = DefaultDifference();
+                SceneView.RepaintAll();
+            }
+            EditorGUILayout.EndHorizontal();
+            int minutes = Mathf.FloorToInt(hour * 60);
+            EditorGUILayout.LabelField(cycling ? $"当前 {minutes / 60:00}:{minutes % 60:00} · 天气差异 {WeatherDifference:P0}" :
+                "手动调光使用完整预设，曲线仅在昼夜循环中生效。", EditorStyles.miniLabel);
+            EditorGUILayout.LabelField("横轴 0–24 时，纵轴 0 为晴天，1 为完整阴天。", EditorStyles.miniLabel);
+        }
+
+        private static void SetMidnightKey(AnimationCurve curve, float time, float value)
+        {
+            int index = time == 0 ? 0 : curve.length - 1;
+            var key = curve[index];
+            if (key.time != time) curve.AddKey(new Keyframe(time, value));
+            else if (key.value != value)
+            {
+                key.value = value;
+                curve.MoveKey(index, key);
+            }
         }
 
         private void BindOvercast(Sky cloudy)
         {
-            material.SetVector("_CloudGain", OvercastGain(cloudy.tint));
+            material.SetFloat("_WeatherDifference", WeatherDifference);
+            material.SetVector("_CloudGain", AmbientGain(cloudy.tint));
             material.SetVector("_CloudLight", new Vector4(strength * cloudy.direct, cloudy.density,
                 lightTint * cloudy.direct, cloudy.contrast * cloudy.direct));
             material.SetVector("_CloudFill", new Vector4(weather.ambient, weather.fill, softness, weather.softness));

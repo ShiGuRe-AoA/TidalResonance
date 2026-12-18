@@ -27,7 +27,9 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             sampler2D _WeatherMap;
             float3 _AmbientGain, _CloudGain;
             float4 _CloudFill; // overcast ambient, sky fill, clear and overcast softness
-            float WeatherWeight(float2 uv) { return tex2Dlod(_WeatherMap, float4(uv, 0, 0)).r; }
+            float _WeatherDifference;
+            float ZoneWeight(float2 uv) { return tex2Dlod(_WeatherMap, float4(uv, 0, 0)).r; }
+            float WeatherWeight(float2 uv) { return ZoneWeight(uv) * _WeatherDifference; }
             static const int MaxRadius = 16;
 
             // Each additional 0.08 world units of dense foliage halves direct light.
@@ -177,7 +179,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             {
                 float2 uv = _Viewport.xy + _Viewport.zw * input.uv;
                 float overcast = WeatherWeight(input.uv);
-                if (_Control.z == 8) return float4(overcast.xxx, 1);
+                if (_Control.z == 8) return float4(ZoneWeight(input.uv).xxx, 1);
                 float4 field = tex2D(_MainTex, uv);
                 if (_Control.z == 1)
                 {
