@@ -1,0 +1,502 @@
+Shader "Hidden/TidalResonance/HeightLightPreview"
+{
+    Properties
+    {
+        _MainTex ("World height field", 2D) = "black" {}
+        _Receivers ("Projected surfaces", 2D) = "black" {}
+        _Normals ("World normals", 2D) = "gray" {}
+        _Owners ("Solid and canopy owners", 2D) = "black" {}
+        _ShadowMask ("Filtered visibility", 2D) = "white" {}
+        _AirMask ("Sunlit fraction of air", 2D) = "black" {}
+        _LightRamp ("OKLab color and tone", 2D) = "white" {}
+    }
+    SubShader
+    {
+        Cull Off ZWrite Off ZTest Always
+        CGINCLUDE
+            #include "UnityCG.cginc"
+
+            sampler2D _MainTex, _Receivers, _Owners, _Normals;
+            sampler2D _MovingHeight, _MovingOwner;
+            float _Moving;
+            float4 _Viewport; // origin and size inside the padded height field
+            float4 _Field;    // inverse world size, max height, world units per texel
+            float4 _Sun;      // direction towards sun, elevation slope, normalized angle
+            float4 _Control;  // shadow strength, fog density, debug mode, penumbra
+            float2 _BlurAxis;
+            static const int MaxRadius = 16;
+
+            // Each additional 0.08 world units of dense foliage halves direct light.
+            static const float LeafHalfDistance = .08;
+
+            float2 Occlusion(float4 segment, float ray, float softness, float2 ids, float3 ignored)
+            {
+                float solid = saturate((segment.r - ray) / softness);
+                if (segment.a > 0) solid = min(solid, saturate((ray - segment.a) / softness));
+                float leaves = saturate(min(ray - segment.g, segment.b - ray) / softness);
+                // A wall meets the underside of both signed roof bodies.
+                // Their filled ground intervals must not darken that facade.
+                if (ignored.x != 0)
+                {
+                    if (any(ids.xxx == ignored)) solid = 0;
+                    if (ids.y == ignored.x) leaves = 0;
+                }
+                return float2(solid, leaves);
+            }
+
+            // Normal alpha is 0 for other objects, 1/3 for a facade,
+            // 2/3 for a lower awning and 1 for the main roof.
+            float3 ShadowOwners(float id, float surface)
+            {
+                bool attached = surface > .25 && surface < .75;
+                // The shared facade is an internal fill for either half.
+                return float3(id, attached ? -id : id, abs(id) + .5);
+            }
+
+            // Solids keep the nearest strongest blocker. Foliage attenuates
+            // along the ray, using its mean distance for the penumbra.
+            float2 Visibility(float2 start, float z, int budget, float3 ignored)
+            {
+                float bias = 1.25 * _Field.w;
+                if (z + bias >= _Field.z || _Sun.w >= .9999) return float2(1, 0);
+                float2 delta = _Sun.xy * _Field.xy;
+                float2 edge = lerp(start, 1 - start, step(0, delta)) / max(abs(delta), .000001);
+                float reach = min((_Field.z - z) / _Sun.z, min(edge.x, edge.y));
+                if (reach <= 0) return float2(1, 0);
+                // Uniform sub-texel steps prevent distant walls from being
+                // sampled in widely spaced bands at grazing light angles.
+                int steps = clamp((int)ceil(reach / (.8 * _Field.w)), 1, budget);
+                float stride = reach / steps;
+                float2 hit = float2(1, 0);
+                float2 foliage = 0; // total coverage, coverage-weighted distance
+                [loop]
+                for (int s = 0; s < steps; ++s)
+                {
+                    float dist = (s + .5) * stride;
+                    float2 uv = start + delta * dist;
+                    float4 segment = tex2Dlod(_MainTex, float4(uv, 0, 0));
+                    float ray = z + _Sun.z * dist + bias;
+                    float softness = max(_Field.w, dist * .042);
+                    float2 ids = ignored.x != 0 ? tex2Dlod(_Owners, float4(uv, 0, 0)).rg : 0;
+                    float2 blocked = Occlusion(segment, ray, softness, ids, ignored);
+                    if (_Moving > 0)
+                    {
+                        float4 moving = tex2Dlod(_MovingHeight, float4(uv, 0, 0));
+                        float2 other = ignored.x != 0 ? tex2Dlod(_MovingOwner, float4(uv, 0, 0)).rg : 0;
+                        blocked = max(blocked, Occlusion(moving, ray, softness, other, ignored));
+                    }
+                    float visibility = 1 - blocked.x;
+                    if (visibility < hit.x) hit = float2(visibility, dist);
+                    if (hit.x <= 0) return hit;
+                    // Static and moving masks cover the same step. Count it once.
+                    foliage += blocked.y * float2(1, dist);
+                }
+                if (foliage.x > 0)
+                {
+                    // Stride is horizontal. Include the vertical travel so the
+                    // extinction depends on world length, not the sample count.
+                    float path = foliage.x * stride * sqrt(1 + _Sun.z * _Sun.z);
+                    float transmission = exp2(-path / LeafHalfDistance);
+                    float leafShadow = hit.x * (1 - transmission);
+                    float totalShadow = (1 - hit.x) + leafShadow;
+                    hit.y = lerp(hit.y, foliage.y / foliage.x, leafShadow / max(totalShadow, .000001));
+                    hit.x *= transmission;
+                }
+                return hit;
+            }
+
+            float AirSample(float2 baseUV, float z, float fraction)
+            {
+                float dz = (_Field.z - z) * fraction;
+                float h = z + dz;
+                float2 q = baseUV - float2(0, dz * _Field.y);
+                float4 cell = tex2Dlod(_MainTex, float4(q, 0, 0));
+                bool empty = (cell.r < h || cell.a > h) && (cell.b < h || cell.g > h);
+                if (_Moving > 0)
+                {
+                    float4 moving = tex2Dlod(_MovingHeight, float4(q, 0, 0));
+                    empty = empty && (moving.r < h || moving.a > h) && (moving.b < h || moving.g > h);
+                }
+                return empty ? Visibility(q, h, 80, 0).x : 0;
+            }
+        ENDCG
+        Pass
+        {
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment frag
+
+            sampler2D _ShadowMask, _AirMask;
+            float2 _Fill;       // ambient floor, additional upward-facing fill
+            float3 _ShadowTint;
+            float4 _GlobalTint; // project-space color and independent strength
+            sampler2D _LightRamp;
+            float3 _AmbientGain; // shared with the Scene view multiply pass
+            float3 _AirColor;
+            float3 _RampParams; // highlight tint, protect dark detail, surface contrast
+
+            float4 _AirSize; // half-resolution size and inverse size, zero for full resolution
+            float AirFraction(float2 uv, float4 receiver, float2 baseUV)
+            {
+                if (_AirSize.x == 0) return tex2D(_AirMask, uv).r;
+                // Reconstruct only across matching owner, elevation and depth.
+                float2 p = uv * _AirSize.xy - .5;
+                float2 f = frac(p);
+                float2 origin = floor(p) + .5;
+                float value = 0, weight = 0;
+                [unroll]
+                for (int i = 0; i < 4; i++)
+                {
+                    float2 k = float2(i & 1, i >> 1);
+                    float4 q = tex2Dlod(_AirMask, float4((origin + k) * _AirSize.zw, 0, 0));
+                    float2 w = lerp(1 - f, f, k);
+                    float2 gap = abs(q.gb - receiver.rg);
+                    float a = q.a == receiver.a ? w.x * w.y * saturate(1 - max(gap.x, gap.y) / (4 * _Field.w)) : 0;
+                    value += q.r * a;
+                    weight += a;
+                }
+                // A one-pixel twig may not have a matching low-resolution tap.
+                if (weight < .001)
+                    return AirSample(baseUV, receiver.r, .5);
+                return value / weight;
+            }
+
+            float Shadow(float2 uv, float2 start, float z, float3 ignored)
+            {
+                if (_Control.w > 0) return tex2Dlod(_ShadowMask, float4(uv, 0, 0)).r;
+                return Visibility(start, z, 384, ignored).x;
+            }
+
+            float4 frag(v2f_img input) : SV_Target
+            {
+                float2 uv = _Viewport.xy + _Viewport.zw * input.uv;
+                float4 field = tex2D(_MainTex, uv);
+                if (_Control.z == 1)
+                {
+                    float height = max(field.r, field.b);
+                    if (_Moving > 0)
+                    {
+                        float4 moving = tex2D(_MovingHeight, uv);
+                        height = max(height, max(moving.r, moving.b));
+                    }
+                    height /= _Field.z;
+                    return float4(height.xxx, 1);
+                }
+
+                // The isolated shadow view includes the footprint hidden
+                // behind sprites, matching the HTML ground projection.
+                if (_Control.z == 7)
+                {
+                    float ground = Shadow(input.uv, uv, 0, 0);
+                    return float4(ground.xxx, 1);
+                }
+
+                float4 receiver = tex2D(_Receivers, input.uv);
+                float2 baseUV = uv - float2(0, receiver.g * _Field.y);
+                float z = receiver.r;
+                float4 surface = tex2D(_Normals, input.uv);
+                float3 N = surface.xyz * 2 - 1;
+                if (_Control.z == 5) return float4(receiver.a != 0 ? N * .5 + .5 : float3(0,0,0), 1);
+                if (_Control.z == 6) return float4((z / _Field.z).xxx, 1);
+                float air = 0;
+                if (_Control.y > 0)
+                    air = AirFraction(input.uv, receiver, baseUV) * saturate(1 - z / _Field.z) * _Control.y;
+                if (_Control.z == 3) return float4(_AirColor * air, 1);
+
+                float visibility = Shadow(input.uv, baseUV, z, ShadowOwners(receiver.a, surface.a));
+                float facing = 1;
+                float3 L = normalize(float3(_Sun.xy, _Sun.z));
+                // Ground has no stored normal. Preserve its direct visibility
+                // and use an upward normal for the sky term only.
+                if (receiver.a != 0)
+                {
+                    N = normalize(N);
+                    facing = saturate(dot(L, N));
+                }
+                else N = float3(0, 0, 1);
+                float lit = visibility * facing;
+                if (_Control.z == 2) return float4(lit.xxx, 1);
+
+                // Straight-alpha Scene view overlay. The original scene color
+                // and all renderer materials are untouched.
+                float fill = saturate(_Fill.x + _Fill.y * saturate(N.z));
+                // Keep soft shadow visibility independent of the stepped surface ramp.
+                float u = (floor(facing * 255 + .5) + .5) / 256;
+                float4 ramp = tex2Dlod(_LightRamp, float4(u, .5, 0, 0));
+                float shade = _Control.x * (1 - fill);
+                float tint = lerp((1 - ramp.a) * shade, 1, ramp.a * _RampParams.x);
+                float ink = _RampParams.y > 0 && receiver.a != 0 ? saturate(.12 + 3.2 * receiver.b) : 1;
+                float opacity = lerp(shade, tint, visibility) * ink;
+                float3 pigment = lerp(_ShadowTint * shade, ramp.rgb * tint, visibility) * ink;
+
+                // Change the amplitude even on the flat ends of the two-tone ramp.
+                // Ground has no receiver and its synthetic facing of 1 must not boost it.
+                float response = receiver.a != 0 ? (2 * facing - 1) * _RampParams.z : 0;
+                float darken = max(0, -response);
+                // Retain ambient light on both the artwork and the shadow tint.
+                opacity += max(0, 1 - fill - opacity) * darken;
+                pigment *= 1 - (1 - fill) * darken;
+                // Weight highlights by source luminance so ink lines stay dark.
+                float lift = max(0, response) * visibility * .32 * saturate(3.2 * receiver.b);
+                opacity = lerp(opacity, 1, lift);
+                pigment = lerp(pigment, 1, lift);
+
+                // A dark tile can be darker than the shadow tint itself.
+                // Retain continuous diffuse modulation even when both slopes
+                // land on the same step of the two-colour ramp.
+                if (surface.a > .5)
+                {
+                    float attenuation = shade * (1 - lit);
+                    pigment *= 1 - attenuation;
+                    opacity = lerp(opacity, 1, attenuation);
+                }
+
+                // Tint the whole composite uniformly, then add untinted air scattering.
+                pigment = lerp(pigment, _GlobalTint.rgb, _GlobalTint.a);
+                opacity = lerp(opacity, 1, _GlobalTint.a);
+                pigment *= _AmbientGain;
+                float haze = saturate(air * .38);
+                float coverage = lerp(opacity, 1, haze);
+                float3 rgb = lerp(pigment, _AirColor, haze);
+                return float4(rgb / max(.0001, coverage), coverage);
+            }
+            ENDCG
+        }
+        // Draw only covered texels. Transparent tiles must not erase other
+        // sprites already rendered into this building's silhouette.
+        Pass
+        {
+            Name "Silhouette"
+            CGPROGRAM
+            #pragma vertex vert_img
+            #pragma fragment mask
+            #include "UnityCG.cginc"
+
+            sampler2D _MaskSprite;
+            float _MaskAlpha;
+            half4 mask(v2f_img input) : SV_Target
+            {
+                float4 pixel = tex2D(_MaskSprite, input.uv);
+                clip(min(pixel.a - .5, pixel.a * _MaskAlpha - .2));
+                // Match HTML palette bins even in a linear-colour project.
+                #ifndef UNITY_COLORSPACE_GAMMA
+                pixel.rgb = LinearToGammaSpace(pixel.rgb);
+                #endif
+                return pixel;
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "ShadowMask"
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment shadowMask
+
+            float4 _Receivers_TexelSize;
+
+            float4 shadowMask(v2f_img input) : SV_Target
+            {
+                float4 receiver = _Control.z == 7 ? 0 : tex2D(_Receivers, input.uv);
+                float2 start = _Viewport.xy + _Viewport.zw * input.uv - float2(0, receiver.g * _Field.y);
+                float surface = receiver.a == 0 ? 0 : tex2Dlod(_Normals, float4(input.uv, 0, 0)).a;
+                float2 hit = Visibility(start, receiver.r, 384, ShadowOwners(receiver.a, surface));
+                float pixels = hit.y * _Field.x * _Receivers_TexelSize.z / _Viewport.z;
+                float radius = _Control.w * min(MaxRadius, .85 + pixels * .095);
+                return float4(hit.x, hit.x < 1 ? radius : 0, receiver.a, 1);
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "Penumbra"
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment filterShadow
+
+            float4 filterShadow(v2f_img input) : SV_Target
+            {
+                float4 center = tex2D(_MainTex, input.uv);
+                float radius = center.g;
+                // Lit pixels have no blocker. Borrow the radius of a nearby
+                // shadow only if its penumbra can actually reach this pixel.
+                int limit = (int)ceil(MaxRadius * _Control.w);
+                [loop]
+                for (int j = 1; j <= limit; j++)
+                {
+                    float2 d = _BlurAxis * j;
+                    float4 a = tex2Dlod(_MainTex, float4(input.uv - d, 0, 0));
+                    float4 b = tex2Dlod(_MainTex, float4(input.uv + d, 0, 0));
+                    if (a.b == center.b && a.g >= j) radius = max(radius, a.g);
+                    if (b.b == center.b && b.g >= j) radius = max(radius, b.g);
+                }
+                if (radius < .5) return center;
+                // Filter visibility only. Normals, albedo and air scattering
+                // are evaluated independently in the final composite.
+                float sum = center.r, total = 1;
+                int taps = (int)ceil(radius);
+                [loop]
+                for (int k = 1; k <= taps; k++)
+                {
+                    float2 d = _BlurAxis * k;
+                    float w = exp2(-4 * k * k / (radius * radius)) * saturate(radius + 1 - k);
+                    float4 a = tex2Dlod(_MainTex, float4(input.uv - d, 0, 0));
+                    float4 b = tex2Dlod(_MainTex, float4(input.uv + d, 0, 0));
+                    if (a.b == center.b) { sum += a.r * w; total += w; }
+                    if (b.b == center.b) { sum += b.r * w; total += w; }
+                }
+                return float4(sum / total, radius, center.b, 1);
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "AirSamples"
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment sampleAir
+
+            // A 4x4 Bayer permutation gives 16 distinct offsets per stratum.
+            // The phase is deterministic so a still Scene view never flickers.
+            float AirPhase(uint2 pixel)
+            {
+                uint x = pixel.x ^ pixel.y;
+                uint y = pixel.y;
+                uint rank = ((x & 1u) << 3) | ((y & 1u) << 2) | (x & 2u) | ((y & 2u) >> 1);
+                return (rank + .5) / 16.0;
+            }
+
+            float4 sampleAir(v2f_img input) : SV_Target
+            {
+                float4 receiver = tex2D(_Receivers, input.uv);
+                float2 baseUV = _Viewport.xy + _Viewport.zw * input.uv - float2(0, receiver.g * _Field.y);
+                float phase = AirPhase((uint2)input.pos.xy);
+                float sunlit = 0;
+                [unroll]
+                for (int n = 0; n < 4; ++n)
+                {
+                    sunlit += .25 * AirSample(baseUV, receiver.r, (n + phase) * .25);
+                }
+                // Filter only the fraction. Apply the actual path length
+                // and fog strength at the receiving pixel in the composite.
+                return float4(sunlit, receiver.r, receiver.g, receiver.a);
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "ReconstructAir"
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment filterAir
+
+            float4 filterAir(v2f_img input) : SV_Target
+            {
+                float4 center = tex2D(_MainTex, input.uv);
+                float sum = 4 * center.r, total = 4;
+                // [1 2 3 4 3 2 1] weights all four phase residues equally
+                // on flat ground. Respect silhouettes and height/depth jumps.
+                [unroll]
+                for (int k = -3; k <= 3; k++)
+                {
+                    if (k == 0) continue;
+                    float4 q = tex2Dlod(_MainTex, float4(input.uv + k * _BlurAxis, 0, 0));
+                    if (q.a != center.a) continue;
+                    float2 gap = abs(q.gb - center.gb);
+                    float w = (4 - abs(k)) * saturate(1 - max(gap.x, gap.y) / (4 * _Field.w));
+                    sum += w * q.r;
+                    total += w;
+                }
+                return float4(sum / total, center.gba);
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "Receivers"
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex surfaceVertex
+            #pragma fragment surfacePixel
+
+            sampler2D _LocalData, _LocalNormal;
+            float4 _Visible, _WorldRect;
+            float4 _Scale; // world units per row, signed aspect, gain, owner
+            float _RootY, _Lift, _BuildingDetail;
+
+            float4 surfaceVertex(uint id : SV_VertexID) : SV_POSITION
+            {
+                uint index = id < 3 ? id : 5 - id + 1;
+                float2 corner = float2(index & 1, index >> 1);
+                float2 world = _WorldRect.xy + corner * _WorldRect.zw;
+                float2 clipPos = (world - _Visible.xy) / _Visible.zw * 2 - 1;
+                #if UNITY_UV_STARTS_AT_TOP
+                    clipPos.y = -clipPos.y;
+                #endif
+                return float4(clipPos, 0, 1);
+            }
+
+            float2 _PixelStep;
+            void surfacePixel(float4 pos : SV_POSITION, out float4 receiver : SV_Target0,
+                              out float4 normal : SV_Target1)
+            {
+                float2 world = _Visible.xy + pos.xy * _PixelStep;
+                float2 uv = (world - _WorldRect.xy) / _WorldRect.zw;
+                uv.y = 1 - uv.y;
+                if (_Scale.y < 0) uv.x = 1 - uv.x;
+                float4 data = tex2Dlod(_LocalData, float4(uv, 0, 0));
+                clip(abs(data.a) - .5);
+                float4 local = tex2Dlod(_LocalNormal, float4(uv, 0, 0));
+                float3 n = local.xyz;
+                // Sprite up projects from north + height. Project the relief
+                // gradient onto this face before instance scaling and mirroring.
+                float3 slope = float3(abs(data.a) - 1, local.a, local.a) * _BuildingDetail;
+                n += slope - n * dot(n, slope);
+                n *= float3(_Scale.y, 1, rcp(_Scale.z));
+                // Unpack the class before passing luminance to the ramp.
+                float surface = floor(data.z * .5);
+                data.z -= surface * 2;
+                normal = float4(normalize(n) * .5 + .5, surface / 3);
+                receiver = float4(data.x * _Scale.x * _Scale.z + _Lift,
+                    world.y - _RootY + data.y * _Scale.x, data.z, data.a < 0 ? -_Scale.w : _Scale.w);
+            }
+            ENDCG
+        }
+        // Multiply the original scene before drawing the straight-alpha overlay.
+        Pass
+        {
+            Name "AmbientMultiply"
+            Blend Zero SrcColor
+            ColorMask RGB
+            CGPROGRAM
+            #pragma vertex vert_img
+            #pragma fragment ambientMultiply
+            float3 _AmbientGain;
+            float4 ambientMultiply(v2f_img input) : SV_Target
+            {
+                return float4(_AmbientGain, 1);
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "Composite"
+            Blend SrcAlpha OneMinusSrcAlpha
+            ColorMask RGB
+            CGPROGRAM
+            #pragma vertex vert_img
+            #pragma fragment composite
+            float4 composite(v2f_img input) : SV_Target
+            {
+                return tex2D(_MainTex, input.uv);
+            }
+            ENDCG
+        }
+    }
+    Fallback Off
+}
