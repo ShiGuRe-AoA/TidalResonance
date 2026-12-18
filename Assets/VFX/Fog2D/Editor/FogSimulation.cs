@@ -1,0 +1,148 @@
+using UnityEditor;
+using UnityEngine;
+
+namespace TidalResonance.Editor
+{
+    // The simulation lives in a padded world rectangle. No camera state enters Step.
+    internal sealed class FogSimulation : System.IDisposable
+    {
+        internal const string ShaderPath = "Assets/VFX/Fog2D/Editor/FogPreview.shader";
+        private const float Padding = 2;
+        private readonly Vector4[] boxes = new Vector4[FogRegion.MaxParts];
+        private Texture2D flow;
+        private Material material;
+        private RenderTexture current, next;
+        private Rect domain;
+        private float wind, phase;
+        private Vector2 travel;
+        internal bool NeedsSeed { get; set; } = true;
+        internal bool Ready => current && current.IsCreated() && material;
+        internal string Error { get; private set; }
+
+        private static Vector2 Direction(float angle)
+        {
+            float a = angle * Mathf.Deg2Rad;
+            return new Vector2(Mathf.Cos(a), Mathf.Sin(a));
+        }
+
+        private static Vector4 Frame(Rect r) => new Vector4(r.x, r.y, r.width, r.height);
+
+        private bool Prepare(Rect area)
+        {
+            if (!material)
+            {
+                Shader shader = AssetDatabase.LoadAssetAtPath<Shader>(ShaderPath);
+                if (!shader || !shader.isSupported || ShaderUtil.ShaderHasError(shader))
+                {
+                    Error = "雾效着色器不可用，请检查 Console 和 " + ShaderPath;
+                    return false;
+                }
+                material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
+                flow = FogFlow.Create();
+                material.SetTexture("_Flow", flow);
+            }
+
+            if (domain != area || !current || !next || !current.IsCreated() || !next.IsCreated())
+            {
+                domain = area;
+                NeedsSeed = true;
+                float scale = Mathf.Min(24, 768 / Mathf.Max(domain.width, domain.height));
+                int w = Mathf.Max(32, Mathf.CeilToInt(domain.width * scale));
+                int h = Mathf.Max(32, Mathf.CeilToInt(domain.height * scale));
+                if (!current || !next || current.width != w || current.height != h)
+                {
+                    Object.DestroyImmediate(current);
+                    Object.DestroyImmediate(next);
+                    current = Buffer(w, h);
+                    next = Buffer(w, h);
+                }
+                if (!current.Create() || !next.Create())
+                {
+                    Error = "无法分配雾场纹理";
+                    return false;
+                }
+            }
+            Error = null;
+            return true;
+        }
+
+        private static RenderTexture Buffer(int width, int height)
+        {
+            var format = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf)
+                ? RenderTextureFormat.RGHalf : RenderTextureFormat.ARGBHalf;
+            return new RenderTexture(width, height, 0, format, RenderTextureReadWrite.Linear)
+            {
+                filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp,
+                hideFlags = HideFlags.HideAndDontSave, name = "Fog world history"
+            };
+        }
+
+        internal void Step(FogRegion p, float progress, float dt)
+        {
+            if (!Prepare(p.Bounds(p.border + Padding))) return;
+            Vector2 velocity = Direction(p.angle) * (.95f * p.speed);
+            Vector2 axis = Direction(p.heading);
+            travel += dt * velocity;
+            wind += dt * 1.9f * p.wind;
+            phase += dt * p.evolution;
+            for (int i = 0; i < p.parts.Count; i++)
+            {
+                Rect r = p.parts[i];
+                boxes[i] = new Vector4(r.center.x, r.center.y, r.width * .5f, r.height * .5f);
+            }
+            material.SetVectorArray("_Parts", boxes);
+            material.SetInt("_PartCount", p.parts.Count);
+            material.SetVector("_Domain", Frame(domain));
+            material.SetVector("_Shape", new Vector4(p.eddy * 10, p.stretch, p.power, p.detail));
+            material.SetVector("_Motion", new Vector4(axis.x, axis.y, wind, phase));
+            material.SetVector("_Wind", new Vector4(velocity.x, velocity.y, travel.x, travel.y));
+            material.SetVector("_Mist", new Vector4(p.size, p.retention, p.bend, p.incoming));
+            material.SetVector("_Weather", new Vector4(progress, p.patchSize, p.variation, p.border));
+            material.SetVector("_Appearance", new Vector4(p.density, p.coverage, p.softness, p.refraction * 1.6f));
+            material.SetColor("_FogTint", p.tint);
+            if (!NeedsSeed && dt <= 0) return;
+            material.SetFloat("_Step", dt);
+            material.SetFloat("_Seed", NeedsSeed ? 1 : 0);
+            var previous = RenderTexture.active;
+            try
+            {
+                Graphics.Blit(NeedsSeed ? Texture2D.blackTexture : (Texture)current, next, material, 0);
+                (current, next) = (next, current);
+                NeedsSeed = false;
+            }
+            finally { RenderTexture.active = previous; }
+        }
+
+        internal void Composite(RenderTexture target, Rect viewport, int view)
+        {
+            if (!Ready || !target || (view == 0 && !viewport.Overlaps(domain))) return;
+            material.SetVector("_Viewport", Frame(viewport));
+            material.SetInt("_View", view);
+            material.SetTexture("_Cloud", current);
+            var desc = target.descriptor;
+            desc.depthBufferBits = 0;
+            desc.msaaSamples = 1;
+            desc.bindMS = false;
+            var previous = RenderTexture.active;
+            var copy = RenderTexture.GetTemporary(desc);
+            try
+            {
+                Graphics.Blit(target, copy);
+                Graphics.Blit(copy, target, material, 1);
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+                RenderTexture.ReleaseTemporary(copy);
+            }
+        }
+
+        public void Dispose()
+        {
+            Object.DestroyImmediate(current);
+            Object.DestroyImmediate(next);
+            Object.DestroyImmediate(material);
+            Object.DestroyImmediate(flow);
+        }
+    }
+}

@@ -1,0 +1,128 @@
+Shader "Hidden/TidalResonance/FogPreview"
+{
+    Properties
+    {
+        _MainTex ("Source", 2D) = "black" {}
+        _Flow ("Periodic field", 2D) = "gray" {}
+        _Cloud ("World history", 2D) = "black" {}
+    }
+    SubShader
+    {
+        Cull Off ZWrite Off ZTest Always
+        CGINCLUDE
+        #include "UnityCG.cginc"
+
+        sampler2D _MainTex, _Flow, _Cloud;
+        float4 _Domain, _Viewport;   // World XY origin and dimensions
+        float4 _Parts[8];           // Centers and half sizes, same limit as FogRegion.MaxParts
+        int _PartCount, _View;
+        float4 _Shape;              // Vortex scale, stretch, strength, fine detail
+        float4 _Motion;             // Flow direction, drift distance, evolution phase
+        float4 _Wind;               // Mist velocity and accumulated travel
+        float4 _Mist;               // Cloud scale, detail retention, turbulence, incoming amount
+        float4 _Weather;            // Progress, patch scale, local contrast, outer fade width
+        float4 _Appearance;         // Density, coverage, softness, refraction distance
+        float4 _FogTint;
+        float _Step, _Seed;
+
+        float2 velocity(float2 p) { return (tex2D(_Flow, p).rg * 255 - 128) / 127; }
+        float noiseAt(float2 p) { return tex2D(_Flow, p).b; }
+
+        float2 vortex(float2 world)
+        {
+            float2 axis = _Motion.xy, across = float2(-axis.y, axis.x);
+            float2 p = float2(dot(world, axis) - _Motion.z, dot(world, across));
+            p /= _Shape.x * float2(_Shape.y, 1);
+            float t = _Motion.w;
+            float2 a = cos(.74*t)*velocity(p) + sin(.74*t)*velocity(p + float2(.43,.31));
+            float2 bP = 2.17*p + .13*a + .37;
+            float2 b = cos(1.13*t)*velocity(bP) + sin(1.13*t)*velocity(bP + float2(.27,.59));
+            float2 cP = 4.8*p + .22*b + .14*a;
+            float2 c = cos(1.87*t)*velocity(cP) + sin(1.87*t)*velocity(cP + float2(.64,.38));
+            float2 v = a + .58*b + _Shape.w*.78*c;
+            return _Shape.z * (axis*v.x + across*v.y);
+        }
+
+        float regionMask(float2 world)
+        {
+            float d2 = 1e12;
+            [loop] for (int i = 0; i < _PartCount; i++)
+            {
+                float2 d = max(abs(world - _Parts[i].xy) - _Parts[i].zw, 0);
+                d2 = min(d2, dot(d, d));
+            }
+            return 1 - smoothstep(0, _Weather.w, sqrt(d2));
+        }
+
+        // R carries moving structure. G carries local fog volume, including upstream replenishment.
+        float4 Advect(v2f_img input) : SV_Target
+        {
+            float2 world = _Domain.xy + input.uv * _Domain.zw;
+            float2 v = _Wind.xy + 4.8 * _Mist.z * vortex(world);
+            float2 prev = input.uv - _Step * v / _Domain.zw;
+            float2 history = tex2D(_MainTex, prev).rg;
+            float2 p = (world - _Wind.zw) / (10 * _Mist.x);
+            float fine = 1 - smoothstep(.30, 1.65, _Mist.x);
+            float3 weights = lerp(float3(.58,.28,.14), float3(.43,.07,.005), fine*(1-_Mist.y));
+            float3 layers = float3(noiseAt(p), noiseAt(p*2.21 - .065*_Wind.zw), noiseAt(p*5.3 + .05*_Wind.wz));
+            float source = .5 + dot(weights, layers-.5);
+
+            // The upstream strip lies outside the visible region, even at the transition boundary.
+            float2 distanceIn = lerp(1-input.uv, input.uv, step(0,v)) * _Domain.zw;
+            float2 inlet = 1 - smoothstep(0, 1.5, distanceIn);
+            float rate = dot(inlet,abs(v)) * 3;
+            float renew = _Mist.y * lerp(.08, 1.15, fine);
+            bool reset = _Seed > .5 || any(prev < 0) || any(prev > 1);
+            float structure = reset ? source : lerp(history.r, source, 1-exp(-_Step*(rate+renew)));
+
+            // Fixed damp patches and moving structure reach the onset threshold at different times.
+            float2 site = world / (5 * _Weather.y);
+            float wet = .72*noiseAt(site+float2(.37,.19)) + .28*noiseAt(site*2.1+.83);
+            float local = lerp(.5, wet, _Weather.z);
+            float threshold = .85 - .7 * (.78*local + .22*structure);
+            float target = lerp(.55, 1, local) * smoothstep(threshold-.15, threshold+.15, _Weather.x);
+            float incoming = _Weather.x * _Mist.w;
+            float amount = reset ? (_Seed > .5 ? target : incoming) : lerp(history.g, incoming, 1-exp(-_Step*rate));
+            float response = target > amount ? 1.6 : lerp(1.2,.32,_Weather.x);
+            amount = lerp(amount, target, 1-exp(-_Step*response));
+            return float4(structure, amount, 0, 1);
+        }
+
+        float4 Composite(v2f_img input) : SV_Target
+        {
+            float2 uv = input.uv;
+            float2 world = _Viewport.xy + uv * _Viewport.zw;
+            float mask = regionMask(world);
+            if (_View == 3) return float4(mask.xxx, 1);
+            if (mask <= 0) return _View == 0 ? tex2D(_MainTex, uv) : float4(0,0,0,1);
+
+            float2 cloud = tex2D(_Cloud, (world - _Domain.xy) / _Domain.zw).rg;
+            float mid = 1 - _Appearance.y;
+            float pattern = smoothstep(mid-_Appearance.z, mid+_Appearance.z, cloud.r);
+            float fog = mask * _Appearance.x * pattern * cloud.g * smoothstep(0,.24,_Weather.x);
+            if (_View == 1) return float4(fog.xxx, 1);
+            float2 flow = vortex(world);
+            if (_View == 2) return float4(mask * float3(.5+flow, .2+length(flow)), 1);
+            float2 offset = flow * (_Appearance.w * fog) / _Viewport.zw;
+            float4 background = tex2D(_MainTex, saturate(uv + offset));
+            return float4(lerp(background.rgb, _FogTint.rgb, fog), background.a);
+        }
+        ENDCG
+        Pass
+        {
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment Advect
+            ENDCG
+        }
+        Pass
+        {
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment Composite
+            ENDCG
+        }
+    }
+}
