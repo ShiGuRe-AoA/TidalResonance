@@ -93,6 +93,7 @@ namespace TidalResonance.Editor
             PaintWalls();
             if (!TryTerraces()) PaintRoofs();
             WriteSurfaces(data, thickness);
+            BuildCasterLimits(data);
         }
 
         // Separate changes in the wall foot. A high interval between two
@@ -487,6 +488,80 @@ namespace TidalResonance.Editor
                 if (row > wing.back + 2 * unit) Paint(x, far, row, rear);
                 Paint(x, row, near, fore);
             }
+        }
+
+        // A missed strip of roof inherits the facade below it. Its normal can
+        // be useful for shading, but as a caster that strip becomes a tall,
+        // narrow wall at the front of the building. Keep the visible samples
+        // intact and constrain only the height written to the ground field.
+        internal struct CasterLimit
+        {
+            internal float peak, diagonal;
+
+            internal float Height(in SpriteVolume.Sample s) =>
+                Max(0, Min(s.z, Min(peak, diagonal - s.front)));
+        }
+
+        internal CasterLimit[] CasterLimits { get; private set; }
+
+        private void BuildCasterLimits(SpriteVolume.Sample[] data)
+        {
+            int radius = Max(2, (int)Ceiling(Min(width, span) * .035));
+            if (width <= 2 * radius || !planes.Exists(p => p.kind != Kind.Wall)) return;
+            var profile = new CasterLimit[image.W];
+            for (int x = image.Left; x <= image.Right; x++)
+            {
+                int first = image.First[x], roof = first;
+                // A strip above a measured roof may be trim or a chimney.
+                // Allow its visible rise relative to the roof, not a column
+                // extending all the way from the ground at facade depth.
+                while (roof <= image.Last[x] && roof - first < span * .12)
+                {
+                    int id = owner[roof * image.W + x];
+                    if (id == 0 || planes[id].kind != Kind.Wall) break;
+                    roof++;
+                }
+                if (roof > image.Last[x] || roof - first >= span * .12 || owner[roof * image.W + x] == 0)
+                    roof = first;
+                ref var limit = ref profile[x];
+                for (int y = roof; y <= image.Last[x]; y++)
+                {
+                    ref readonly var s = ref data[y * image.W + x];
+                    if (s.z <= 0) continue;
+                    limit.peak = Max(limit.peak, s.z);
+                    limit.diagonal = Max(limit.diagonal, s.z + s.front);
+                }
+                limit.peak += roof - first;
+                limit.diagonal += roof - first;
+            }
+
+            // One-dimensional opening in source pixels. A step supported on
+            // either side survives, unlike a median or a blur at a roof edge.
+            // Constrain both z and z + depth so a misplaced facade cannot
+            // still cast a long spike after its peak has been lowered.
+            var limits = new CasterLimit[image.W];
+            for (int left = image.Left; left + 2 * radius <= image.Right; left++)
+            {
+                int right = left + 2 * radius;
+                var low = profile[left];
+                for (int x = left + 1; x <= right; x++)
+                {
+                    low.peak = Min(low.peak, profile[x].peak);
+                    low.diagonal = Min(low.diagonal, profile[x].diagonal);
+                }
+                for (int x = left; x <= right; x++)
+                {
+                    limits[x].peak = Max(limits[x].peak, low.peak);
+                    limits[x].diagonal = Max(limits[x].diagonal, low.diagonal);
+                }
+            }
+            float tolerance = Max(3, span * .04f);
+            for (int x = image.Left; x <= image.Right; x++)
+            {
+                if (profile[x].peak - limits[x].peak < tolerance) limits[x].peak = profile[x].peak;
+                if (profile[x].diagonal - limits[x].diagonal < tolerance) limits[x].diagonal = profile[x].diagonal;
+            }
+            CasterLimits = limits;
         }
 
         private void WriteSurfaces(SpriteVolume.Sample[] data, float thickness)

@@ -24,6 +24,7 @@ namespace TidalResonance.Editor
         internal readonly byte[] RoofEdges;
         internal readonly bool[] Transverse;
         internal readonly int[] SurfaceIds;
+        internal readonly RoofTrace.CasterLimit[] CasterLimits;
         private readonly float[] trunkRadii;
 
         internal static SpriteVolume Create(RoofSilhouette image, LightShape shape, StructureLines saved,
@@ -55,6 +56,7 @@ namespace TidalResonance.Editor
                 var trace = new RoofTrace(image);
                 trace.Build(Data, depth, pitch, LightStructure.UseSurfaces);
                 if (keepFaces) SurfaceIds = trace.SurfaceIds;
+                CasterLimits = trace.CasterLimits;
                 Root = trace.Root;
                 ContactRows = trace.Contacts;
                 RoofEdges = trace.Edges;

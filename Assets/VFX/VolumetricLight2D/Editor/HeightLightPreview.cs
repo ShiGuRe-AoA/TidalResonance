@@ -449,6 +449,7 @@ namespace TidalResonance.Editor
                 int col = Mathf.FloorToInt((region.x + (x + .5f) * dx - b.min.x) / sx);
                 if ((uint)col >= a.W) continue;
                 if (obj.mirror) col = a.W - 1 - col;
+                var limits = volume.CasterLimits;
                 bool suspended = volume.ContactRows != null && volume.ContactRows[col] < 0;
                 // Project each occupied interval into the horizontal ground
                 // field. Keep empty space beneath foliage and respect owner
@@ -464,7 +465,8 @@ namespace TidalResonance.Editor
                     if (end < 0) continue;
                     if (start < 0) start = 0;
                     if (end >= ny) end = ny - 1;
-                    float z = s.z * sy * gain + obj.lift;
+                    float height = limits == null ? s.z : limits[col].Height(s);
+                    float z = height * sy * gain + obj.lift;
                     // Reserve the opposite sign for the transverse roof and
                     // its walls. Both halves retain the same instance ID.
                     int solidId = volume.Transverse != null && volume.Transverse[j] ? -obj.id : obj.id;
