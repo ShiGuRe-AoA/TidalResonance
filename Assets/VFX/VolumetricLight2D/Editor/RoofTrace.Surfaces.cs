@@ -35,7 +35,7 @@ namespace TidalResonance.Editor
 
         private sealed class Deck
         {
-            internal int left, right, back, crest, floor, frontId, rearId;
+            internal int left, right, back, crest, floor, frontId;
             internal double edge;
             internal readonly List<Face> members = new List<Face>();
         }
@@ -53,7 +53,6 @@ namespace TidalResonance.Editor
         private int[] owner, walls;
         private double roofPitch;
         private readonly List<int> samples = new List<int>();
-        private readonly List<Deck> continuousSlopes = new List<Deck>();
 
         private int Plane(Kind kind, double x, double y, double z, double a, double b, bool wing = false)
         {
@@ -92,10 +91,14 @@ namespace TidalResonance.Editor
             roofPitch = .46 + pitchDelta;
             Array.Fill(Contacts, -1);
             PaintWalls();
-            if (!TryTerraces()) PaintRoofs();
+            if (!TryTerraces())
+            {
+                PaintRoofs();
+                JoinSideStrips();
+                PaintChimneys();
+            }
             WriteSurfaces(data, thickness);
             BuildCasterLimits(data);
-            AlignRoofLighting(data);
             FindSurfaceEdges();
         }
 
@@ -269,8 +272,6 @@ namespace TidalResonance.Editor
             p.floor = Middle(bases, p.left, p.right);
             double z = p.floor - p.edge;
             p.frontId = Plane(Kind.Front, 0, p.edge, z, 0, -roofPitch);
-            int rear = Plane(Kind.Rear, 0, p.crest, z + roofPitch * (p.edge - p.crest), 0, roofPitch);
-            p.rearId = rear;
             // Two outward-sloping ends on the same eave track bound one
             // front slope. A repeated tile row within it is not a ridge.
             if (p.back < p.crest &&
@@ -278,7 +279,8 @@ namespace TidalResonance.Editor
                     Abs(f.At(f.right) - p.edge) <= 3 * unit) &&
                 faces.Exists(f => f.track == p.members[p.members.Count - 1].track && f.left == p.right + 1 &&
                     f.slope > .2 && Abs(f.At(f.left) - p.edge) <= 3 * unit))
-                continuousSlopes.Add(p);
+                p.crest = p.back;
+            int rear = Plane(Kind.Rear, 0, p.crest, z + roofPitch * (p.edge - p.crest), 0, roofPitch);
             for (int x = p.left; x <= p.right; x++)
             {
                 Paint(x, p.back, p.crest, rear);
@@ -604,24 +606,112 @@ namespace TidalResonance.Editor
             }
         }
 
-        // Correct the light-facing plane after the projection has been
-        // built. Keep heights, depths and the ground shadow unchanged.
-        private void AlignRoofLighting(SpriteVolume.Sample[] data)
+        // A narrow flat skyline can be a chimney or a small roof. Require
+        // a recessed opening with bright rims before splitting off a stack.
+        private void PaintChimneys()
         {
-            void Relight(int i, int id)
+            for (int l = image.Left + 1; l < image.Right; l++)
             {
-                owner[i] = id;
-                data[i].normal = planes[id].normal;
+                int y = image.First[l], r = l;
+                while (r < image.Right && image.First[r + 1] == y) r++;
+                int size = r - l + 1;
+                if (size >= Max(8, width * .04) && size <= width * .16 && y < top + span * .28 &&
+                    r < image.Right && Max(image.First[Max(l - 2, image.Left)],
+                        image.First[Min(r + 2, image.Right)]) > y + .38 * size)
+                    TryChimney(l, r, y, size);
+                l = r;
             }
-            foreach (var p in continuousSlopes)
+        }
+
+        private void TryChimney(int l, int r, int y, int size)
+        {
+            if (image.First[l - 1] == y + 1) l--;
+            if (image.First[r + 1] == y + 1) r++;
+            int mid = (l + r) / 2;
+            if (y + 2 * size >= image.H) return;
+            static int Light(Color32 c) => (c.r + c.g + c.b) / 3;
+            int Band(int row)
             {
-                for (int x = p.left; x <= p.right; x++)
-                for (int y = p.back; y < p.crest; y++)
-                {
-                    int i = y * image.W + x;
-                    if (owner[i] == p.rearId) Relight(i, p.frontId);
-                }
+                int sum = 0, half = size / 4;
+                for (int x = mid - half; x <= mid + half; x++)
+                    sum += Light(Pixel(x, row));
+                return sum / (2 * half + 1);
             }
+            int hole = y + size / 4;
+            for (int j = hole + 1; j <= y + size * 2 / 3; j++)
+                if (Band(j) < Band(hole)) hole = j;
+            int rim = hole + 1;
+            for (int j = rim + 1; j <= y + size; j++)
+                if (Band(j) > Band(rim)) rim = j;
+            int dark = Band(hole);
+            if (Min(Band(y + 1), Band(rim)) < dark + 50 ||
+                Min(Light(Pixel(l + unit, hole)), Light(Pixel(r - unit, hole))) < dark + 30) return;
+
+            // Rejoin the measured side slope obscured by the stack. A
+            // second, lower eave may cross the same columns farther down.
+            Face side = null;
+            foreach (var f in faces)
+            {
+                if (Abs(f.slope) < .5 || f.right < l - size || f.left > r + size ||
+                    f.At(mid) < rim + 2 * size || f.right - f.left < size / 3) continue;
+                if (side == null || f.At(mid) < side.At(mid)) side = f;
+            }
+            if (side == null) return;
+
+            // Trace the brick palette into the tiles and fit its last row
+            // parallel to the underlying eave, ignoring individual mortar gaps.
+            static int Bin(Color32 c) => (c.r >> 3) << 10 | (c.g >> 3) << 5 | (c.b >> 3);
+            var brick = new HashSet<int>();
+            for (int j = rim + 1; j <= rim + size / 2; j++)
+            for (int x = l + 1; x < r; x++)
+            {
+                var c = Pixel(x, j);
+                if (Light(c) > dark + 20) brick.Add(Bin(c));
+            }
+            samples.Clear();
+            for (int x = l + 1; x < r; x++)
+            {
+                int end = rim;
+                for (int j = rim + 1; j < Min(image.H, rim + 3 * size) && j - end <= 4 * unit; j++)
+                    if (brick.Contains(Bin(Pixel(x, j)))) end = j;
+                if (end >= rim + size / 2) samples.Add(Round(end - side.slope * (x - mid)));
+            }
+            if (samples.Count < size / 2) return;
+            int joint = Median(samples);
+            int floor = Middle(bases, side.left, side.right);
+            double z = floor - side.At(mid);
+            if (z <= 0 || joint >= side.At(mid) || joint <= rim + size / 2) return;
+
+            // Across the gap, continue only as far as the skyline remains
+            // parallel to the fitted eave. Stop at a neighbouring flat roof.
+            int left = Min(l, side.right), right = Max(r, side.left);
+            int anchor = Clamp(mid, side.left, side.right);
+            double run = side.At(anchor) - image.First[anchor];
+            if (anchor > r || anchor < l)
+            {
+                bool Matches(int x) => Abs(side.At(x) - image.First[x] - run) <= 3 * unit;
+                if (anchor > r)
+                    while (left > image.Left && Matches(left - 1)) left--;
+                else
+                    while (right < image.Right && Matches(right + 1)) right++;
+            }
+            int probe = Clamp(Round(side.At(anchor)) - 3 * unit, 0, image.H - 1);
+            int roof = owner[probe * image.W + anchor];
+            if (planes[roof].kind != Kind.Side || Sign(planes[roof].normal.x) != Sign(side.slope))
+                roof = Plane(Kind.Side, mid, 0, z, -side.slope, 0);
+            int shaft = Plane(Kind.Wall, mid, joint, z, 0, -1);
+            int cap = Plane(Kind.Trim, mid, rim, z + joint - rim, 0, 0);
+            for (int x = left; x <= right; x++)
+            {
+                Paint(x, image.First[x], side.At(x), roof);
+                if (x < l || x > r) continue;
+                Paint(x, y, rim, cap);
+                Paint(x, rim + 1, joint + side.slope * (x - mid), shaft);
+            }
+        }
+
+        private void JoinSideStrips()
+        {
             // A short continuation of a fitted side can fall below the
             // minimum sheet width. Borrow the adjacent plane only along
             // its measured strip, never across a window or a cutout.
@@ -641,7 +731,7 @@ namespace TidalResonance.Editor
                         int i = y * image.W + t.x;
                         if (owner[i] == 0 || planes[owner[i]].kind != Kind.Wall) continue;
                         int id = owner[y * image.W + adjacent];
-                        if (planes[id].kind == Kind.Side && Sign(planes[id].normal.x) == dir) Relight(i, id);
+                        if (planes[id].kind == Kind.Side && Sign(planes[id].normal.x) == dir) owner[i] = id;
                     }
                 }
             }

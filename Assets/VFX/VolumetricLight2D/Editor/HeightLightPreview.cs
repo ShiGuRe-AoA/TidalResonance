@@ -450,7 +450,16 @@ namespace TidalResonance.Editor
                 if ((uint)col >= a.W) continue;
                 if (obj.mirror) col = a.W - 1 - col;
                 var limits = volume.CasterLimits;
-                bool suspended = volume.ContactRows != null && volume.ContactRows[col] < 0;
+                // Only the part of a column behind the wall foot can reach
+                // the ground. A projecting eave still casts as a thin shell.
+                int groundStart = 0;
+                if (volume.ContactRows != null)
+                {
+                    int foot = volume.ContactRows[col];
+                    if (foot < 0) groundStart = ny;
+                    else if (limits != null)
+                        groundStart = Mathf.FloorToInt((origin - (foot - volume.Root) * sy - region.y) / dy);
+                }
                 // Project each occupied interval into the horizontal ground
                 // field. Keep empty space beneath foliage and respect owner
                 // IDs for cross-object shadows without self-occlusion.
@@ -477,10 +486,10 @@ namespace TidalResonance.Editor
                         else if (volume.Transverse[j]) solidId = -solidId;
                     }
                     bool leaves = volume.IsFoliage(j);
-                    float low = leaves ? Mathf.Max(obj.lift, z - pixelHeight)
-                        : suspended ? Mathf.Max(obj.lift, z - shell) : obj.lift;
+                    float underside = Mathf.Max(obj.lift, z - (leaves ? pixelHeight : shell));
                     for (int y = start; y <= end; y++)
                     {
+                        float low = leaves || y < groundStart ? underside : obj.lift;
                         int i = x + y * nx;
                         if (leaves)
                         {
