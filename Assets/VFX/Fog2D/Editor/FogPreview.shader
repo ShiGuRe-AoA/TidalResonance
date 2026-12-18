@@ -24,7 +24,7 @@ Shader "Hidden/TidalResonance/FogPreview"
         float4 _Weather;            // Progress, patch scale, local contrast, outer fade width
         float4 _Appearance;         // Density, coverage, softness, refraction distance
         float4 _FogTint;
-        float _Step, _Seed;
+        float _Step, _Seed, _HorizontalStretch;
 
         float2 velocity(float2 p) { return (tex2D(_Flow, p).rg * 255 - 128) / 127; }
         float noiseAt(float2 p) { return tex2D(_Flow, p).b; }
@@ -76,10 +76,10 @@ Shader "Hidden/TidalResonance/FogPreview"
             float2 history = tex2D(_MainTex, prev).rg;
             float historyFast = tex2D(_MainTex, prevFast).b;
             // 16 base cells per tile, preserving the approximate old 2-unit cloud size.
-            float2 p = world / (32 * _Mist.x);
-            float2 travel = _Wind.zw / (32 * _Mist.x);
-            float slow = tex2D(_MistNoise, p - travel).r;
-            float fast = tex2D(_MistNoise, (p - fastTravel(travel)) * float2(1.8, 1.7)).r;
+            // Apply world-X stretch after travel so neither layer changes speed or direction.
+            float2 tile = 32 * _Mist.x * float2(_HorizontalStretch, 1);
+            float slow = tex2D(_MistNoise, (world - _Wind.zw) / tile).r;
+            float fast = tex2D(_MistNoise, (world - fastTravel(_Wind.zw)) / tile * float2(1.8, 1.7)).r;
             float fine = 1 - smoothstep(.30, 1.65, _Mist.x);
 
             // The upstream strip lies outside the visible region, even at the transition boundary.

@@ -271,6 +271,7 @@ namespace TidalResonance.Editor
             region.softness = Percent("雾团柔和度", region.softness, 20, 50);
             EditorGUI.BeginChangeCheck();
             region.size = EditorGUILayout.Slider("雾团尺度", region.size, .3f, 3.5f);
+            region.horizontalStretch = EditorGUILayout.Slider("雾团横向拉伸 (×)", region.horizontalStretch, 1, 8);
             region.retention = Percent("雾纹细节保留", region.retention);
             region.patchSize = EditorGUILayout.Slider("浓淡分区大小", region.patchSize, 1, 24);
             region.variation = Percent("局部浓淡差异", region.variation);
