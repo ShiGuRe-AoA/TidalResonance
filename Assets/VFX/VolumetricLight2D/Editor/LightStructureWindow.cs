@@ -99,12 +99,9 @@ namespace TidalResonance.Editor
             source = resolved;
             image = next;
             saved = LightStructure.Read(id);
-            var shape = map ? LightShape.Roof : LightShape.Rock;
-            if (sprite && value is GameObject obj)
-            {
-                var classified = HeightLightPreview.Classify(obj.GetComponentInChildren<SpriteRenderer>());
-                if (classified != LightShape.Ignore) shape = classified;
-            }
+            var renderer = sprite && value is GameObject obj ? obj.GetComponentInChildren<SpriteRenderer>() : null;
+            var shape = map ? LightShape.Roof : HeightLightPreview.Classify(renderer, id);
+            if (shape == LightShape.Ignore) shape = LightShape.Rock;
             warning = null;
             DestroyImmediate(art);
             art = Texture(image.Pixels);

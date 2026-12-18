@@ -312,7 +312,7 @@ namespace TidalResonance.Editor
             SceneView.RepaintAll();
         }
 
-        internal static LightShape Classify(Renderer renderer)
+        internal static LightShape Classify(Renderer renderer, string spriteKey)
         {
             if (renderer is TilemapRenderer)
             {
@@ -322,7 +322,7 @@ namespace TidalResonance.Editor
                 return LightShape.Ignore;
             }
 
-            for (Transform t = renderer.transform; t != null; t = t.parent)
+            for (Transform t = renderer ? renderer.transform : null; t != null; t = t.parent)
             {
                 string n = t.name;
                 if (n == "Shadow" || n.Contains("Shadow")) return LightShape.Ignore;
@@ -332,7 +332,7 @@ namespace TidalResonance.Editor
                 if (n.StartsWith("Shrub") || n.StartsWith("Rock") || n.StartsWith("Stone")) return LightShape.Rock;
                 if (n.StartsWith("PC_") || n.StartsWith("Player") || n.StartsWith("NPC")) return LightShape.Upright;
             }
-            return LightShape.Ignore;
+            return LightStructure.IsDemoBuilding(spriteKey) ? LightShape.Roof : LightShape.Ignore;
         }
 
         private void Register(Renderer renderer, Dictionary<Object, SpriteVolume> previous)
@@ -342,12 +342,13 @@ namespace TidalResonance.Editor
             bool selected = Selection.activeTransform && renderer.transform.IsChildOf(Selection.activeTransform);
             var requested = selected ? selectedShape : LightShape.Auto;
             if (requested == LightShape.Ignore) return;
-            var shape = requested == LightShape.Auto ? Classify(renderer) : requested;
             var sr = renderer as SpriteRenderer;
+            if (sr && (!sr.sprite || sr.color.a < .2f || sr.drawMode != SpriteDrawMode.Simple)) return;
+            string key = sr ? LightStructure.Key(sr.sprite) : null;
+            var shape = requested == LightShape.Auto ? Classify(renderer, key) : requested;
             var map = sr ? null : renderer.GetComponent<Tilemap>();
             var b = renderer.bounds;
             bool mirror = false, transformed = false;
-            string key;
             if (map)
             {
                 var size = map.cellBounds.size;
@@ -358,12 +359,10 @@ namespace TidalResonance.Editor
             }
             else
             {
-                if (!sr.sprite || sr.color.a < .2f || sr.drawMode != SpriteDrawMode.Simple) return;
                 var matrix = sr.localToWorldMatrix;
                 transformed = Mathf.Abs(matrix.m01) > .00001f || Mathf.Abs(matrix.m10) > .00001f ||
                     (sr.flipY ^ (matrix.m11 < 0));
                 mirror = !transformed && (sr.flipX ^ (matrix.m00 < 0));
-                key = LightStructure.Key(sr.sprite);
             }
             if (b.size.x < .0001f || b.size.y < .0001f) return;
             var saved = LightStructure.Read(key);
