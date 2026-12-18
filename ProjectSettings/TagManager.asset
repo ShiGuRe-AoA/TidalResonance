@@ -8,7 +8,7 @@ TagManager:
   - Default
   - TransparentFX
   - Ignore Raycast
-  - 
+  - SceneObjects
   - Water
   - UI
   - 
@@ -43,4 +43,7 @@ TagManager:
     locked: 0
   - name: World
     uniqueID: 2145637933
+    locked: 0
+  - name: 'UI '
+    uniqueID: 1212495351
     locked: 0

@@ -1,0 +1,19 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 0ad8498d7d8e4f44855a272680cdd82a, type: 3}
+  m_Name: NPC02
+  m_EditorClassIdentifier: 
+  characterId: NPC02
+  displayName: "\u5DE1\u67E5\u5458"
+  animationController: {fileID: 9100000, guid: 833806a01fabd784ba65c7f4aaec39f8, type: 2}
+  emotionSprites: []
+  portraitSprites: []

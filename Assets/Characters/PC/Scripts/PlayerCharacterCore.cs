@@ -17,6 +17,7 @@ namespace TidalResonance.Characters
         public static PlayerCharacterCore ActivePlayer { get; private set; }
         public bool IsPlayerControlled => ActivePlayer == this;
         public Vector2 Facing { get; private set; } = Vector2.down;
+        public float MoveSpeed => moveSpeed;
         public Vector2 Position => body.position;
         public Vector2 Velocity => body.velocity;
 
@@ -26,6 +27,7 @@ namespace TidalResonance.Characters
         private void Awake()
         {
             body = GetComponent<Rigidbody2D>();
+            if (!npcDriver) npcDriver = GetComponent<NpcSchedule>();
             if (playerInput == null)
                 playerInput = GetComponent<PlayerInputController>();
         }

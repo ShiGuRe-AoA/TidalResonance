@@ -16,6 +16,16 @@ namespace TidalResonance.Characters
         public string CharacterId => configuration != null ? configuration.CharacterId : string.Empty;
         public string DisplayName => configuration != null ? configuration.DisplayName : string.Empty;
 
+        public NpcSchedule Schedule => GetComponent<NpcSchedule>();
+        public bool TryInject(NpcEvent definition, NpcEventSource source = NpcEventSource.External)
+        {
+            var schedule = Schedule;
+            return schedule && schedule.TryInject(definition, source);
+        }
+
+        public bool TryInject(NpcEventData preset, NpcEventSource source = NpcEventSource.External) =>
+            preset && TryInject(preset.definition, source);
+
         public static bool TryGet(string id, out NpcCharacterCore character)
         {
             character = null;
