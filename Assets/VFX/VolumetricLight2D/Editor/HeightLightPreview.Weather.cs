@@ -205,10 +205,15 @@ namespace TidalResonance.Editor
                 CloudKey k = cycling ? weather.keys[index] : weather.manual;
                 k.direct = EditorGUILayout.Slider("直射倍率", k.direct, 0, 1);
                 k.contrast = EditorGUILayout.Slider("光照对比度", k.contrast, 0, 1);
-                k.density = EditorGUILayout.Slider("散射浓度", k.density, 0, 1);
-                Color tint = EditorGUILayout.ColorField(EnvironmentLabel, k.tint, false, false, false);
-                tint.a = EditorGUILayout.Slider("环境色强度", k.tint.a, 0, 1);
-                k.tint = tint;
+                if (NightBlend >= 1)
+                    EditorGUILayout.LabelField("夜间环境色与散射", $"跟随晴天，强度为 {NightGain:P0}");
+                else
+                {
+                    k.density = EditorGUILayout.Slider("散射浓度", k.density, 0, 1);
+                    Color tint = EditorGUILayout.ColorField(EnvironmentLabel, k.tint, false, false, false);
+                    tint.a = EditorGUILayout.Slider("环境色强度", k.tint.a, 0, 1);
+                    k.tint = tint;
+                }
             }
             weather.softness = EditorGUILayout.Slider("投影柔化", weather.softness, 0, 1);
             weather.ambient = EditorGUILayout.Slider("环境亮度", weather.ambient, 0, 1);
@@ -313,17 +318,33 @@ namespace TidalResonance.Editor
             int i = DayInterval(hour, out float t);
             var a = weather.keys[i];
             var b = weather.keys[(i + 1) % weather.keys.Length];
+            float density = Mathf.Lerp(a.density, b.density, t);
             return new Sky(CurrentElevation, Mathf.Lerp(a.direct, b.direct, t),
-                Mathf.Lerp(a.density, b.density, t), Mathf.Lerp(a.contrast, b.contrast, t),
+                Mathf.Lerp(density, CurrentDensity * NightGain, NightBlend),
+                Mathf.Lerp(a.contrast, b.contrast, t),
                 Color.Lerp(a.tint, b.tint, t));
         }
 
         private static Color AmbientGain(Color tint) => Color.Lerp(Color.white,
             QualitySettings.activeColorSpace == ColorSpace.Linear ? tint.linear : tint, tint.a);
 
+        // Match the night keys from 19:30 through 05:00. The dawn and dusk
+        // intervals have different durations. Manual lighting stays independent.
+        private const float NightGain = .8f;
+        private float NightBlend => !cycling ? 0 : Mathf.SmoothStep(0, 1,
+            hour < 12 ? 6 - hour : (hour - 18) / 1.5f);
+
+        private Color OvercastGain(Color tint)
+        {
+            // Scale the final RGB multiplier, including its white component.
+            // Scaling the tint alone would change hue on dark ground.
+            Color night = AmbientGain(CurrentSkyTint) * NightGain;
+            return Color.Lerp(AmbientGain(tint), night, NightBlend);
+        }
+
         private void BindOvercast(Sky cloudy)
         {
-            material.SetVector("_CloudGain", AmbientGain(cloudy.tint));
+            material.SetVector("_CloudGain", OvercastGain(cloudy.tint));
             material.SetVector("_CloudLight", new Vector4(strength * cloudy.direct, cloudy.density,
                 lightTint * cloudy.direct, cloudy.contrast * cloudy.direct));
             material.SetVector("_CloudFill", new Vector4(weather.ambient, weather.fill, softness, weather.softness));
