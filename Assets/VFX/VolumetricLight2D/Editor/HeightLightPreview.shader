@@ -31,7 +31,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float solid = saturate((segment.r - ray) / softness);
                 if (segment.a > 0) solid = min(solid, saturate((ray - segment.a) / softness));
                 float leaves = saturate(min(ray - segment.g, segment.b - ray) / softness);
-                if (receiverId > 0)
+                // Zero is ground. Opposite signs are distinct roof bodies.
+                if (receiverId != 0)
                 {
                     if (ids.x == receiverId) solid = 0;
                     if (ids.y == receiverId) leaves = 0;
@@ -62,12 +63,12 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     float4 segment = tex2Dlod(_MainTex, float4(uv, 0, 0));
                     float ray = z + _Sun.z * dist + bias;
                     float softness = max(_Field.w, dist * .042);
-                    float2 ids = receiverId > 0 ? tex2Dlod(_Owners, float4(uv, 0, 0)).rg : 0;
+                    float2 ids = receiverId != 0 ? tex2Dlod(_Owners, float4(uv, 0, 0)).rg : 0;
                     float blocked = Occlusion(segment, ray, softness, ids, receiverId);
                     if (_Moving > 0)
                     {
                         float4 moving = tex2Dlod(_MovingHeight, float4(uv, 0, 0));
-                        float2 other = receiverId > 0 ? tex2Dlod(_MovingOwner, float4(uv, 0, 0)).rg : 0;
+                        float2 other = receiverId != 0 ? tex2Dlod(_MovingOwner, float4(uv, 0, 0)).rg : 0;
                         blocked = max(blocked, Occlusion(moving, ray, softness, other, receiverId));
                     }
                     float visibility = 1 - blocked;
@@ -168,7 +169,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float2 baseUV = uv - float2(0, receiver.g * _Field.y);
                 float z = receiver.r;
                 float3 N = tex2D(_Normals, input.uv).xyz * 2 - 1;
-                if (_Control.z == 5) return float4(receiver.a > 0 ? N * .5 + .5 : float3(0,0,0), 1);
+                if (_Control.z == 5) return float4(receiver.a != 0 ? N * .5 + .5 : float3(0,0,0), 1);
                 if (_Control.z == 6) return float4((z / _Field.z).xxx, 1);
                 float air = 0;
                 if (_Control.y > 0)
@@ -180,7 +181,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float3 L = normalize(float3(_Sun.xy, _Sun.z));
                 // Ground has no stored normal. Preserve its direct visibility
                 // and use an upward normal for the sky term only.
-                if (receiver.a > 0)
+                if (receiver.a != 0)
                 {
                     N = normalize(N);
                     facing = saturate(dot(L, N));
@@ -197,13 +198,13 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float4 ramp = tex2Dlod(_LightRamp, float4(u, .5, 0, 0));
                 float shade = _Control.x * (1 - fill);
                 float tint = lerp((1 - ramp.a) * shade, 1, ramp.a * _RampParams.x);
-                float ink = _RampParams.y > 0 && receiver.a > 0 ? saturate(.12 + 3.2 * receiver.b) : 1;
+                float ink = _RampParams.y > 0 && receiver.a != 0 ? saturate(.12 + 3.2 * receiver.b) : 1;
                 float opacity = lerp(shade, tint, visibility) * ink;
                 float3 pigment = lerp(_ShadowTint * shade, ramp.rgb * tint, visibility) * ink;
 
                 // Change the amplitude even on the flat ends of the two-tone ramp.
                 // Ground has no receiver and its synthetic facing of 1 must not boost it.
-                float response = receiver.a > 0 ? (2 * facing - 1) * _RampParams.z : 0;
+                float response = receiver.a != 0 ? (2 * facing - 1) * _RampParams.z : 0;
                 float darken = max(0, -response);
                 // Retain ambient light on both the artwork and the shadow tint.
                 opacity += max(0, 1 - fill - opacity) * darken;
@@ -410,17 +411,17 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 uv.y = 1 - uv.y;
                 if (_Scale.y < 0) uv.x = 1 - uv.x;
                 float4 data = tex2Dlod(_LocalData, float4(uv, 0, 0));
-                clip(data.a - .5);
+                clip(abs(data.a) - .5);
                 float4 local = tex2Dlod(_LocalNormal, float4(uv, 0, 0));
                 float3 n = local.xyz;
                 // Sprite up projects from north + height. Project the relief
                 // gradient onto this face before instance scaling and mirroring.
-                float3 slope = float3(data.a - 1, local.a, local.a) * _BuildingDetail;
+                float3 slope = float3(abs(data.a) - 1, local.a, local.a) * _BuildingDetail;
                 n += slope - n * dot(n, slope);
                 n *= float3(_Scale.y, 1, rcp(_Scale.z));
                 normal = float4(normalize(n) * .5 + .5, 1);
                 receiver = float4(data.x * _Scale.x * _Scale.z + _Lift,
-                    world.y - _RootY + data.y * _Scale.x, data.z, _Scale.w);
+                    world.y - _RootY + data.y * _Scale.x, data.z, data.a < 0 ? -_Scale.w : _Scale.w);
             }
             ENDCG
         }

@@ -22,6 +22,7 @@ namespace TidalResonance.Editor
         internal readonly int[] ContactRows;
         internal readonly int Root;
         internal readonly byte[] RoofEdges;
+        internal readonly bool[] Transverse;
         private readonly float[] trunkRadii;
 
         internal static SpriteVolume Create(RoofSilhouette image, LightShape shape, StructureLines saved,
@@ -54,6 +55,7 @@ namespace TidalResonance.Editor
                 Root = trace.Root;
                 ContactRows = trace.Contacts;
                 RoofEdges = trace.Edges;
+                Transverse = trace.Transverse;
             }
             else if (lines.shape == LightShape.Roof)
             {

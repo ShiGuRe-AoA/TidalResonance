@@ -18,7 +18,8 @@ namespace TidalResonance.Editor
         private readonly int[] bases;
         internal readonly int[] Contacts;
         internal int Root => bottom;
-        internal readonly byte[] Edges; // 1 = eave, 2 = ridge or crossing
+        internal readonly byte[] Edges; // 1 = eave, 2 = ridge, 3 = valley
+        internal bool[] Transverse { get; private set; }
 
         private struct Strip
         {
@@ -41,12 +42,26 @@ namespace TidalResonance.Editor
 
         private sealed class Face
         {
+            internal CrossRoof crossing;
             internal int left, right;
             internal double slope, intercept, front;
             internal bool weak;
             internal Gable pair;
             internal readonly List<double> anchors = new List<double>();
             internal double At(int x) => slope * x + intercept;
+        }
+
+        // The two gable halves and their flanking eaves share a single
+        // intersection. Pixel rows increase towards the front of the house.
+        private sealed class CrossRoof
+        {
+            internal Gable gable;
+            internal double x, y, rear, front, eaveZ, drop;
+            internal double Peak => eaveZ + drop;
+            internal double RearSlope => drop / (y - rear);
+            internal double FrontSlope => drop / (front - y);
+            internal double SideSlope => drop / (x - gable.left);
+            internal double Fraction(int col) => Math.Min(1, Math.Abs(col - x) / (x - gable.left));
         }
 
         private sealed class Patch
@@ -105,6 +120,7 @@ namespace TidalResonance.Editor
             double slope = EstimateSlope();
             double rise = slope / (1 + slope);
             SolveDepth(datum, rise);
+            FindValleys(pitch - .3f);
             Render(data, thickness, pitch - .3f, rise);
         }
 
@@ -565,11 +581,101 @@ namespace TidalResonance.Editor
             }
         }
 
+        // A dormer or T junction has no central silhouette behind both wings.
+        // Use the strongest band spanning the gable, then centre it in the
+        // painted trim. Never derive the projected rear slope from the front.
+        private void FindValleys(float pitchDelta)
+        {
+            var rows = new List<int>();
+            int Skyline(int l, int r)
+            {
+                rows.Clear();
+                for (int x = l; x <= r; x++) rows.Add(image.First[x]);
+                return Median(rows);
+            }
+
+            foreach (var f in faces)
+            {
+                var g = f.pair;
+                if (g == null || g.dormer || f.left != g.left || g.right - g.left < width * .22) continue;
+                double cx = (g.left + g.right) * .5;
+                if (Math.Abs(cx - g.x) > (g.right - g.left) * .06) continue;
+                double drop = g.lip - g.apex, eaveZ = f.front - g.lip;
+                if (drop <= unit || eaveZ < 0) continue;
+                int skyline = Skyline(g.left, g.right);
+                bool Wing(Face t) => t.slope == 0 && t.crossing == null && t.right - t.left >= width * .07 &&
+                                     t.intercept < g.apex - 2 * unit;
+                Face left = null, right = null;
+                CrossRoof best = null;
+                double strength = 0;
+                foreach (var l in faces)
+                {
+                    if (!Wing(l) || Abs(l.right - g.left) >= unit * 5) continue;
+                    int backL = Skyline(l.left, l.right);
+                    foreach (var r in faces)
+                    {
+                        if (!Wing(r) || r == l || Abs(r.left - g.right) >= unit * 5 ||
+                            Math.Abs(l.intercept - r.intercept) > unit * 3) continue;
+                        int backR = Skyline(r.left, r.right);
+                        double rear = (backL + backR) * .5, front = (l.intercept + r.intercept) * .5;
+                        if (Abs(backL - backR) > unit * 3 || front - rear < 7 * unit ||
+                            rear - skyline < Math.Max(unit * 4, span * .055) || image.First[Round(cx)] > rear - 4 * unit ||
+                            Math.Abs(eaveZ + front - (l.front + r.front) * .5) > span * .12) continue;
+
+                        int center = -1, lo = 0, hi = 0;
+                        double score = 0;
+                        foreach (var s in seams)
+                        {
+                            if (s.strength < 18) break;
+                            if (s.left > g.left || s.right < g.right || s.row <= rear + unit ||
+                                s.row >= rear + (front - rear) * .46) continue;
+                            if (center < 0) { center = lo = hi = s.row; score = s.strength; }
+                            if (Abs(center - s.row) > unit * 3) continue;
+                            lo = Min(lo, s.row);
+                            hi = Max(hi, s.row);
+                        }
+                        double cy = (lo + hi) * .5;
+                        if (score <= strength || cy - rear < 1.5 * unit || drop >= (front - cy) * .94) continue;
+                        strength = score;
+                        left = l;
+                        right = r;
+                        best = new CrossRoof
+                        {
+                            gable = g, x = cx, y = cy, rear = rear, front = front, eaveZ = eaveZ,
+                            // Vary all four slopes together. Keep the eaves fixed
+                            // and the front pitch below the depth reversal limit.
+                            drop = Math.Min(drop * (1 + pitchDelta), (front - cy) * .94)
+                        };
+                    }
+                }
+                if (best == null) continue;
+                left.crossing = right.crossing = best;
+                foreach (var side in faces)
+                    if (side.pair == g) side.crossing = best;
+                Transverse ??= new bool[image.Pixels.Length];
+            }
+        }
+
         private void MarkEdges(int x, Patch p)
         {
             var a = image;
             var f = p.face;
             var g = f.pair;
+            if (f.crossing != null)
+            {
+                var c = f.crossing;
+                if (!p.hidden) Mark(p.end - 1, 1);
+                Mark(Round(c.y), 2);
+                if (g == c.gable)
+                {
+                    if (x == Round(c.x))
+                        for (int row = p.start; row < p.end; row++) Mark(row, 2);
+                    double t = c.Fraction(x);
+                    Mark(Round(c.y + (c.rear - c.y) * t), 3);
+                    Mark(Round(c.y + (c.front - c.y) * t), 3);
+                }
+                return;
+            }
             foreach (var s in seams)
             {
                 if (s.row <= p.start + unit || s.row >= p.end - 5 * unit || s.row >= top + span * .45 ||
@@ -625,11 +731,32 @@ namespace TidalResonance.Editor
                     double d = q?.face.front ?? bases[x], z = d - y;
                     if (q == null && patches.Count > 0 && patches[0].start - y < unit * 5) q = patches[0];
                     Vector3 n = Vector3.down;
+                    var crossRoof = q?.face.crossing;
+                    bool wing = crossRoof != null && q.face.pair != crossRoof.gable;
                     if (q != null && y < q.end)
                     {
                         var f = q.face;
                         if (q.trim || f.weak) quality[i] = weak;
-                        if (f.slope == 0)
+                        if (crossRoof != null)
+                        {
+                            var c = crossRoof;
+                            double t = c.Fraction(x);
+                            wing |= y >= c.y + (c.rear - c.y) * t && y <= c.y + (c.front - c.y) * t;
+                            // For h(x,row) and depth = row + h, the world normal
+                            // is proportional to (-hx, hrow, 1 + hrow).
+                            if (wing)
+                            {
+                                double gy = y < c.y ? c.RearSlope : -c.FrontSlope;
+                                z = c.Peak + gy * (y - c.y);
+                                n = new Vector3(0, (float)gy, (float)(1 + gy));
+                            }
+                            else
+                            {
+                                z = c.Peak - c.SideSlope * Math.Abs(x - c.x);
+                                n = new Vector3((float)(x < c.x ? -c.SideSlope : c.SideSlope), 0, 1);
+                            }
+                        }
+                        else if (f.slope == 0)
                         {
                             int crest = q.crest == 0 ? y : q.crest;
                             double dy = y < crest ? -k : k;
@@ -656,6 +783,12 @@ namespace TidalResonance.Editor
                         }
                         if (patches.Count == 0 || (q == null && patches[0].start - y > unit * 5))
                             quality[i] = missing;
+                        if (wing)
+                        {
+                            double foot = Contacts[x] >= 0 ? Contacts[x] : d;
+                            double blend = Math.Clamp((foot - y) / Math.Max(1, foot - crossRoof.front), 0, 1);
+                            z += (crossRoof.eaveZ + crossRoof.front - d) * blend;
+                        }
                     }
                     // HTML measures the visible surface. Only the hidden part
                     // of the caster interval depends on the thickness slider.
@@ -664,7 +797,17 @@ namespace TidalResonance.Editor
                     sample.front = sample.z + (y - bottom);
                     sample.normal = n.normalized;
                     double run = q == null ? 0 : Math.Max(0, q.end - q.start) * (q.face.slope == 0 ? 1 - k : 1);
-                    sample.back = Min(sample.front, (float)(d - bottom - run * thickness));
+                    if (wing)
+                    {
+                        Transverse[i] = true;
+                        d = crossRoof.front + crossRoof.eaveZ;
+                        run = crossRoof.front - crossRoof.rear;
+                    }
+                    // A crossing already describes the exposed surface along
+                    // each row. Extruding its peak through the other pitch
+                    // creates an invisible blocker above the rear valleys.
+                    sample.back = crossRoof != null && y < q.end
+                        ? sample.front : Min(sample.front, (float)(d - bottom - run * thickness));
                     // A rear pitch can advance more than one ground texel
                     // per image row. Cover the interval up to the preceding
                     // sample, but never bridge a cutout or a different face.
@@ -685,11 +828,13 @@ namespace TidalResonance.Editor
                     if (x - kx >= a.Left && a.Has(i - kx) && quality[i - kx] == trusted)
                     {
                         data[i] = data[i - kx];
+                        if (Transverse != null) Transverse[i] = Transverse[i - kx];
                         break;
                     }
                     if (x + kx <= a.Right && a.Has(i + kx) && quality[i + kx] == trusted)
                     {
                         data[i] = data[i + kx];
+                        if (Transverse != null) Transverse[i] = Transverse[i + kx];
                         break;
                     }
                 }

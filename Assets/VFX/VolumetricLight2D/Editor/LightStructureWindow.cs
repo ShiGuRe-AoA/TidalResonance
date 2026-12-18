@@ -135,7 +135,8 @@ namespace TidalResonance.Editor
                 if (volume.RoofEdges == null) return;
                 var overlay = (Color32[])image.Pixels.Clone();
                 for (int j = 0; j < overlay.Length; j++)
-                    if (volume.RoofEdges[j] > 0) overlay[j] = Colors[volume.RoofEdges[j] - 1];
+                    if (volume.RoofEdges[j] > 0)
+                        overlay[j] = volume.RoofEdges[j] == 3 ? Colors[3] : Colors[volume.RoofEdges[j] - 1];
                 debug = Texture(overlay);
                 return;
             }
@@ -186,7 +187,8 @@ namespace TidalResonance.Editor
             bool flat = volume.RoofEdges != null && DemoFlatRoof.Matches(image);
             if (flat) hint = "平顶分层（临时素材）";
             if (volume.RoofEdges != null && channel == 0 && showStructure)
-                hint += flat ? "    ·    蓝檐 黄接地" : "    ·    蓝檐 红脊 黄接地";
+                hint += flat ? "    ·    蓝檐 黄接地" : volume.Transverse != null
+                    ? "    ·    蓝檐 红脊 绿谷 黄接地" : "    ·    蓝檐 红脊 黄接地";
             if (channel == 3) hint += "    ·    黑远白近";
             EditorGUILayout.BeginHorizontal();
             EditorGUILayout.LabelField($"{image.W} × {image.H}    ·    {hint}", EditorStyles.miniLabel);

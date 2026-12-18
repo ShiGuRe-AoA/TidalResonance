@@ -463,6 +463,9 @@ namespace TidalResonance.Editor
                     if (start < 0) start = 0;
                     if (end >= ny) end = ny - 1;
                     float z = s.z * sy * gain + obj.lift;
+                    // Reserve the opposite sign for the transverse roof and
+                    // its walls. Both halves retain the same instance ID.
+                    int solidId = volume.Transverse != null && volume.Transverse[j] ? -obj.id : obj.id;
                     bool leaves = volume.IsFoliage(j);
                     float low = leaves ? Mathf.Max(obj.lift, z - pixelHeight)
                         : suspended ? Mathf.Max(obj.lift, z - shell) : obj.lift;
@@ -487,7 +490,7 @@ namespace TidalResonance.Editor
                             if (field[i].r == 0 || low < field[i].a) field[i].a = low;
                             if (z <= field[i].r) continue;
                             field[i].r = z;
-                            casterIds[i].x = obj.id;
+                            casterIds[i].x = solidId;
                         }
                     }
                 }
@@ -529,9 +532,10 @@ namespace TidalResonance.Editor
             {
                 if (!image.Has(i)) { pixels[i] = Color.clear; continue; }
                 var sample = volume.Data[i];
-                // Reuse both alpha channels. |slope| <= .45 keeps covered texels above the .5 clip.
+                // Alpha magnitude stores relief, sign selects the roof body.
                 Vector2 slope = slopes == null ? Vector2.zero : slopes[i];
-                pixels[i] = new Color(sample.z, sample.front, LightRamp.Luminance(image.Pixels[i]), 1 + slope.x);
+                float sign = volume.Transverse != null && volume.Transverse[i] ? -1 : 1;
+                pixels[i] = new Color(sample.z, sample.front, LightRamp.Luminance(image.Pixels[i]), sign * (1 + slope.x));
                 Vector3 n = sample.normal;
                 vectors[i] = new Color(n.x, n.y, n.z, slope.y);
             }
