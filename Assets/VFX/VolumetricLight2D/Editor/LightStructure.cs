@@ -133,13 +133,12 @@ namespace TidalResonance.Editor
         internal static bool IsDemoBuilding(string key)
         {
             const string houses = "sprite_15b367e11a2553d4c963cbcd75b9b8db_";
-            const string buildings = "sprite_c5fe613597e29b348a777b5fa3a047a0_";
             switch (key)
             {
                 case houses + "21300054":    // CLT_Houses_27
                 case houses + "21300056":    // CLT_Houses_28
-                case buildings + "21300004": // CLT_Buildings_2 (clock tower)
-                case buildings + "21300126": // CLT_Buildings_63 (shop)
+                case DemoFlatRoof.ClockTower:
+                case DemoFlatRoof.Shop:
                     return true;
                 default:
                     return false;

@@ -88,6 +88,7 @@ namespace TidalResonance.Editor
 
         internal void Build(SpriteVolume.Sample[] data, float thickness, float pitch)
         {
+            if (DemoFlatRoof.TryBuild(image, bottom, data, Contacts, Edges, thickness)) return;
             var tracks = TraceBands();
             foreach (var track in tracks)
             {

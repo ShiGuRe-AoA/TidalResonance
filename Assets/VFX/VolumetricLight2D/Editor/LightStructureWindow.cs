@@ -183,7 +183,10 @@ namespace TidalResonance.Editor
                 LightStructure.DrawRoofMode();
             if (channel == 2 && volume.Lines.shape == LightShape.Roof) LightStructure.DrawBuildingDetail();
             string hint = volume.Lines == saved ? "已保存配置" : "自动估算";
-            if (volume.RoofEdges != null && channel == 0 && showStructure) hint += "    ·    蓝檐 红脊 黄接地";
+            bool flat = volume.RoofEdges != null && DemoFlatRoof.Matches(image);
+            if (flat) hint = "平顶分层（临时素材）";
+            if (volume.RoofEdges != null && channel == 0 && showStructure)
+                hint += flat ? "    ·    蓝檐 黄接地" : "    ·    蓝檐 红脊 黄接地";
             if (channel == 3) hint += "    ·    黑远白近";
             EditorGUILayout.BeginHorizontal();
             EditorGUILayout.LabelField($"{image.W} × {image.H}    ·    {hint}", EditorStyles.miniLabel);
