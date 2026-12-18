@@ -26,23 +26,33 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float2 _BlurAxis;
             static const int MaxRadius = 16;
 
-            float Occlusion(float4 segment, float ray, float softness, float2 ids, float receiverId)
+            float Occlusion(float4 segment, float ray, float softness, float2 ids, float3 ignored)
             {
                 float solid = saturate((segment.r - ray) / softness);
                 if (segment.a > 0) solid = min(solid, saturate((ray - segment.a) / softness));
                 float leaves = saturate(min(ray - segment.g, segment.b - ray) / softness);
-                // Zero is ground. Opposite signs are distinct roof bodies.
-                if (receiverId != 0)
+                // A wall meets the underside of both signed roof bodies.
+                // Their filled ground intervals must not darken that facade.
+                if (ignored.x != 0)
                 {
-                    if (ids.x == receiverId) solid = 0;
-                    if (ids.y == receiverId) leaves = 0;
+                    if (any(ids.xxx == ignored)) solid = 0;
+                    if (ids.y == ignored.x) leaves = 0;
                 }
                 return max(solid, leaves * .89);
             }
 
+            // Normal alpha is 0 for other objects, 1/3 for a facade,
+            // 2/3 for a lower awning and 1 for the main roof.
+            float3 ShadowOwners(float id, float surface)
+            {
+                bool attached = surface > .25 && surface < .75;
+                // The shared facade is an internal fill for either half.
+                return float3(id, attached ? -id : id, abs(id) + .5);
+            }
+
             // Return visibility and travel to the strongest blocker. For
             // equally opaque hits prefer the nearest one to preserve contact.
-            float2 Visibility(float2 start, float z, int budget, float receiverId)
+            float2 Visibility(float2 start, float z, int budget, float3 ignored)
             {
                 float bias = 1.25 * _Field.w;
                 if (z + bias >= _Field.z || _Sun.w >= .9999) return float2(1, 0);
@@ -63,13 +73,13 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     float4 segment = tex2Dlod(_MainTex, float4(uv, 0, 0));
                     float ray = z + _Sun.z * dist + bias;
                     float softness = max(_Field.w, dist * .042);
-                    float2 ids = receiverId != 0 ? tex2Dlod(_Owners, float4(uv, 0, 0)).rg : 0;
-                    float blocked = Occlusion(segment, ray, softness, ids, receiverId);
+                    float2 ids = ignored.x != 0 ? tex2Dlod(_Owners, float4(uv, 0, 0)).rg : 0;
+                    float blocked = Occlusion(segment, ray, softness, ids, ignored);
                     if (_Moving > 0)
                     {
                         float4 moving = tex2Dlod(_MovingHeight, float4(uv, 0, 0));
-                        float2 other = receiverId != 0 ? tex2Dlod(_MovingOwner, float4(uv, 0, 0)).rg : 0;
-                        blocked = max(blocked, Occlusion(moving, ray, softness, other, receiverId));
+                        float2 other = ignored.x != 0 ? tex2Dlod(_MovingOwner, float4(uv, 0, 0)).rg : 0;
+                        blocked = max(blocked, Occlusion(moving, ray, softness, other, ignored));
                     }
                     float visibility = 1 - blocked;
                     if (visibility < hit.x) hit = float2(visibility, dist);
@@ -135,10 +145,10 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 return value / weight;
             }
 
-            float Shadow(float2 uv, float2 start, float z, float owner)
+            float Shadow(float2 uv, float2 start, float z, float3 ignored)
             {
                 if (_Control.w > 0) return tex2Dlod(_ShadowMask, float4(uv, 0, 0)).r;
-                return Visibility(start, z, 384, owner).x;
+                return Visibility(start, z, 384, ignored).x;
             }
 
             float4 frag(v2f_img input) : SV_Target
@@ -168,7 +178,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float4 receiver = tex2D(_Receivers, input.uv);
                 float2 baseUV = uv - float2(0, receiver.g * _Field.y);
                 float z = receiver.r;
-                float3 N = tex2D(_Normals, input.uv).xyz * 2 - 1;
+                float4 surface = tex2D(_Normals, input.uv);
+                float3 N = surface.xyz * 2 - 1;
                 if (_Control.z == 5) return float4(receiver.a != 0 ? N * .5 + .5 : float3(0,0,0), 1);
                 if (_Control.z == 6) return float4((z / _Field.z).xxx, 1);
                 float air = 0;
@@ -176,7 +187,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     air = AirFraction(input.uv, receiver, baseUV) * saturate(1 - z / _Field.z) * _Control.y;
                 if (_Control.z == 3) return float4(_AirColor * air, 1);
 
-                float visibility = Shadow(input.uv, baseUV, z, receiver.a);
+                float visibility = Shadow(input.uv, baseUV, z, ShadowOwners(receiver.a, surface.a));
                 float facing = 1;
                 float3 L = normalize(float3(_Sun.xy, _Sun.z));
                 // Ground has no stored normal. Preserve its direct visibility
@@ -213,6 +224,16 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float lift = max(0, response) * visibility * .32 * saturate(3.2 * receiver.b);
                 opacity = lerp(opacity, 1, lift);
                 pigment = lerp(pigment, 1, lift);
+
+                // A dark tile can be darker than the shadow tint itself.
+                // Retain continuous diffuse modulation even when both slopes
+                // land on the same step of the two-colour ramp.
+                if (surface.a > .5)
+                {
+                    float attenuation = shade * (1 - lit);
+                    pigment *= 1 - attenuation;
+                    opacity = lerp(opacity, 1, attenuation);
+                }
 
                 // Tint the whole composite uniformly, then add untinted air scattering.
                 pigment = lerp(pigment, _GlobalTint.rgb, _GlobalTint.a);
@@ -263,7 +284,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             {
                 float4 receiver = _Control.z == 7 ? 0 : tex2D(_Receivers, input.uv);
                 float2 start = _Viewport.xy + _Viewport.zw * input.uv - float2(0, receiver.g * _Field.y);
-                float2 hit = Visibility(start, receiver.r, 384, receiver.a);
+                float surface = receiver.a == 0 ? 0 : tex2Dlod(_Normals, float4(input.uv, 0, 0)).a;
+                float2 hit = Visibility(start, receiver.r, 384, ShadowOwners(receiver.a, surface));
                 float pixels = hit.y * _Field.x * _Receivers_TexelSize.z / _Viewport.z;
                 float radius = _Control.w * min(MaxRadius, .85 + pixels * .095);
                 return float4(hit.x, hit.x < 1 ? radius : 0, receiver.a, 1);
@@ -419,7 +441,10 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float3 slope = float3(abs(data.a) - 1, local.a, local.a) * _BuildingDetail;
                 n += slope - n * dot(n, slope);
                 n *= float3(_Scale.y, 1, rcp(_Scale.z));
-                normal = float4(normalize(n) * .5 + .5, 1);
+                // Unpack the class before passing luminance to the ramp.
+                float surface = floor(data.z * .5);
+                data.z -= surface * 2;
+                normal = float4(normalize(n) * .5 + .5, surface / 3);
                 receiver = float4(data.x * _Scale.x * _Scale.z + _Lift,
                     world.y - _RootY + data.y * _Scale.x, data.z, data.a < 0 ? -_Scale.w : _Scale.w);
             }

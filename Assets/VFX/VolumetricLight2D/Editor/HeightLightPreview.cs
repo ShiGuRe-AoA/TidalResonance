@@ -467,9 +467,15 @@ namespace TidalResonance.Editor
                     if (end >= ny) end = ny - 1;
                     float height = limits == null ? s.z : limits[col].Height(s);
                     float z = height * sy * gain + obj.lift;
-                    // Reserve the opposite sign for the transverse roof and
-                    // its walls. Both halves retain the same instance ID.
-                    int solidId = volume.Transverse != null && volume.Transverse[j] ? -obj.id : obj.id;
+                    // Roof halves use signed IDs. A filled facade belongs
+                    // to both halves. The RGFloat owner map stores its half
+                    // step exactly without changing the ground height.
+                    float solidId = obj.id;
+                    if (volume.Transverse != null)
+                    {
+                        if (limits != null && s.normal.z == 0) solidId += .5f;
+                        else if (volume.Transverse[j]) solidId = -solidId;
+                    }
                     bool leaves = volume.IsFoliage(j);
                     float low = leaves ? Mathf.Max(obj.lift, z - pixelHeight)
                         : suspended ? Mathf.Max(obj.lift, z - shell) : obj.lift;
@@ -532,15 +538,44 @@ namespace TidalResonance.Editor
             var pixels = data.GetPixelData<Color>(0);
             var vectors = new Color[pixels.Length];
             var slopes = volume.BuildingSlopes();
+            bool building = volume.CasterLimits != null;
+            // Track a continuous facade between two storeys. A lower
+            // awning must not inherit the solid fill beneath a dormer.
+            int wallGap = Mathf.Max(3, Mathf.CeilToInt(image.Span * .07f));
+            int[] wallRows = building ? new int[image.W] : null;
+            if (building) System.Array.Fill(wallRows, -1);
             for (int i = 0; i < pixels.Length; i++)
             {
-                if (!image.Has(i)) { pixels[i] = Color.clear; continue; }
+                if (!image.Has(i))
+                {
+                    if (building) wallRows[i % image.W] = -1;
+                    pixels[i] = Color.clear;
+                    continue;
+                }
                 var sample = volume.Data[i];
-                // Alpha magnitude stores relief, sign selects the roof body.
+                Vector3 n = sample.normal;
+                int surface = 0;
+                if (building)
+                {
+                    // -1 before the first roof, -2 below a storey break.
+                    ref int rows = ref wallRows[i % image.W];
+                    if (n.z == 0)
+                    {
+                        surface = 1;
+                        if (rows >= 0) rows++;
+                    }
+                    else
+                    {
+                        rows = rows == -2 || rows >= wallGap ? -2 : 0;
+                        surface = rows == -2 ? 2 : 3;
+                    }
+                }
+                // RGBAFloat: two units per surface class leave [0,1] for
+                // luminance. Alpha magnitude stores relief, sign the roof body.
                 Vector2 slope = slopes == null ? Vector2.zero : slopes[i];
                 float sign = volume.Transverse != null && volume.Transverse[i] ? -1 : 1;
-                pixels[i] = new Color(sample.z, sample.front, LightRamp.Luminance(image.Pixels[i]), sign * (1 + slope.x));
-                Vector3 n = sample.normal;
+                float light = surface * 2 + LightRamp.Luminance(image.Pixels[i]);
+                pixels[i] = new Color(sample.z, sample.front, light, sign * (1 + slope.x));
                 vectors[i] = new Color(n.x, n.y, n.z, slope.y);
             }
             data.Apply(false, true);

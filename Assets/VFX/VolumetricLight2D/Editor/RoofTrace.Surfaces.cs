@@ -35,7 +35,7 @@ namespace TidalResonance.Editor
 
         private sealed class Deck
         {
-            internal int left, right, back, crest, floor, frontId;
+            internal int left, right, back, crest, floor, frontId, rearId;
             internal double edge;
             internal readonly List<Face> members = new List<Face>();
         }
@@ -53,6 +53,7 @@ namespace TidalResonance.Editor
         private int[] owner, walls;
         private double roofPitch;
         private readonly List<int> samples = new List<int>();
+        private readonly List<Deck> continuousSlopes = new List<Deck>();
 
         private int Plane(Kind kind, double x, double y, double z, double a, double b, bool wing = false)
         {
@@ -94,6 +95,8 @@ namespace TidalResonance.Editor
             if (!TryTerraces()) PaintRoofs();
             WriteSurfaces(data, thickness);
             BuildCasterLimits(data);
+            AlignRoofLighting(data);
+            FindSurfaceEdges();
         }
 
         // Separate changes in the wall foot. A high interval between two
@@ -267,6 +270,15 @@ namespace TidalResonance.Editor
             double z = p.floor - p.edge;
             p.frontId = Plane(Kind.Front, 0, p.edge, z, 0, -roofPitch);
             int rear = Plane(Kind.Rear, 0, p.crest, z + roofPitch * (p.edge - p.crest), 0, roofPitch);
+            p.rearId = rear;
+            // Two outward-sloping ends on the same eave track bound one
+            // front slope. A repeated tile row within it is not a ridge.
+            if (p.back < p.crest &&
+                faces.Exists(f => f.track == p.members[0].track && f.right == p.left - 1 && f.slope < -.2 &&
+                    Abs(f.At(f.right) - p.edge) <= 3 * unit) &&
+                faces.Exists(f => f.track == p.members[p.members.Count - 1].track && f.left == p.right + 1 &&
+                    f.slope > .2 && Abs(f.At(f.left) - p.edge) <= 3 * unit))
+                continuousSlopes.Add(p);
             for (int x = p.left; x <= p.right; x++)
             {
                 Paint(x, p.back, p.crest, rear);
@@ -588,10 +600,64 @@ namespace TidalResonance.Editor
                     rear = Min(rear, s.front);
                     s.back = p.kind == Kind.Wall ? s.front - (s.front - rear) * thickness : s.front;
                     if (y > 0 && owner[i - w] == id) s.back = Min(s.back, data[i - w].front);
-                    if (x == 0 || x == w - 1 || y == 0 || y == image.H - 1 ||
-                        owner[i - 1] != id || owner[i + 1] != id || owner[i - w] != id || owner[i + w] != id)
-                        Edges[i] = p.kind == Kind.Wall ? (byte)1 : (byte)3;
                 }
+            }
+        }
+
+        // Correct the light-facing plane after the projection has been
+        // built. Keep heights, depths and the ground shadow unchanged.
+        private void AlignRoofLighting(SpriteVolume.Sample[] data)
+        {
+            void Relight(int i, int id)
+            {
+                owner[i] = id;
+                data[i].normal = planes[id].normal;
+            }
+            foreach (var p in continuousSlopes)
+            {
+                for (int x = p.left; x <= p.right; x++)
+                for (int y = p.back; y < p.crest; y++)
+                {
+                    int i = y * image.W + x;
+                    if (owner[i] == p.rearId) Relight(i, p.frontId);
+                }
+            }
+            // A short continuation of a fitted side can fall below the
+            // minimum sheet width. Borrow the adjacent plane only along
+            // its measured strip, never across a window or a cutout.
+            foreach (var f in faces)
+            {
+                if (f.pair != null || Abs(f.slope) < .2 || f.right - f.left >= width * .035) continue;
+                int dir = Sign(f.slope);
+                int adjacent = dir > 0 ? f.left - 1 : f.right + 1;
+                if (!faces.Exists(q => q != f && q.track == f.track && q.left <= adjacent &&
+                    q.right >= adjacent && Abs(q.slope - f.slope) < .35 && Abs(q.At(adjacent) - f.At(adjacent)) < 3 * unit))
+                    continue;
+                foreach (var t in f.track)
+                {
+                    if (t.x < f.left || t.x > f.right) continue;
+                    for (int y = t.start; y < t.end; y++)
+                    {
+                        int i = y * image.W + t.x;
+                        if (owner[i] == 0 || planes[owner[i]].kind != Kind.Wall) continue;
+                        int id = owner[y * image.W + adjacent];
+                        if (planes[id].kind == Kind.Side && Sign(planes[id].normal.x) == dir) Relight(i, id);
+                    }
+                }
+            }
+        }
+
+        private void FindSurfaceEdges()
+        {
+            int w = image.W;
+            for (int x = image.Left; x <= image.Right; x++)
+            for (int y = image.First[x]; y <= image.Last[x]; y++)
+            {
+                int i = y * w + x, id = owner[i];
+                if (id == 0) continue;
+                if (x == 0 || x == w - 1 || y == 0 || y == image.H - 1 ||
+                    owner[i - 1] != id || owner[i + 1] != id || owner[i - w] != id || owner[i + w] != id)
+                    Edges[i] = planes[id].kind == Kind.Wall ? (byte)1 : (byte)3;
             }
         }
     }
