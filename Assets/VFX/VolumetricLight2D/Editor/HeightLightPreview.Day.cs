@@ -211,6 +211,7 @@ namespace TidalResonance.Editor
         }
 
         private bool showDayKeys;
+        private static readonly GUIContent DifferenceColumn = new GUIContent("差异", "该时刻的天气差异强度，实际混合比例还会乘以区域权重");
         private static readonly GUIContent[] KeyColumns =
         {
             new GUIContent("时刻", "点击时间暂停并预览该时刻"),
@@ -225,24 +226,36 @@ namespace TidalResonance.Editor
         private void DrawDayKeys()
         {
             showDayKeys = EditorGUILayout.Foldout(showDayKeys, "晴天预设总览（点击时刻预览）", true);
-            if (!showDayKeys) return;
+            if (showDayKeys) DrawPresetTable(overcast: false);
+        }
+
+        private void DrawPresetTable(bool overcast)
+        {
+            int tintColumn = overcast ? 7 : 6;
             EditorGUILayout.BeginVertical(EditorStyles.helpBox);
             Rect row = EditorGUILayout.GetControlRect();
-            float step = (row.width - 50 - 66) / 5;
+            float step = (row.width - 50 - 66) / (tintColumn - 1);
             Rect Cell(int column)
             {
                 if (column == 0) return new Rect(row.x, row.y, 48, row.height);
-                return new Rect(row.x + 50 + (column - 1) * step, row.y, column == 6 ? 66 : step, row.height);
+                return new Rect(row.x + 50 + (column - 1) * step, row.y, column == tintColumn ? 66 : step, row.height);
             }
 
-            for (int c = 0; c < KeyColumns.Length; c++)
+            for (int c = 0; c < KeyColumns.Length - 1; c++)
                 GUI.Label(Cell(c), KeyColumns[c], EditorStyles.centeredGreyMiniLabel);
+            if (overcast) GUI.Label(Cell(6), DifferenceColumn, EditorStyles.centeredGreyMiniLabel);
+            GUI.Label(Cell(tintColumn), KeyColumns[6], EditorStyles.centeredGreyMiniLabel);
             int selected = EditableKey();
             for (int i = 0; i < dayKeys.Length; i++)
             {
                 row = EditorGUILayout.GetControlRect();
                 var key = dayKeys[i];
                 Sky light = key.light;
+                if (overcast)
+                {
+                    CloudKey cloud = weather.keys[i];
+                    light = new Sky(light.altitude, cloud.direct, cloud.density, cloud.contrast, cloud.tint);
+                }
                 if (i == selected) EditorGUI.DrawRect(row, new Color(.25f, .56f, .9f, .24f));
                 if (GUI.Button(Cell(0), AtmosphereTimes[i + 1], EditorStyles.miniButton)) Seek(key.hour);
                 GUI.Label(Cell(1), $"{Azimuth(key.hour):0.#}°", EditorStyles.centeredGreyMiniLabel);
@@ -250,7 +263,9 @@ namespace TidalResonance.Editor
                 GUI.Label(Cell(3), light.direct.ToString("0.00"), EditorStyles.centeredGreyMiniLabel);
                 GUI.Label(Cell(4), light.contrast.ToString("0.00"), EditorStyles.centeredGreyMiniLabel);
                 GUI.Label(Cell(5), light.density.ToString("0.00"), EditorStyles.centeredGreyMiniLabel);
-                Rect swatch = Cell(6);
+                if (overcast)
+                    GUI.Label(Cell(6), $"{DifferenceAt(key.hour) * 100:0}%", EditorStyles.centeredGreyMiniLabel);
+                Rect swatch = Cell(tintColumn);
                 Color tint = light.tint;
                 EditorGUI.DrawRect(new Rect(swatch.x + 2, row.y + 3, 15, row.height - 6),
                     new Color(tint.r, tint.g, tint.b));
@@ -258,7 +273,9 @@ namespace TidalResonance.Editor
                 GUI.Label(swatch, new GUIContent($"{tint.a * 100:0.#}%", "#" + ColorUtility.ToHtmlStringRGB(tint)),
                     EditorStyles.centeredGreyMiniLabel);
             }
-            if (!followDayContrast)
+            if (overcast)
+                EditorGUILayout.LabelField("表中为阴天预设值，实际光照按差异曲线与区域权重混合。", EditorStyles.miniLabel);
+            else if (!followDayContrast)
                 EditorGUILayout.LabelField($"对比度已手动固定为 {contrast:0.00}，表中显示预设值。", EditorStyles.miniLabel);
             EditorGUILayout.EndVertical();
         }

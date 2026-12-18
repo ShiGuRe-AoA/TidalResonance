@@ -104,6 +104,8 @@ namespace TidalResonance.Editor
             SceneView.RepaintAll();
         }
 
+        private bool showOvercastKeys;
+
         private void DrawWeatherControls()
         {
             EditorGUILayout.BeginHorizontal();
@@ -146,6 +148,11 @@ namespace TidalResonance.Editor
                 if (weather.zones.Count > 0) DrawZoneSettings();
                 else EditorGUILayout.HelpBox("添加对照区可直接比较晴天与阴天。放置后区域固定在地图上。", MessageType.Info);
                 if (EditorGUI.EndChangeCheck()) weatherDirty = true;
+            }
+            if (cycling)
+            {
+                showOvercastKeys = EditorGUILayout.Foldout(showOvercastKeys, "阴天预设总览（点击时刻预览）", true);
+                if (showOvercastKeys) DrawPresetTable(overcast: true);
             }
             editOvercast = EditorGUILayout.Foldout(editOvercast, "阴天光照参数", true);
             if (editOvercast)
@@ -342,7 +349,8 @@ namespace TidalResonance.Editor
             }
         }
 
-        private float WeatherDifference => cycling ? Mathf.Clamp01(DifferenceCurve.Evaluate(hour)) : 1f;
+        private float DifferenceAt(float time) => Mathf.Clamp01(DifferenceCurve.Evaluate(time));
+        private float WeatherDifference => cycling ? DifferenceAt(hour) : 1f;
 
         private void DrawWeatherDifference()
         {
