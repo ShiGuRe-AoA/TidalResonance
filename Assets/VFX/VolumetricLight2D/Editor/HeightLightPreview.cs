@@ -67,7 +67,10 @@ namespace TidalResonance.Editor
         private float low = .35f, high = .7f, transition = .2f, lightTint = .17f;
         private readonly Color[] rampPixels = new Color[LightRamp.Size];
         private Texture2D ramp;
-        private Vector2 scroll;
+        private enum Panel { Lighting, Weather, Color, Structure }
+        private static readonly string[] PanelNames = { "光照", "天气", "调色", "结构与调试" };
+        private Panel panel;
+        private readonly Vector2[] panelScroll = new Vector2[PanelNames.Length];
         private float heightScale = 1, ridge = .3f, thickness = .85f, selectionScale = 1;
         private LightShape selectedShape;
         private float selectionLift;
@@ -180,22 +183,65 @@ namespace TidalResonance.Editor
 
         private void OnGUI()
         {
-            scroll = EditorGUILayout.BeginScrollView(scroll);
+            CheckWeatherScene();
             EditorGUI.BeginChangeCheck();
-            enabledPreview = EditorGUILayout.ToggleLeft("在 2D Scene 视图显示预览", enabledPreview);
+            EditorGUILayout.BeginHorizontal();
+            enabledPreview = EditorGUILayout.ToggleLeft("2D 场景预览", enabledPreview, EditorStyles.boldLabel);
+            if (weather.enabled && GUILayout.Button(view == 8 ? "返回合成" : "天气权重", EditorStyles.miniButton, GUILayout.Width(84)))
+            {
+                view = view == 8 ? 0 : 8;
+                SceneView.RepaintAll();
+            }
+            EditorGUILayout.EndHorizontal();
             int mode = GUILayout.SelectionGrid(view == 8 ? -1 : view, Views, 4);
             if (mode >= 0) view = mode;
-            DrawWeatherControls();
-            EditorGUILayout.Space();
+            EditorGUILayout.Space(4);
             DrawLightingMode();
+            if (view == 8)
+                EditorGUILayout.LabelField("天气权重 · 黑色为晴天，白色为阴天，灰色为过渡。", EditorStyles.miniLabel);
+            EditorGUILayout.Space(6);
+            Panel next = (Panel)GUILayout.Toolbar((int)panel, PanelNames);
+            if (panel != next)
+            {
+                GUI.FocusControl(null);
+                panel = next;
+                SceneView.RepaintAll();
+            }
+
+            panelScroll[(int)panel] = EditorGUILayout.BeginScrollView(panelScroll[(int)panel]);
+            EditorGUILayout.Space(4);
+            if (!SceneView.lastActiveSceneView || !SceneView.lastActiveSceneView.in2DMode)
+                EditorGUILayout.HelpBox("请打开 Scene 窗口并切换到 2D 模式。", MessageType.Info);
+            else if (!material && enabledPreview && view != 4)
+                EditorGUILayout.HelpBox("等待 Scene 重绘。若预览未显示，请检查预览 Shader 是否导入成功。", MessageType.Info);
+            if (skippedMaps > 0)
+                EditorGUILayout.HelpBox("部分 Tilemap 范围过大，已跳过。请选择更小的独立建筑。", MessageType.Warning);
+            switch (panel)
+            {
+                case Panel.Lighting: DrawLightingControls(); break;
+                case Panel.Weather: DrawWeatherControls(); break;
+                case Panel.Color: DrawColorControls(); break;
+                case Panel.Structure: DrawStructureControls(); break;
+            }
+            EditorGUILayout.EndScrollView();
+            if (EditorGUI.EndChangeCheck()) SceneView.RepaintAll();
+        }
+
+        private void DrawLightingControls()
+        {
+            if (cycling) DrawDaySettings();
+            EditorGUILayout.LabelField("投影与补光", EditorStyles.boldLabel);
             strength = EditorGUILayout.Slider("投影强度", strength, 0, 1);
             softness = EditorGUILayout.Slider("投影柔化", softness, 0, 1);
             ambient = EditorGUILayout.Slider(AmbientLabel, ambient, 0, 1);
             skyFill = EditorGUILayout.Slider(SkyLabel, skyFill, 0, 1);
             DrawAtmosphere();
-            DrawColorControls();
-            if (EditorGUI.EndChangeCheck()) SceneView.RepaintAll();
+            if (cycling) DrawDayKeys();
+        }
 
+        private void DrawStructureControls()
+        {
+            EditorGUILayout.LabelField("高度场与建筑", EditorStyles.boldLabel);
             EditorGUI.BeginChangeCheck();
             quality = EditorGUILayout.Popup(QualityLabel, quality, QualityLabels);
             heightScale = EditorGUILayout.Slider("全局高度倍率", heightScale, .4f, 1.6f);
@@ -207,8 +253,9 @@ namespace TidalResonance.Editor
             LightStructure.DrawBuildingDetail();
             EditorGUI.BeginChangeCheck();
             EditorGUILayout.Space();
+            EditorGUILayout.LabelField("选中对象 · 临时预览", EditorStyles.boldLabel);
             var selected = Selection.activeTransform;
-            EditorGUILayout.LabelField("临时预览", selected ? selected.name : "未选中场景对象");
+            EditorGUILayout.LabelField("当前对象", selected ? selected.name : "未选中场景对象");
             LightShape shape = (LightShape)EditorGUILayout.Popup("选中对象形状", (int)selectedShape, Shapes);
             if (shape != selectedShape) { selectedShape = shape; Refresh(); }
             float multiplier = EditorGUILayout.Slider("选中对象高度倍率", selectionScale, .25f, 2.5f);
@@ -225,25 +272,18 @@ namespace TidalResonance.Editor
             if (GUILayout.Button("重新扫描场景")) Refresh();
             EditorGUILayout.EndHorizontal();
 
-            if (!SceneView.lastActiveSceneView || !SceneView.lastActiveSceneView.in2DMode)
-                EditorGUILayout.HelpBox("请打开 Scene 窗口并切换到 2D 模式。", MessageType.Info);
-            else if (!material && enabledPreview && view != 4)
-                EditorGUILayout.HelpBox("等待 Scene 重绘。若预览未显示，请检查预览 Shader 是否导入成功。", MessageType.Info);
-            else
-                EditorGUILayout.HelpBox($"已识别 {proxies.Count} 个代理。自动识别项目中的建筑、树木、摊位与角色。其他对象可选中后指定形状。关闭窗口即撤销显示。", MessageType.Info);
-            if (skippedMaps > 0)
-                EditorGUILayout.HelpBox("部分 Tilemap 范围过大，已跳过。请选择更小的独立建筑。", MessageType.Warning);
+            EditorGUILayout.LabelField($"已识别 {proxies.Count} 个代理 · 关闭窗口后撤销预览", EditorStyles.miniLabel);
             showTimings = EditorGUILayout.Foldout(showTimings, "性能采样（最近一次 CPU 耗时）", true);
             if (showTimings)
             {
                 EditorGUILayout.LabelField($"扫描 {scanMs:F2} ms    重建 {bakeMs:F2} ms    渲染提交 {submitMs:F2} ms");
                 EditorGUILayout.LabelField($"高度场（{builtTiles} 块）{fieldMs:F2} ms    表面 {surfaceMs:F2} ms    上传 {uploadMs:F2} ms");
             }
-            EditorGUILayout.EndScrollView();
         }
 
         private void DrawColorControls()
         {
+            EditorGUILayout.LabelField("对比度与全局色", EditorStyles.boldLabel);
             if (cycling) followDayContrast = EditorGUILayout.Toggle("对比度随昼夜变化", followDayContrast);
             using (new EditorGUI.DisabledScope(cycling && followDayContrast))
             {
@@ -737,7 +777,7 @@ namespace TidalResonance.Editor
             BindWeatherMap(VisibleBounds(cam), (rw + 1) / 2, (rh + 1) / 2);
             RenderOverlay(overlay);
             submitMs = Elapsed(submit);
-            if (showTimings) Repaint();
+            if (panel == Panel.Structure && showTimings) Repaint();
 
             if (view == 0)
             {

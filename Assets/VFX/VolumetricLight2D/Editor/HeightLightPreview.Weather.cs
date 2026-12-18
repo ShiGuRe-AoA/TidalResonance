@@ -63,7 +63,7 @@ namespace TidalResonance.Editor
         [SerializeField] private WeatherLayout weather = new WeatherLayout();
         [SerializeField] private string weatherKey;
         private int selectedZone;
-        private bool weatherOpen = true, editZone, editOvercast;
+        private bool zonesOpen = true, editZone, editOvercast;
         private RenderTexture weatherMap;
         private Rect weatherBounds;
         private bool weatherDirty = true;
@@ -106,23 +106,33 @@ namespace TidalResonance.Editor
 
         private void DrawWeatherControls()
         {
-            CheckWeatherScene();
-            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
             EditorGUILayout.BeginHorizontal();
-            weather.enabled = EditorGUILayout.ToggleLeft("区域天气", weather.enabled, EditorStyles.boldLabel, GUILayout.Width(95));
-            if (weather.enabled)
+            weather.enabled = EditorGUILayout.ToggleLeft("区域天气", weather.enabled, EditorStyles.boldLabel);
+            using (new EditorGUI.DisabledScope(string.IsNullOrEmpty(SceneManager.GetActiveScene().path)))
             {
-                GUILayout.FlexibleSpace();
-                if (GUILayout.Button(view == 8 ? "返回合成" : "天气权重", GUILayout.Width(86)))
+                if (GUILayout.Button("保存到本机", GUILayout.Width(88)))
+                    EditorPrefs.SetString(weatherKey, JsonUtility.ToJson(weather));
+                if (GUILayout.Button("重新读取", GUILayout.Width(74)))
                 {
-                    view = view == 8 ? 0 : 8;
+                    CheckWeatherScene(true);
                     SceneView.RepaintAll();
                 }
-                weatherOpen = GUILayout.Toggle(weatherOpen, "设置", EditorStyles.miniButton, GUILayout.Width(50));
             }
-            else if (view == 8) view = 0;
             EditorGUILayout.EndHorizontal();
-            if (weather.enabled && weatherOpen)
+            if (!weather.enabled)
+            {
+                if (view == 8) view = 0;
+                EditorGUILayout.HelpBox("启用后可划定阴天区域，调整昼夜差异与阴天光照。配置仅保存在本机。", MessageType.Info);
+                return;
+            }
+
+            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+            EditorGUILayout.LabelField("昼夜天气差异", EditorStyles.boldLabel);
+            DrawWeatherDifference();
+            EditorGUILayout.EndVertical();
+
+            zonesOpen = EditorGUILayout.Foldout(zonesOpen, $"天气区域（{weather.zones.Count}）", true);
+            if (zonesOpen)
             {
                 EditorGUI.BeginChangeCheck();
                 weather.background = EditorGUILayout.Popup("区域外天气", weather.background, WeatherNames);
@@ -136,21 +146,13 @@ namespace TidalResonance.Editor
                 if (weather.zones.Count > 0) DrawZoneSettings();
                 else EditorGUILayout.HelpBox("添加对照区可直接比较晴天与阴天。放置后区域固定在地图上。", MessageType.Info);
                 if (EditorGUI.EndChangeCheck()) weatherDirty = true;
-                if (view == 8) EditorGUILayout.LabelField("黑色为晴天，白色为阴天，灰色为过渡。", EditorStyles.miniLabel);
-                DrawWeatherDifference();
-                editOvercast = EditorGUILayout.Foldout(editOvercast, "阴天光照参数", true);
-                if (editOvercast) DrawOvercastSettings();
-                EditorGUILayout.BeginHorizontal();
-                using (new EditorGUI.DisabledScope(string.IsNullOrEmpty(SceneManager.GetActiveScene().path)))
-                {
-                    if (GUILayout.Button("保存到本机（当前场景）"))
-                        EditorPrefs.SetString(weatherKey, JsonUtility.ToJson(weather));
-                    if (GUILayout.Button("重新读取")) { CheckWeatherScene(true); SceneView.RepaintAll(); }
-                }
-                EditorGUILayout.EndHorizontal();
-                EditorGUILayout.LabelField("下方原有调光参数用于晴天，太阳方向和投影强度共用。", EditorStyles.miniLabel);
             }
-            EditorGUILayout.EndVertical();
+            editOvercast = EditorGUILayout.Foldout(editOvercast, "阴天光照参数", true);
+            if (editOvercast)
+            {
+                EditorGUILayout.LabelField("晴天参数在光照和调色页调整，太阳方向与投影强度共用。", EditorStyles.miniLabel);
+                DrawOvercastSettings();
+            }
         }
 
         private void DrawZoneSettings()
@@ -220,7 +222,7 @@ namespace TidalResonance.Editor
 
         private void DrawWeatherHandles(SceneView scene)
         {
-            if (!enabledPreview || !scene.in2DMode || !weather.enabled || !weatherOpen || !editZone ||
+            if (!enabledPreview || !scene.in2DMode || !weather.enabled || panel != Panel.Weather || !zonesOpen || !editZone ||
                 selectedZone >= weather.zones.Count || (view != 0 && view != 8)) return;
             var z = weather.zones[selectedZone];
             if (!z.enabled) return;

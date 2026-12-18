@@ -210,7 +210,7 @@ namespace TidalResonance.Editor
             EditorGUILayout.EndVertical();
         }
 
-        private bool showDayKeys = true;
+        private bool showDayKeys;
         private static readonly GUIContent[] KeyColumns =
         {
             new GUIContent("时刻", "点击时间暂停并预览该时刻"),
@@ -303,10 +303,14 @@ namespace TidalResonance.Editor
             if (GUILayout.Button("日落 18:00")) Seek(18);
             if (GUILayout.Button("午夜 00:00")) Seek(0);
             EditorGUILayout.EndHorizontal();
+        }
+
+        private void DrawDaySettings()
+        {
+            EditorGUILayout.LabelField("昼夜循环", EditorStyles.boldLabel);
             daySeconds = EditorGUILayout.IntSlider("每昼夜（秒）", daySeconds, 10, 600);
             EditorGUILayout.LabelField($"方位角 {CurrentDirection:0.#}°   高度角 {CurrentElevation:0.#}°   直射倍率 {sky.direct:0.00}");
             EditorGUILayout.LabelField($"实际投影强度 {strength * sky.direct:0.00}   亮部染色 {lightTint * sky.direct:0.00}   预设对比度 {sky.contrast:0.00}");
-            DrawDayKeys();
         }
     }
 }
