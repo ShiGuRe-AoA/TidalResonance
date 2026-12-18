@@ -12,7 +12,8 @@ namespace TidalResonance.Characters
         [SerializeField] private bool allowDirectWithoutMap;
         [SerializeField] private Animator animator;
         private Rigidbody2D body;
-        private PlayerCharacterCore player;
+        private NpcCharacterCore core;
+        private Vector2 desiredVelocity;
         private NavMeshPath query;
         private Vector3[] route;
         private int corner;
@@ -20,21 +21,33 @@ namespace TidalResonance.Characters
         private Vector2 destination;
         private WorldMap routeMap;
 
-        public Vector2 Position => body.position;
-        public float MaxSpeed => player ? player.MoveSpeed : maximumSpeed;
+        private NpcCharacterCore Core => core ? core : (core = GetComponent<NpcCharacterCore>());
+        private Rigidbody2D Body => body ? body : (body = GetComponent<Rigidbody2D>());
+        public Vector2 Position => Body.position;
+        public Vector2 Velocity => Body.velocity;
+        public Vector2 Facing { get; private set; } = Vector2.down;
+        internal float ConfiguredMaxSpeed => maximumSpeed;
+        public float MaxSpeed => Core ? Core.MoveSpeed : maximumSpeed;
         public float Speed => Mathf.Min(speed, MaxSpeed);
 
         private void Awake()
         {
-            body = GetComponent<Rigidbody2D>();
-            player = GetComponent<PlayerCharacterCore>();
             query = new NavMeshPath();
-            if (animator && !player)
+            if (animator && Core)
             {
-                var config = GetComponent<NpcCharacterCore>().Configuration;
+                var config = Core.Configuration;
                 if (config) animator.runtimeAnimatorController = config.AnimationController;
             }
         }
+
+        // The clock and the player submit commands before this single physics writer.
+        private void FixedUpdate()
+        {
+            if (Core && Core.isActiveAndEnabled)
+                Body.velocity = desiredVelocity;
+        }
+
+        private void OnDisable() => Halt();
 
         private bool Query(Vector2 from, Vector2 to, float tolerance, out Vector3[] corners)
         {
@@ -62,6 +75,8 @@ namespace TidalResonance.Characters
 
         public bool Move(Vector2 to, float velocity, float tolerance, float dt)
         {
+            if (!isActiveAndEnabled || !Core || !Core.isActiveAndEnabled || Core.IsPlayerControlled || dt <= 0)
+                return false;
             if (Vector2.Distance(Position, to) <= tolerance) { Stop(); return true; }
             refresh -= dt;
             if (refresh <= 0 || destination != to || routeMap != WorldMap.Instance)
@@ -79,24 +94,28 @@ namespace TidalResonance.Characters
                 if (corner < route.Length) point = route[corner];
             }
             Vector2 delta = point - Position;
-            Drive(Vector2.ClampMagnitude(delta / dt, Mathf.Min(velocity, MaxSpeed)));
+            SetVelocity(Vector2.ClampMagnitude(delta / dt, Mathf.Clamp(velocity, 0, MaxSpeed)));
             return true;
         }
 
         public void Stop()
         {
-            refresh = 0;
-            if (body) Drive(Vector2.zero);
+            if (!Core || !Core.IsPlayerControlled) Halt();
         }
 
-        private void Drive(Vector2 velocity)
+        internal void Halt()
         {
-            if (player)
-            {
-                if (!player.IsPlayerControlled) player.SetNpcMovement(velocity / Mathf.Max(.001f, MaxSpeed));
-                return;
-            }
-            body.velocity = velocity;
+            refresh = 0;
+            route = null;
+            SetVelocity(Vector2.zero);
+            if (Body) Body.velocity = Vector2.zero;
+        }
+
+        internal void SetVelocity(Vector2 velocity)
+        {
+            desiredVelocity = velocity;
+            if (velocity.sqrMagnitude > 0f)
+                Facing = velocity.normalized;
             if (!animator || !animator.runtimeAnimatorController) return;
             bool moving = velocity.sqrMagnitude > .0001f;
             animator.SetBool("Moving", moving);

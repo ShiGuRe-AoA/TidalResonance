@@ -5226,6 +5226,8 @@ GameObject:
   - component: {fileID: 6186320671558486985}
   - component: {fileID: 8816299474835222291}
   - component: {fileID: 6599165354882126165}
+  - component: {fileID: 700060000000000001}
+  - component: {fileID: 700060000000000002}
   - component: {fileID: 1400831174149019981}
   - component: {fileID: 700050000000000001}
   - component: {fileID: 3765130355017692131}
@@ -5309,9 +5311,42 @@ MonoBehaviour:
   m_EditorClassIdentifier: 
   configuration: {fileID: 11400000, guid: 2dd5156793b744a28bc19e06fedcc370, type: 2}
   playerInput: {fileID: 1400831174149019981}
-  npcDriver: {fileID: 0}
+  npcDriver: {fileID: 700060000000000002}
   startControlled: 1
   moveSpeed: 1.5
+--- !u!114 &700060000000000001
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 8778257824663490418}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: ecb1faba7c301484c96ad7808bf6d36c, type: 3}
+  m_Name:
+  m_EditorClassIdentifier:
+  speed: 1.5
+  maximumSpeed: 1.5
+  allowDirectWithoutMap: 0
+  animator: {fileID: 0}
+--- !u!114 &700060000000000002
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 8778257824663490418}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 2a1f79988b236034bac6b43e8e567ca2, type: 3}
+  m_Name:
+  m_EditorClassIdentifier:
+  defaults: []
+  leadSeconds: 600
+  tolerance: 0.12
+  idleRadius: 0
+  trace: 0
 --- !u!114 &1400831174149019981
 MonoBehaviour:
   m_ObjectHideFlags: 0

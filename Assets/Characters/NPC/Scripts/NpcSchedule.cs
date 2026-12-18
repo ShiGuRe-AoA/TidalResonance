@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace TidalResonance.Characters
 {
-    [DisallowMultipleComponent, RequireComponent(typeof(NpcCharacterCore), typeof(NpcMotor))]
+    [DisallowMultipleComponent, RequireComponent(typeof(NpcMotor))]
     public sealed class NpcSchedule : MonoBehaviour
     {
         [SerializeField] private NpcEventData[] defaults = Array.Empty<NpcEventData>();
@@ -30,7 +30,6 @@ namespace TidalResonance.Characters
         private readonly List<Job> pending = new List<Job>();
         private readonly HashSet<string> ids = new HashSet<string>(StringComparer.Ordinal);
         private NpcMotor motor;
-        private PlayerCharacterCore player;
         private Vector2 spawn, wanderGoal;
         private Job current, next;
         private float replan, wanderTimer, lastRate, routeTimer, travelSpeed;
@@ -58,25 +57,36 @@ namespace TidalResonance.Characters
             WorldEvent = null;
         }
 
-        private void Awake() => Initialize();
+        private void OnEnable() => Bind();
 
-        private void Initialize()
+        // A required component can be enabled before the core that requested it.
+        // Bind from either side and keep day resets connected during player control.
+        internal void Bind()
         {
-            if (initialized) return;
-            initialized = true;
-            Core = GetComponent<NpcCharacterCore>();
-            player = Core as PlayerCharacterCore;
-            motor = GetComponent<NpcMotor>();
-            spawn = transform.position;
-            LoadDefaults();
-        }
+            if (!initialized)
+            {
+                Core = GetComponent<NpcCharacterCore>();
+                if (!Core) return;
+                motor = Core.Motor;
+                spawn = transform.position;
+                initialized = true;
+                LoadDefaults();
+            }
 
-        private void OnEnable()
-        {
+            BindClock(GameClock.Instance);
+            if (!isActiveAndEnabled || Active.Contains(this)) return;
             if (Active.Count == 0) GameClock.Stepped += TickAll;
             Active.Add(this);
             Active.Sort((a,b) => string.CompareOrdinal(a.Core.CharacterId, b.Core.CharacterId));
             dirty = true;
+        }
+
+        private void BindClock(GameClock time)
+        {
+            if (clock == time) return;
+            if (clock) clock.DayRestarted -= LoadDefaults;
+            clock = time;
+            if (clock) clock.DayRestarted += LoadDefaults;
         }
 
         private void OnDisable()
@@ -85,11 +95,8 @@ namespace TidalResonance.Characters
             if (Active.Count == 0) GameClock.Stepped -= TickAll;
             if (motor) motor.Stop();
             // Control handoff cancels active work. Never replay actions missed under player control.
-            if (current != null)
-            {
-                current = null;
-                next = null;
-            }
+            current = next = null;
+            Departure = double.PositiveInfinity;
         }
 
         private void OnDestroy()
@@ -128,7 +135,8 @@ namespace TidalResonance.Characters
 
         public bool TryInject(NpcEvent definition, NpcEventSource source = NpcEventSource.External)
         {
-            Initialize();
+            if (!initialized) Bind();
+            if (!initialized) return false;
             var copy = definition?.Snapshot(spawn);
             if (copy == null || !ids.Add(copy.id)) return false;
             pending.Add(new Job { data = copy, source = source });
@@ -198,13 +206,8 @@ namespace TidalResonance.Characters
 
         private void Tick(GameClock time, double previous, float dt)
         {
-            if (clock != time)
-            {
-                if (clock) clock.DayRestarted -= LoadDefaults;
-                clock = time;
-                clock.DayRestarted += LoadDefaults;
-            }
-            if (dt <= 0 || !Core.isActiveAndEnabled || (player && player.IsPlayerControlled))
+            BindClock(time);
+            if (dt <= 0 || !Core.isActiveAndEnabled || Core.IsPlayerControlled)
             {
                 motor.Stop();
                 return;
@@ -282,7 +285,9 @@ namespace TidalResonance.Characters
                 if (current != null) Finish(false, "day ended");
                 motor.Stop();
             }
-            else if (current == null) Wait(spawn, idleRadius, dt);
+            // An empty schedule must leave direct SetNpcMovement commands alone.
+            else if (current == null && (pending.Count > 0 || idleRadius > 0))
+                Wait(spawn, idleRadius, dt);
         }
 
         private void Wait(Vector2 center, float radius, float dt)
@@ -310,7 +315,7 @@ namespace TidalResonance.Characters
             try
             {
                 if (action.kind == NpcActionKind.Interact)
-                    ok = NpcInteractionTarget.TryInteract(Core, action);
+                    ok = Core.TryInteract(action);
                 else
                 {
                     WorldEvent?.Invoke(Core, action.targetId);

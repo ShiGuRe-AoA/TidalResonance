@@ -27,7 +27,8 @@
 
 ### 配置与注入
 
-- 每个角色的 `NpcCharacterCore` 通过 `Character_SO.CharacterId` 注册。用 `NpcCharacterCore.TryGet(id, out var core)` 查找，使用 `core.Schedule` 观察日程、使用 `core.TryInject(...)` 添加事件。角色与事件 ID 均区分大小写。
+- 玩家与 NPC 在启用时以 `Character_SO.CharacterId` 自动注册到 `CharacterRegistry.Instance`，禁用或销毁时注销。切换控制权不影响注册。ID 区分大小写，空 ID 或重复 ID 会使新注册的角色核心停用并报错。
+- `NpcCharacterCore.GetCharacter(key)` 和 `CharacterRegistry.Instance.GetCharacter(key)` 查询同一张表，返回 `NpcCharacterCore`。空键和未注册的 ID 返回 `null`。也可使用 `NpcCharacterCore.TryGet(id, out var core)`。在场景初始化时，建议在 `Start` 中查询其他已启用角色，确保其 `OnEnable` 已执行。使用 `core.Schedule` 观察日程，使用 `core.TryInject(...)` 添加事件。事件 ID 区分大小写。
 - 在 Project 窗口通过 Create → Tidal Resonance → NPC Event 创建 `NpcEventData`。将 SO 放入 `NpcSchedule.defaults` 即可作为默认日程，也可在运行时将 SO 或普通 `NpcEvent` 传给核心。每次注入都复制定义和行为数组，运行状态只保存在该 NPC 的任务中。一个 NPC 同一天内的事件 ID 不得重复，包括已经完成或失败的事件。需要重复发生的同类事件应有各自的实例 ID。
 - `TryInject` 返回 true 只表示已入队。重复 ID、空 ID、越过自然日、非法行为偏移、空世界事件 ID 或无效交互半径会被拒绝。超出当前时钟运行范围的有效定义可能不会执行。
 - `Default`、`External` 共用整数优先级，数值越大越重要。电话、世界事件等新增任务默认属于 External。`Replay` 代表由玩家操作生成的回放事件，优先于前两类，回放内部再比较整数优先级。三类共用候选队列，插入保留既有日程。
@@ -43,7 +44,8 @@
 运行时注入示例使用 `TidalResonance.Characters` 命名空间。事件开始时间为 08:30，接收方需处理注入被拒绝的情况。
 
 ```csharp
-if (NpcCharacterCore.TryGet("NPC02", out var core))
+var core = NpcCharacterCore.GetCharacter("NPC02");
+if (core != null)
 {
     bool accepted = core.TryInject(new NpcEvent
     {
@@ -67,7 +69,8 @@ if (NpcCharacterCore.TryGet("NPC02", out var core))
 
 - `NpcSchedule` 管理当前任务、下一任务和候选队列，公开 CurrentId、NextId、Departure、PendingCount。当前任务从出发持续到结束。提前到达时原地等待，首个达到开始时刻的物理步结算起点行为。结束后按实际位置重新规划。
 - `NpcMotor` 通过 `WorldMap.TryCalculatePath` 获取完整路径，沿拐点驱动 Rigidbody2D。没有地图实例时，只有显式勾选 Allow Direct Without Map 才能直线试跑。存在地图但网格未就绪或无完整路径时禁止直穿。移动中的路线每 0.4 模拟秒刷新，速度每 0.25 模拟秒按剩余距离和时间校正，受最大速度限制。
-- 为现有主角增加自动日程时，在其根节点挂 NpcSchedule 和 NpcMotor。PlayerCharacterCore 优先使用原先指定的 npcDriver，未指定时查找同物体的 NpcSchedule。玩家接管时关闭代理，交还时重新规划。主角通过 SetNpcMovement 接收方向和速度比例，速度上限为 PlayerCharacterCore.MoveSpeed。普通 NPC 由 NpcMotor 控制速度并驱动 Direction 与 Moving。
+- `PlayerCharacterCore` 继承 `NpcCharacterCore`。主角和普通 NPC 共用 `Motor`、`Schedule`、`TryInteract` 和 `TryInject`。主角预制体已挂载 `NpcMotor` 和 `NpcSchedule`，可在各角色实例的 `NpcSchedule.defaults` 中分别配置日程。主角的移动速度上限沿用 `PlayerCharacterCore.MoveSpeed`。
+- 对目标主角调用 `SetPlayerControlled(true)` 即可转交控制权。原主角停下并恢复 NPC 驱动，新主角取消当前任务、保留待执行队列并启用玩家输入。手动控制期间仍可注入任务，交还后按当前时间和位置重新规划。若指定了自定义 `npcDriver`，它会替代内置日程驱动。无日程和徘徊行为时也可以通过 `SetNpcMovement` 直接控制 NPC 的移动方向和速度比例。
 - 已有下一任务时每 1 模拟秒重算，空闲时每 5 模拟秒复查。注入、任务切换、速率改变和到达截止点会触发额外检查。模拟秒随 Unity timeScale 缩放。无任务时默认站立，idleRadius 大于零时在出生点周围徘徊。
 
 ## 关于玩家角色
