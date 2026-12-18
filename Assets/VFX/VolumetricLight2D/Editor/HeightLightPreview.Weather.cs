@@ -189,8 +189,9 @@ namespace TidalResonance.Editor
             if (z.fade > FadeWidth(z))
                 EditorGUILayout.LabelField($"过渡宽度已限制为短边的一半（{FadeWidth(z):0.###}）", EditorStyles.miniLabel);
             z.roundness = EditorGUILayout.Slider("边界圆润度 (%)", z.roundness * 100, 0, 100) * .01f;
-            using (new EditorGUI.DisabledScope(z.fade <= 0))
-                z.irregularity = EditorGUILayout.Slider("边界不规则度 (%)", z.irregularity * 100, 0, 100) * .01f;
+            z.irregularity = EditorGUILayout.Slider("边界不规则度 (%)", z.irregularity * 100, 0, 100) * .01f;
+            if (z.irregularity > .35f)
+                EditorGUILayout.LabelField("云瓣向内延伸，过渡宽度控制边缘柔和度。内框为满强度保留区。", EditorStyles.wordWrappedMiniLabel);
             z.priority = EditorGUILayout.IntField("优先级（大值在上）", z.priority);
             EditorGUILayout.BeginHorizontal();
             editZone = GUILayout.Toggle(editZone, "在场景中拖动中心和角点");
@@ -256,7 +257,11 @@ namespace TidalResonance.Editor
                 float radius = CornerRadius(z);
                 if (radius > 0) Handles.DrawSolidRectangleWithOutline(rect, Color.clear, Handles.color * .25f);
                 DrawWeatherOutline(rect, radius, Handles.color);
-                float inset = FadeWidth(z);
+                // Same guaranteed full-weight depth as the WeatherWeight pass.
+                float span = Mathf.Min(z.size.x, z.size.y);
+                float fade = FadeWidth(z);
+                float cloud = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(.35f, 1, z.irregularity));
+                float inset = Mathf.Lerp(fade, .32f * span + .5f * Mathf.Min(.14f * span, fade * .46f), cloud);
                 if (inset > 0)
                     DrawWeatherOutline(new Rect(rect.min + Vector2.one * inset, rect.size - Vector2.one * (2 * inset)),
                         Mathf.Max(0, radius - inset), Handles.color * .6f);

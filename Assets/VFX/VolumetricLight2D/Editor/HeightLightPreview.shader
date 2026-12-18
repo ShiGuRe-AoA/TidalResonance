@@ -538,20 +538,65 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                             lerp(edgeHash(cell + float2(0, 1)), edgeHash(cell + 1), f.x), f.y);
             }
 
+            float zoneDepth(float2 world)
+            {
+                float2 q = abs(world - _WeatherRect.xy) - _WeatherRect.zw + _WeatherEdge.z;
+                return _WeatherEdge.z - length(max(q, 0)) - min(max(q.x, q.y), 0);
+            }
+
+            // Cloud lobes on a jittered world grid. Positive distance is inside.
+            float cloudDepth(float2 world, float depth, float span)
+            {
+                float cellSize = span * .245;
+                float2 grid = floor(world / cellSize);
+                float field = depth - .285 * span;
+                float blend = .055 * span;
+                [unroll] for (int y = -1; y <= 1; ++y)
+                [unroll] for (int x = -1; x <= 1; ++x)
+                {
+                    float2 id = grid + float2(x, y);
+                    float2 jitter = float2(edgeHash(id + 5.8), edgeHash(id + 23.1));
+                    float2 center = (id + .5 + .275 * jitter) * cellSize;
+                    float inset = zoneDepth(center);
+                    float radius = span * (.16 + .058 * edgeHash(id + 71.3));
+                    // Suppress detached lobes and leave room for a soft outer edge.
+                    if (inset < .20 * span) continue;
+                    radius = min(radius, inset - .04 * span);
+                    float lobe = radius - length(world - center);
+                    float h = saturate(1 - abs(lobe - field) / blend);
+                    field = max(field, lobe) + .25 * blend * h * h;
+                }
+                return field;
+            }
+
             float4 weatherZone(v2f_img input) : SV_Target
             {
                 float2 world = _WeatherBounds.xy + _WeatherBounds.zw * input.uv;
-                float2 q = abs(world - _WeatherRect.xy) - _WeatherRect.zw + _WeatherEdge.z;
-                float d = _WeatherEdge.z - length(max(q, 0)) - min(max(q.x, q.y), 0);
-                float t = _WeatherEdge.x > 0 ? saturate(d / max(.00001, _WeatherEdge.x)) : step(0, d);
-                if (t > 0 && t < 1 && _WeatherEdge.w > 0)
+                float d = zoneDepth(world);
+                float fade = _WeatherEdge.x;
+                float strength = _WeatherEdge.w;
+                float cloud = smoothstep(.35, 1, strength);
+                float span = 2 * min(_WeatherRect.z, _WeatherRect.w);
+                float soft = min(.14 * span, fade * .46);
+                float band = lerp(fade, .32 * span + .5 * soft, cloud);
+                float weight = step(band, d);
+                if (strength == 0 && fade > 0) weight = smoothstep(0, fade, d);
+                [branch] if (d > 0 && d < band && strength > 0)
                 {
-                    // Fixed world-space noise. The envelope pins both the outer edge and the full-weight core.
                     float2 p = world * .25;
                     float n = .7 * edgeNoise(p) + .3 * edgeNoise(p * 2.13 + 17.7);
-                    t += _WeatherEdge.w * n * t * (1 - t);
+                    float t = saturate(d / max(.00001, fade));
+                    float field = d - .5 * fade + fade * strength * n * t * (1 - t);
+                    [branch] if (cloud > 0)
+                    {
+                        float detail = edgeNoise(world * (11 / span) + 4.3);
+                        float lobes = cloudDepth(world, d, span) + (.023 * n + .012 * detail) * span;
+                        field = lerp(field, lobes, cloud);
+                    }
+                    float width = lerp(fade, soft, cloud);
+                    weight = width > 0 ? smoothstep(-.5 * width, .5 * width, field) : step(0, field);
+                    if (cloud > 0 && width > 0) weight = min(weight, smoothstep(0, .32 * width, d));
                 }
-                float weight = smoothstep(0, 1, t);
                 return float4(_WeatherEdge.y, 0, 0, weight);
             }
             ENDCG
