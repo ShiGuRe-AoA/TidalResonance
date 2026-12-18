@@ -63,7 +63,7 @@ namespace TidalResonance.Editor
         [SerializeField] private WeatherLayout weather = new WeatherLayout();
         [SerializeField] private string weatherKey;
         private int selectedZone;
-        private bool zonesOpen = true, editZone, editOvercast;
+        private bool zonesOpen = true, editZone;
         private RenderTexture weatherMap;
         private Rect weatherBounds;
         private bool weatherDirty = true;
@@ -104,8 +104,6 @@ namespace TidalResonance.Editor
             SceneView.RepaintAll();
         }
 
-        private bool showOvercastKeys;
-
         private void DrawWeatherControls()
         {
             EditorGUILayout.BeginHorizontal();
@@ -124,7 +122,7 @@ namespace TidalResonance.Editor
             if (!weather.enabled)
             {
                 if (view == 8) view = 0;
-                EditorGUILayout.HelpBox("启用后可划定阴天区域，调整昼夜差异与阴天光照。配置仅保存在本机。", MessageType.Info);
+                EditorGUILayout.HelpBox("启用后可划定天气区域并调整昼夜差异。阴天光照在「调色」页设置。", MessageType.Info);
                 return;
             }
 
@@ -148,17 +146,6 @@ namespace TidalResonance.Editor
                 if (weather.zones.Count > 0) DrawZoneSettings();
                 else EditorGUILayout.HelpBox("添加对照区可直接比较晴天与阴天。放置后区域固定在地图上。", MessageType.Info);
                 if (EditorGUI.EndChangeCheck()) weatherDirty = true;
-            }
-            if (cycling)
-            {
-                showOvercastKeys = EditorGUILayout.Foldout(showOvercastKeys, "阴天预设总览（点击时刻预览）", true);
-                if (showOvercastKeys) DrawPresetTable(overcast: true);
-            }
-            editOvercast = EditorGUILayout.Foldout(editOvercast, "阴天光照参数", true);
-            if (editOvercast)
-            {
-                EditorGUILayout.LabelField("晴天参数在光照和调色页调整，太阳方向与投影强度共用。", EditorStyles.miniLabel);
-                DrawOvercastSettings();
             }
         }
 
@@ -195,6 +182,12 @@ namespace TidalResonance.Editor
 
         private void DrawOvercastSettings()
         {
+            EditorGUILayout.LabelField("投影与补光", EditorStyles.boldLabel);
+            weather.softness = EditorGUILayout.Slider("投影柔化", weather.softness, 0, 1);
+            weather.ambient = EditorGUILayout.Slider("环境亮度", weather.ambient, 0, 1);
+            weather.fill = EditorGUILayout.Slider("天空补光", weather.fill, 0, 1);
+            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+            EditorGUILayout.LabelField("直射、散射与环境色", EditorStyles.boldLabel);
             int index = EditableKey();
             if (cycling)
             {
@@ -221,10 +214,8 @@ namespace TidalResonance.Editor
                 tint.a = EditorGUILayout.Slider("环境色强度", k.tint.a, 0, 1);
                 k.tint = tint;
             }
-            weather.softness = EditorGUILayout.Slider("投影柔化", weather.softness, 0, 1);
-            weather.ambient = EditorGUILayout.Slider("环境亮度", weather.ambient, 0, 1);
-            weather.fill = EditorGUILayout.Slider("天空补光", weather.fill, 0, 1);
             weather.scatter = EditorGUILayout.ColorField(new GUIContent("散射光色"), weather.scatter, false, false, false);
+            EditorGUILayout.EndVertical();
         }
 
         private void DrawWeatherHandles(SceneView scene)

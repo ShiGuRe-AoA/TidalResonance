@@ -230,14 +230,11 @@ namespace TidalResonance.Editor
         private void DrawLightingControls()
         {
             if (cycling) DrawDaySettings();
-            EditorGUILayout.LabelField("投影与补光", EditorStyles.boldLabel);
+            EditorGUILayout.LabelField("共用投影", EditorStyles.boldLabel);
             strength = EditorGUILayout.Slider("投影强度", strength, 0, 1);
-            softness = EditorGUILayout.Slider("投影柔化", softness, 0, 1);
-            ambient = EditorGUILayout.Slider(AmbientLabel, ambient, 0, 1);
-            skyFill = EditorGUILayout.Slider(SkyLabel, skyFill, 0, 1);
-            DrawAtmosphere();
-            if (cycling) DrawDayKeys();
+            EditorGUILayout.LabelField("晴天和阴天的光照参数及预设总览在「调色」页。", EditorStyles.miniLabel);
         }
+
 
         private void DrawStructureControls()
         {
@@ -281,9 +278,14 @@ namespace TidalResonance.Editor
             }
         }
 
-        private void DrawColorControls()
+        private bool editOvercast;
+
+        private void DrawClearSettings()
         {
-            EditorGUILayout.LabelField("对比度与全局色", EditorStyles.boldLabel);
+            EditorGUILayout.LabelField("投影与补光", EditorStyles.boldLabel);
+            softness = EditorGUILayout.Slider("投影柔化", softness, 0, 1);
+            ambient = EditorGUILayout.Slider(AmbientLabel, ambient, 0, 1);
+            skyFill = EditorGUILayout.Slider(SkyLabel, skyFill, 0, 1);
             if (cycling) followDayContrast = EditorGUILayout.Toggle("对比度随昼夜变化", followDayContrast);
             using (new EditorGUI.DisabledScope(cycling && followDayContrast))
             {
@@ -291,6 +293,34 @@ namespace TidalResonance.Editor
                 float value = EditorGUILayout.Slider(ContrastLabel, CurrentContrast, 0, 1);
                 if (EditorGUI.EndChangeCheck()) contrast = value;
             }
+            DrawAtmosphere();
+        }
+
+        private void DrawColorControls()
+        {
+            int next = GUILayout.Toolbar(editOvercast ? 1 : 0, WeatherNames);
+            if (next != (editOvercast ? 1 : 0))
+            {
+                GUI.FocusControl(null);
+                editOvercast = next == 1;
+            }
+            if (cycling)
+            {
+                string name = editOvercast ? "阴天" : "晴天";
+                showDayKeys = EditorGUILayout.Foldout(showDayKeys, name + "预设总览（点击时刻预览）", true);
+                if (showDayKeys) DrawPresetTable(editOvercast);
+            }
+            if (editOvercast)
+            {
+                DrawOvercastSettings();
+                EditorGUILayout.LabelField(weather.enabled
+                    ? "阴天参数随「天气」页的本机场景配置保存。"
+                    : "区域天气已关闭。可编辑阴天参数，启用后在阴天区域生效。", EditorStyles.miniLabel);
+            }
+            else DrawClearSettings();
+
+            EditorGUILayout.Space(6);
+            EditorGUILayout.LabelField("共用调色", EditorStyles.boldLabel);
             globalColor = EditorGUILayout.ColorField(GlobalLabel, globalColor, true, false, false);
             globalStrength = EditorGUILayout.Slider(GlobalStrengthLabel, globalStrength, 0, MaxGlobalStrength);
             EditorGUILayout.BeginHorizontal();
@@ -315,7 +345,7 @@ namespace TidalResonance.Editor
                 transition = EditorGUILayout.Slider("过渡宽度", Mathf.Min(transition, limit), .01f, limit);
             }
             if (EditorGUI.EndChangeCheck()) rampDirty = true;
-            if (GUILayout.Button("恢复默认配色（含全局色）"))
+            if (GUILayout.Button("还原共用配色与晴天对比度"))
             {
                 globalColor = DefaultGlobal;
                 globalStrength = DefaultGlobalStrength;
