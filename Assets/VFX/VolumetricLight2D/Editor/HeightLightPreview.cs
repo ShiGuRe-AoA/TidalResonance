@@ -127,6 +127,7 @@ namespace TidalResonance.Editor
             ClearSurfaceMaps();
             ClearField();
             ReleaseMovingField();
+            DestroyImmediate(weatherMap);
             DestroyImmediate(material);
             DestroyImmediate(normals);
             DestroyImmediate(heights);
@@ -182,7 +183,9 @@ namespace TidalResonance.Editor
             scroll = EditorGUILayout.BeginScrollView(scroll);
             EditorGUI.BeginChangeCheck();
             enabledPreview = EditorGUILayout.ToggleLeft("在 2D Scene 视图显示预览", enabledPreview);
-            view = GUILayout.SelectionGrid(view, Views, 4);
+            int mode = GUILayout.SelectionGrid(view == 8 ? -1 : view, Views, 4);
+            if (mode >= 0) view = mode;
+            DrawWeatherControls();
             EditorGUILayout.Space();
             DrawLightingMode();
             strength = EditorGUILayout.Slider("投影强度", strength, 0, 1);
@@ -633,13 +636,18 @@ namespace TidalResonance.Editor
             finally { RenderTexture.active = old; }
         }
 
+        private static Rect VisibleBounds(Camera cam)
+        {
+            float h = cam.orthographicSize * 2;
+            Vector2 size = new Vector2(h * cam.aspect, h);
+            return new Rect((Vector2)cam.transform.position - size * .5f, size);
+        }
+
         private void Bake(Camera cam, int rw, int rh)
         {
             long started = Clock.GetTimestamp();
             fieldMs = surfaceMs = uploadMs = 0;
-            float h = cam.orthographicSize * 2, w = h * cam.aspect;
-            Vector2 origin = (Vector2)cam.transform.position - new Vector2(w, h) * .5f;
-            var visible = new Rect(origin.x, origin.y, w, h);
+            Rect visible = VisibleBounds(cam);
             UpdateField(visible);
             UpdateMovingField();
             fieldMs = Elapsed(started) - uploadMs;
@@ -656,6 +664,7 @@ namespace TidalResonance.Editor
 
         private void BeginScene(SceneView scene)
         {
+            CheckWeatherScene();
             if (Event.current.type != EventType.Repaint) return;
             pendingCamera = enabledPreview && view == 0 && scene.in2DMode ? scene.camera : null;
         }
@@ -673,9 +682,14 @@ namespace TidalResonance.Editor
 
         private void DrawDebug(SceneView scene)
         {
-            if (Event.current.type != EventType.Repaint) return;
+            if (Event.current.type != EventType.Repaint)
+            {
+                DrawWeatherHandles(scene);
+                return;
+            }
             pendingCamera = null;
             if (enabledPreview && scene.in2DMode && view != 0 && view != 4) DrawScene(scene);
+            DrawWeatherHandles(scene);
         }
 
         private void DrawScene(SceneView scene)
@@ -720,6 +734,7 @@ namespace TidalResonance.Editor
             material.SetVector("_Viewport", viewport);
             material.SetVector("_Field", new Vector4(1 / extent.width, 1 / extent.height, ceiling, extent.width / width));
             long submit = Clock.GetTimestamp();
+            BindWeatherMap(VisibleBounds(cam), (rw + 1) / 2, (rh + 1) / 2);
             RenderOverlay(overlay);
             submitMs = Elapsed(submit);
             if (showTimings) Repaint();
@@ -745,7 +760,7 @@ namespace TidalResonance.Editor
             var previous = RenderTexture.active;
             try
             {
-                if (CurrentSkyTint.a > 0)
+                if (weather.enabled || CurrentSkyTint.a > 0)
                     Graphics.Blit(Texture2D.whiteTexture, target, material, 7);
                 Graphics.Blit(overlay, target, material, 8);
             }
@@ -763,11 +778,14 @@ namespace TidalResonance.Editor
                 material.SetTexture("_MovingHeight", movingHeight);
                 material.SetTexture("_MovingOwner", movingOwner);
             }
-            bool soften = softness > 0 && (view == 0 || view == 2 || view == 7);
+            Sky cloudy = CloudySky();
+            BindOvercast(cloudy);
+            float maxSoftness = weather.enabled ? Mathf.Max(softness, weather.softness) : softness;
+            bool soften = maxSoftness > 0 && (view == 0 || view == 2 || view == 7);
             float density = CurrentDensity;
             float direct = cycling ? sky.direct : 1;
-            bool scatter = density > 0 && (view == 0 || view == 3);
-            material.SetVector("_Control", new Vector4(strength * direct, scatter ? density : 0, view, soften ? softness : 0));
+            bool scatter = (density > 0 || (weather.enabled && cloudy.density > 0)) && (view == 0 || view == 3);
+            material.SetVector("_Control", new Vector4(strength * direct, scatter ? density : 0, view, soften ? maxSoftness : 0));
             material.SetVector("_AirColor", AirColor);
             if (view == 0)
             {
@@ -777,9 +795,7 @@ namespace TidalResonance.Editor
                 Color globalTint = linear ? globalColor.linear : globalColor;
                 globalTint.a = Mathf.Clamp(globalStrength, 0, MaxGlobalStrength);
                 material.SetVector("_GlobalTint", globalTint);
-                Color skyTint = CurrentSkyTint;
-                Color gain = Color.Lerp(Color.white, linear ? skyTint.linear : skyTint, skyTint.a);
-                material.SetVector("_AmbientGain", gain);
+                material.SetVector("_AmbientGain", AmbientGain(CurrentSkyTint));
                 material.SetVector("_RampParams", new Vector4(lightTint * direct, preserveInk ? 1 : 0,
                     CurrentContrast * direct, 0));
                 material.SetTexture("_LightRamp", GetRamp());

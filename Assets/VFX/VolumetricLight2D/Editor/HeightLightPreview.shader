@@ -24,6 +24,10 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float4 _Sun;      // direction towards sun, elevation slope, normalized angle
             float4 _Control;  // shadow strength, fog density, debug mode, penumbra
             float2 _BlurAxis;
+            sampler2D _WeatherMap;
+            float3 _AmbientGain, _CloudGain;
+            float4 _CloudFill; // overcast ambient, sky fill, clear and overcast softness
+            float WeatherWeight(float2 uv) { return tex2Dlod(_WeatherMap, float4(uv, 0, 0)).r; }
             static const int MaxRadius = 16;
 
             // Each additional 0.08 world units of dense foliage halves direct light.
@@ -132,7 +136,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float3 _ShadowTint;
             float4 _GlobalTint; // project-space color and independent strength
             sampler2D _LightRamp;
-            float3 _AmbientGain; // shared with the Scene view multiply pass
+            float4 _CloudLight; // shade, scatter density, highlight tint, contrast
+            float3 _CloudAir;
             float3 _AirColor;
             float3 _RampParams; // highlight tint, protect dark detail, surface contrast
 
@@ -171,6 +176,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float4 frag(v2f_img input) : SV_Target
             {
                 float2 uv = _Viewport.xy + _Viewport.zw * input.uv;
+                float overcast = WeatherWeight(input.uv);
+                if (_Control.z == 8) return float4(overcast.xxx, 1);
                 float4 field = tex2D(_MainTex, uv);
                 if (_Control.z == 1)
                 {
@@ -200,9 +207,11 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 if (_Control.z == 5) return float4(receiver.a != 0 ? N * .5 + .5 : float3(0,0,0), 1);
                 if (_Control.z == 6) return float4((z / _Field.z).xxx, 1);
                 float air = 0;
-                if (_Control.y > 0)
-                    air = AirFraction(input.uv, receiver, baseUV) * saturate(1 - z / _Field.z) * _Control.y;
-                if (_Control.z == 3) return float4(_AirColor * air, 1);
+                float density = lerp(_Control.y, _CloudLight.y, overcast);
+                float3 airColor = lerp(_AirColor, _CloudAir, overcast);
+                if (density > 0 && (_Control.z == 0 || _Control.z == 3))
+                    air = AirFraction(input.uv, receiver, baseUV) * saturate(1 - z / _Field.z) * density;
+                if (_Control.z == 3) return float4(airColor * air, 1);
 
                 float visibility = Shadow(input.uv, baseUV, z, ShadowOwners(receiver.a, surface.a));
                 float facing = 1;
@@ -220,19 +229,20 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
 
                 // Straight-alpha Scene view overlay. The original scene color
                 // and all renderer materials are untouched.
-                float fill = saturate(_Fill.x + _Fill.y * saturate(N.z));
+                float2 localFill = lerp(_Fill, _CloudFill.xy, overcast);
+                float fill = saturate(localFill.x + localFill.y * saturate(N.z));
                 // Keep soft shadow visibility independent of the stepped surface ramp.
                 float u = (floor(facing * 255 + .5) + .5) / 256;
                 float4 ramp = tex2Dlod(_LightRamp, float4(u, .5, 0, 0));
-                float shade = _Control.x * (1 - fill);
-                float tint = lerp((1 - ramp.a) * shade, 1, ramp.a * _RampParams.x);
+                float shade = lerp(_Control.x, _CloudLight.x, overcast) * (1 - fill);
+                float tint = lerp((1 - ramp.a) * shade, 1, ramp.a * lerp(_RampParams.x, _CloudLight.z, overcast));
                 float ink = _RampParams.y > 0 && receiver.a != 0 ? saturate(.12 + 3.2 * receiver.b) : 1;
                 float opacity = lerp(shade, tint, visibility) * ink;
                 float3 pigment = lerp(_ShadowTint * shade, ramp.rgb * tint, visibility) * ink;
 
                 // Change the amplitude even on the flat ends of the two-tone ramp.
                 // Ground has no receiver and its synthetic facing of 1 must not boost it.
-                float response = receiver.a != 0 ? (2 * facing - 1) * _RampParams.z : 0;
+                float response = receiver.a != 0 ? (2 * facing - 1) * lerp(_RampParams.z, _CloudLight.w, overcast) : 0;
                 float darken = max(0, -response);
                 // Retain ambient light on both the artwork and the shadow tint.
                 opacity += max(0, 1 - fill - opacity) * darken;
@@ -255,10 +265,10 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 // Tint the whole composite uniformly, then add untinted air scattering.
                 pigment = lerp(pigment, _GlobalTint.rgb, _GlobalTint.a);
                 opacity = lerp(opacity, 1, _GlobalTint.a);
-                pigment *= _AmbientGain;
+                pigment *= lerp(_AmbientGain, _CloudGain, overcast);
                 float haze = saturate(air * .38);
                 float coverage = lerp(opacity, 1, haze);
-                float3 rgb = lerp(pigment, _AirColor, haze);
+                float3 rgb = lerp(pigment, airColor, haze);
                 return float4(rgb / max(.0001, coverage), coverage);
             }
             ENDCG
@@ -304,7 +314,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float surface = receiver.a == 0 ? 0 : tex2Dlod(_Normals, float4(input.uv, 0, 0)).a;
                 float2 hit = Visibility(start, receiver.r, 384, ShadowOwners(receiver.a, surface));
                 float pixels = hit.y * _Field.x * _Receivers_TexelSize.z / _Viewport.z;
-                float radius = _Control.w * min(MaxRadius, .85 + pixels * .095);
+                float softness = lerp(_CloudFill.z, _CloudFill.w, WeatherWeight(input.uv));
+                float radius = softness * min(MaxRadius, .85 + pixels * .095);
                 return float4(hit.x, hit.x < 1 ? radius : 0, receiver.a, 1);
             }
             ENDCG
@@ -476,10 +487,10 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             CGPROGRAM
             #pragma vertex vert_img
             #pragma fragment ambientMultiply
-            float3 _AmbientGain;
+            #pragma target 3.5
             float4 ambientMultiply(v2f_img input) : SV_Target
             {
-                return float4(_AmbientGain, 1);
+                return float4(lerp(_AmbientGain, _CloudGain, WeatherWeight(input.uv)), 1);
             }
             ENDCG
         }
@@ -494,6 +505,27 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float4 composite(v2f_img input) : SV_Target
             {
                 return tex2D(_MainTex, input.uv);
+            }
+            ENDCG
+        }
+        // Blend low priorities first. One draw per visible zone on cache rebuild.
+        Pass
+        {
+            Name "WeatherWeight"
+            Blend SrcAlpha OneMinusSrcAlpha
+            ColorMask R
+            CGPROGRAM
+            #pragma vertex vert_img
+            #pragma fragment weatherZone
+            float4 _WeatherBounds, _WeatherRect;
+            float2 _WeatherEdge;
+            float4 weatherZone(v2f_img input) : SV_Target
+            {
+                float2 world = _WeatherBounds.xy + _WeatherBounds.zw * input.uv;
+                float2 inside = _WeatherRect.zw - abs(world - _WeatherRect.xy);
+                float d = min(inside.x, inside.y);
+                float weight = _WeatherEdge.x > 0 ? smoothstep(0, max(.00001, _WeatherEdge.x), d) : step(0, d);
+                return float4(_WeatherEdge.y, 0, 0, weight);
             }
             ENDCG
         }

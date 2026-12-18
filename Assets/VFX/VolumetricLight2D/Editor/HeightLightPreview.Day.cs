@@ -78,14 +78,21 @@ namespace TidalResonance.Editor
             return labels;
         }
 
+        private int DayInterval(float time, out float t)
+        {
+            int i = 0;
+            while (i + 1 < dayKeys.Length && time >= dayKeys[i + 1].hour) i++;
+            float end = i + 1 < dayKeys.Length ? dayKeys[i + 1].hour : 24;
+            t = Mathf.SmoothStep(0, 1, (time - dayKeys[i].hour) / (end - dayKeys[i].hour));
+            return i;
+        }
+
         private void SetHour(float time)
         {
             hour = Mathf.Repeat(time, 24);
-            int i = 0;
-            while (i + 1 < dayKeys.Length && hour >= dayKeys[i + 1].hour) i++;
+            int i = DayInterval(hour, out float t);
             var a = dayKeys[i];
             var b = dayKeys[(i + 1) % dayKeys.Length];
-            float t = Mathf.SmoothStep(0, 1, (hour - a.hour) / ((b.hour == 0 ? 24 : b.hour) - a.hour));
             sky = new Sky(Mathf.Lerp(a.light.altitude, b.light.altitude, t),
                 Mathf.Lerp(a.light.direct, b.light.direct, t),
                 Mathf.Lerp(a.light.density, b.light.density, t),
@@ -217,7 +224,7 @@ namespace TidalResonance.Editor
 
         private void DrawDayKeys()
         {
-            showDayKeys = EditorGUILayout.Foldout(showDayKeys, "昼夜预设总览（点击时刻预览）", true);
+            showDayKeys = EditorGUILayout.Foldout(showDayKeys, "晴天预设总览（点击时刻预览）", true);
             if (!showDayKeys) return;
             EditorGUILayout.BeginVertical(EditorStyles.helpBox);
             Rect row = EditorGUILayout.GetControlRect();
