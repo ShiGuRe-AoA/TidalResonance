@@ -346,7 +346,7 @@ namespace TidalResonance.Editor
             region.variation = Percent("局部浓淡差异", region.variation);
             if (EditorGUI.EndChangeCheck()) simulation.NeedsSeed = true;
             region.incoming = Percent("随风补雾量", region.incoming);
-            region.refraction = Percent("雾内背景折射", region.refraction);
+            region.refraction = Percent("雾内背景折射", region.refraction, 1, 10);
             EditorGUILayout.HelpBox("分区固定在地图上，浓雾处先起、后散。补雾量控制上风口吹入的雾，需要播放一段时间才会到达区内。", MessageType.None);
         }
 

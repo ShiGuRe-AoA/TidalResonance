@@ -108,7 +108,8 @@ namespace TidalResonance.VFX
             material.SetVector("_Mist", new Vector4(p.size, p.retention, p.Bend, p.incoming));
             material.SetFloat("_HorizontalStretch", Mathf.Clamp(p.horizontalStretch, 1, 8));
             material.SetVector("_Weather", new Vector4(progress, p.patchSize, p.variation, p.border));
-            material.SetVector("_Appearance", new Vector4(p.density, p.coverage, p.softness, p.refraction * 1.6f));
+            float refraction = Mathf.Clamp(p.refraction, .01f, .10f);
+            material.SetVector("_Appearance", new Vector4(p.density, p.coverage, p.softness, refraction * 1.6f));
             material.SetColor("_FogTint", p.tint);
             if (!NeedsSeed && dt <= 0) return;
             material.SetFloat("_Step", dt);
