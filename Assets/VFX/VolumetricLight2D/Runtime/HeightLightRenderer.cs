@@ -23,7 +23,7 @@ namespace TidalResonance.VFX
         internal Transform selection;
         internal System.Func<Sprite, string> spriteKey;
         internal Sprite[] buildingSprites;
-        internal System.Func<Rect, FogSimulation> densitySource;
+        internal System.Func<Rect, IFogDensity> densitySource;
         internal float selectionScale = 1;
         internal bool dirty = true, rebake = true, rampDirty = true;
         internal float cloudTravel;

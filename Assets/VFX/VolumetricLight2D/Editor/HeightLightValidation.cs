@@ -94,8 +94,42 @@ namespace TidalResonance.Editor
             }
         }
 
+        [MenuItem("Tools/Tidal Resonance/验证多边形雾区")]
+        private static void CheckFogMap()
+        {
+            var legacy = new FogRegion { speed = .6f, density = .23f, coverage = .42f, refraction = .04f };
+            legacy.parts.Add(new Rect(30, 30, 4, 4));
+            var map = FogMap.Convert(legacy);
+            var type = map.categories[0];
+            Check(map.Valid() && map.areas.Count == 2 && type.speed == legacy.speed &&
+                type.refraction == legacy.refraction && type.Active.density == legacy.density &&
+                type.Active.coverage == legacy.coverage, "Legacy fog migration");
+            var area = map.areas[0];
+            area.vertices.Clear();
+            area.vertices.AddRange(new[] { Vector2.zero, new Vector2(5,0), new Vector2(5,1),
+                Vector2.one, new Vector2(1,5), new Vector2(0,5) });
+            Check(area.Valid() && area.Contains(area.Interior()) && !area.Contains(new Vector2(2,2)), "Concave fog area");
+            area.vertices.Reverse();
+            Check(area.Contains(Vector2.one) && area.Contains(new Vector2(.5f,4)), "Reversed fog outline");
+            type.variants.Add(new FogVariant { name = "薄雾", density = .12f });
+            type.preview = 1;
+            var asset = ScriptableObject.CreateInstance<FogRegionProfile>();
+            try
+            {
+                asset.Store(map);
+                var saved = asset.Read();
+                Check(saved.Valid() && saved.categories[0].Active.density == legacy.density &&
+                    saved.categories[0].variants.Count == 2, "Fog preview leaked into profile");
+                area.vertices[1] = area.vertices[0];
+                Check(!map.Valid() && saved.Valid(), "Invalid geometry or shared fog data");
+            }
+            finally { UnityEngine.Object.DestroyImmediate(asset); }
+            Debug.Log("多边形雾区和配置验证通过");
+        }
+
         public static void Run()
         {
+            CheckFogMap();
             CheckOrbit();
             CheckCloudScale();
             var renderer = AssetDatabase.LoadAssetAtPath<Renderer2DData>("Assets/Settings/Renderer2D.asset");
@@ -115,14 +149,18 @@ namespace TidalResonance.Editor
             settings = JsonUtility.FromJson<HeightLightSettings>(JsonUtility.ToJson(settings));
             Check(settings.dayKeys.Length == 9 && settings.weather.zones.Count == 1 &&
                 settings.dayExposure.Evaluate(12) > 1, "Lost profile data");
-            var region = new FogRegion();
-            Check(region.Contains(Vector2.zero) && !region.Contains(Vector2.one * 20), "Fog boundary");
+            var map = FogMap.Convert(new FogRegion());
+            map.areas.Add(new FogPolygon { vertices = new System.Collections.Generic.List<Vector2> {
+                new Vector2(30,30), new Vector2(34,30), new Vector2(34,34), new Vector2(30,34) } });
+            var region = map.categories[0];
+            var polygon = map.areas[0];
+            Check(polygon.Contains(Vector2.zero) && !polygon.Contains(Vector2.one * 20), "Fog boundary");
             float rising = region.Advance(0, true, 1);
             float falling = region.Advance(rising, false, 1);
             Check(rising > falling && falling > 0 && region.Advance(falling, true, 1) > falling, "Fog reversal");
 
             using var coverage = new MapCoverage { shader = light, cullingMask = 0 };
-            using var sim = new FogSimulation(fog, coverage);
+            using var sim = new FogWorld(map, fog, coverage);
             using var lighting = new HeightLightRenderer(settings, coverage);
             using var cmd = new CommandBuffer();
             var bounds = new Rect(-4, -2, 8, 4);
@@ -133,9 +171,14 @@ namespace TidalResonance.Editor
             try
             {
                 ShaderUtil.allowAsyncCompilation = false;
-                sim.Step(region, 1, .033f);
-                Check(sim.Ready && sim.Covers(bounds), sim.Error ?? "Fog unavailable");
-                lighting.densitySource = area => sim.Covers(area) ? sim : null;
+                sim.Step(Vector2.zero, 1);
+                Check(sim.Progress(0) > 0 && sim.Progress(1) == 0, "Independent fog entry");
+                var previousFog = sim.Progress(0);
+                sim.Step(new Vector2(32,32), .5f);
+                Check(sim.Progress(0) < previousFog && sim.Progress(1) > 0, "Independent fog exit");
+                sim.Step(Vector2.zero, .033f, force: 1);
+                Check(sim.DensitySource(bounds) != null, sim.Error ?? "Fog unavailable");
+                lighting.densitySource = sim.DensitySource;
                 Color Sample(float hour)
                 {
                     lighting.SetHour(hour);

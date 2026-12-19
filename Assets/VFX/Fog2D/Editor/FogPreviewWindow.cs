@@ -1,6 +1,8 @@
 using TidalResonance.VFX;
 using TidalResonance.Characters;
 using UnityEditor;
+using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
@@ -11,19 +13,23 @@ namespace TidalResonance.Editor
     {
         private const string Profiles = "Assets/VFX/Fog2D/Profiles";
         private static readonly string[] Views = { "合成", "雾密度", "流场", "区域过渡", "原图" };
-        [SerializeField] private FogRegion region = new FogRegion();
+        [SerializeField] private FogMap map;
+        private FogPolygon Area => map.areas[selected];
+        private FogCategory Category => map.categories[category];
+        private int category, variant, tab;
+        private FogPolygon draft;
+        private static readonly string[] Tabs = { "区域", "类别", "预览" };
         [SerializeField] private string sceneId;
         [SerializeField] private FogRegionProfile profile, loadedProfile;
         [SerializeField] private Vector2 probe;
         [SerializeField] private int selected;
-        [SerializeField] private float progress;
-        private bool preview = true, drawBounds = true, follow = true, paused;
-        private bool shapeOpen = true, fogOpen = true, motionOpen;
+        private bool preview = true, drawBounds = true, follow = true, paused, fullPreview;
+        private bool fogOpen = true, motionOpen;
         private Vector2 scroll;
         private int view;
         private double last, lastReport;
         private Camera pending;
-        private FogSimulation simulation;
+        private FogWorld world;
         private static FogPreviewWindow activePreview;
 
         [MenuItem("Tools/Tidal Resonance/雾区预览")]
@@ -37,10 +43,10 @@ namespace TidalResonance.Editor
         private void OnEnable()
         {
             PreviewMapCoverage.Acquire();
-            simulation = new FogSimulation(AssetDatabase.LoadAssetAtPath<Shader>(FogSimulation.ShaderPath), PreviewMapCoverage.Shared);
             activePreview = this;
             last = EditorApplication.timeSinceStartup;
             SwitchScene();
+            if (world == null) Rebuild();
             EditorApplication.update += Tick;
             SceneView.beforeSceneGui += BeforeScene;
             SceneView.duringSceneGui += DrawHandles;
@@ -57,7 +63,8 @@ namespace TidalResonance.Editor
             SceneView.duringSceneGui -= DrawHandles;
             RenderPipelineManager.endCameraRendering -= AfterPipeline;
             Camera.onPostRender -= AfterCamera;
-            simulation?.Dispose();
+            world?.Dispose();
+            world = null;
             SceneView.RepaintAll();
         }
 
@@ -69,13 +76,16 @@ namespace TidalResonance.Editor
         {
             string path = SceneManager.GetActiveScene().path;
             string key = string.IsNullOrEmpty(path) ? "" : AssetDatabase.AssetPathToGUID(path);
-            if (key == sceneId && region != null && region.parts.Count > 0)
-            {
-                selected = Mathf.Clamp(selected, 0, region.parts.Count - 1);
-                return;
-            }
+            if (key == sceneId && map?.areas?.Count > 0) return;
             sceneId = key;
             LoadSceneProfile();
+        }
+
+        private void Rebuild()
+        {
+            world?.Dispose();
+            world = new FogWorld(map, AssetDatabase.LoadAssetAtPath<Shader>(FogSimulation.ShaderPath), PreviewMapCoverage.Shared);
+            Refresh(true);
         }
 
         private void LoadSceneProfile()
@@ -88,31 +98,40 @@ namespace TidalResonance.Editor
 
         private void LoadProfile(FogRegionProfile asset, bool sceneFallback = false)
         {
-            if (asset && asset.region?.parts != null && asset.region.parts.Count > 0 && asset.region.parts.Count <= FogRegion.MaxParts)
-                region = JsonUtility.FromJson<FogRegion>(JsonUtility.ToJson(asset.region));
-            else if (sceneFallback)
+            var next = asset ? asset.Read() : null;
+            if (next == null)
             {
+                if (!sceneFallback)
+                {
+                    ShowNotification(new GUIContent("配置无效，已保留当前预览"));
+                    return;
+                }
+                if (asset) ShowNotification(new GUIContent("场景雾区无效，已载入初始区域"));
                 asset = null;
-                region = new FogRegion();
+                var initial = new FogRegion();
                 var scene = SceneView.lastActiveSceneView;
-                if (scene) region.parts[0] = new Rect((Vector2)scene.pivot - new Vector2(8, 5), new Vector2(16, 10));
+                if (scene) initial.parts[0] = new Rect((Vector2)scene.pivot - new Vector2(8, 5), new Vector2(16, 10));
+                next = FogMap.Convert(initial);
             }
-            else
-            {
-                ShowNotification(new GUIContent("雾区范围无效，已保留当前预览"));
-                return;
-            }
+            map = next;
             profile = loadedProfile = asset;
             selected = 0;
-            probe = region.parts[0].center;
-            progress = 0;
-            simulation.NeedsSeed = true;
-            Repaint();
+            category = Area.category;
+            variant = Mathf.Max(0, Category.defaultVariant);
+            draft = null;
+            probe = Area.Interior();
+            paused = fullPreview = false;
+            Rebuild();
         }
 
         private void SaveProfile(string path, bool createOnly = false)
         {
             if (string.IsNullOrEmpty(path)) return;
+            if (draft != null || !map.Valid())
+            {
+                ShowNotification(new GUIContent("请完成绘制，检查多边形及类别名称是否有效且不重复"));
+                return;
+            }
             var asset = AssetDatabase.LoadMainAssetAtPath(path) as FogRegionProfile;
             if ((createOnly || !asset) && System.IO.File.Exists(path))
             {
@@ -122,8 +141,7 @@ namespace TidalResonance.Editor
             bool create = !asset;
             if (create) asset = CreateInstance<FogRegionProfile>();
             else Undo.RecordObject(asset, "保存雾区");
-            asset.region = JsonUtility.FromJson<FogRegion>(JsonUtility.ToJson(region));
-            asset.region.Bend = region.Bend;
+            asset.Store(map);
             if (create) AssetDatabase.CreateAsset(asset, path);
             EditorUtility.SetDirty(asset);
             AssetDatabase.SaveAssetIfDirty(asset);
@@ -134,7 +152,7 @@ namespace TidalResonance.Editor
 
         private void DrawProfile()
         {
-            using (new EditorGUI.DisabledScope(Application.isPlaying))
+            using (new EditorGUI.DisabledScope(Application.isPlaying || draft != null))
             {
                 profile = (FogRegionProfile)EditorGUILayout.ObjectField("雾区配置", profile, typeof(FogRegionProfile), false);
                 using (new EditorGUILayout.HorizontalScope())
@@ -160,16 +178,10 @@ namespace TidalResonance.Editor
             last = now;
             if (EditorApplication.isCompiling || EditorApplication.isUpdating) return;
             SwitchScene();
-            if (preview && paused && simulation.NeedsSeed && simulation.Error == null) Refresh();
             if (!preview || paused || (Application.isPlaying && EditorApplication.isPaused)) return;
             if (!SceneView.lastActiveSceneView || !SceneView.lastActiveSceneView.in2DMode) return;
-            bool inside = region.Contains(Player);
-            if (inside || progress > 0 || !simulation.Ready || simulation.NeedsSeed)
-            {
-                progress = region.Advance(progress, inside, dt);
-                simulation.Step(region, progress, dt);
-                SceneView.RepaintAll();
-            }
+            world.Step(Player, dt, DebugArea);
+            SceneView.RepaintAll();
             if (now - lastReport >= .15) { lastReport = now; Repaint(); }
         }
 
@@ -187,13 +199,10 @@ namespace TidalResonance.Editor
             if (activePreview) activePreview.AfterCamera(camera);
         }
 
-        internal static FogSimulation DensitySource(Rect viewport)
+        internal static IFogDensity DensitySource(Rect viewport)
         {
             var window = activePreview;
-            if (!window || !window.preview || window.view != 0 || window.progress <= 0) return null;
-            var sim = window.simulation;
-            if (!sim.Ready || sim.NeedsSeed) sim.Step(window.region, window.progress, 0);
-            return sim.Covers(viewport) ? sim : null;
+            return window && window.preview && window.view == 0 ? window.world?.DensitySource(viewport) : null;
         }
 
         // Match the lighting preview's camera-completion hook. Never attach a component to a scene.
@@ -203,17 +212,19 @@ namespace TidalResonance.Editor
             SceneView scene = SceneView.currentDrawingSceneView;
             if (!scene || scene.camera != camera || !scene.in2DMode) return;
             pending = null;
-            if (view == 0 && progress <= 0) return;
-            if (!simulation.Ready || simulation.NeedsSeed) simulation.Step(region, progress, 0);
             Vector2 min = camera.ViewportToWorldPoint(new Vector3(0, 0, camera.nearClipPlane));
             Vector2 max = camera.ViewportToWorldPoint(new Vector3(1, 1, camera.nearClipPlane));
-            simulation.Composite(camera.targetTexture, new Rect(min, max - min), view);
+            world.Composite(camera.targetTexture, new Rect(min, max - min), view, selected);
         }
 
-        private void Refresh(bool reseed = false)
+        private int DebugArea => view > 0 && view < 4 ? selected : -1;
+
+        private void Refresh(bool reseed = false, float? force = null)
         {
-            simulation.NeedsSeed |= reseed;
-            if (preview) simulation.Step(region, progress, 0);
+            if (force.HasValue) fullPreview = force.Value > 0;
+            if (!paused) fullPreview = false;
+            if (fullPreview) force = 1;
+            if (preview) world.Step(Player, 0, DebugArea, reseed, force);
             SceneView.RepaintAll();
             Repaint();
         }
@@ -224,51 +235,17 @@ namespace TidalResonance.Editor
             preview = EditorGUILayout.ToggleLeft("在 2D Scene 视图预览", preview);
             view = GUILayout.Toolbar(view, Views);
             if (!SceneView.lastActiveSceneView || !SceneView.lastActiveSceneView.in2DMode)
-                EditorGUILayout.HelpBox("打开 Scene 视图并启用 2D。预览不会改动场景或 Game 相机。", MessageType.Info);
-            if (simulation.Error != null) EditorGUILayout.HelpBox(simulation.Error, MessageType.Error);
-
-            using (new EditorGUI.DisabledScope(!preview))
-            {
-                bool inside = region.Contains(Player);
-                string state = paused ? "暂停" : inside ? (progress < 1 ? "起雾中" : "浓雾") : (progress > 0 ? "散雾中" : "无雾");
-                Rect bar = EditorGUILayout.GetControlRect(false, 20);
-                EditorGUI.ProgressBar(bar, progress, (inside ? "区内" : "区外") + "  ·  " + state + $"  {progress:P0}");
-                follow = EditorGUILayout.ToggleLeft("运行时使用当前玩家位置", follow);
-                if (Application.isPlaying && follow && !UsingPlayer)
-                    EditorGUILayout.HelpBox("没有受控玩家，暂用模拟位置。", MessageType.Info);
-                using (new EditorGUI.DisabledScope(UsingPlayer))
-                {
-                    Vector2 pos = EditorGUILayout.Vector2Field(UsingPlayer ? "实际玩家" : "模拟玩家（黄色圆点）", Player);
-                    if (!UsingPlayer) probe = pos;
-                    using (new EditorGUILayout.HorizontalScope())
-                    {
-                        if (GUILayout.Button("模拟进入")) { probe = region.parts[selected].center; paused = false; Refresh(); }
-                        if (GUILayout.Button("模拟离开"))
-                        {
-                            Rect area = region.Bounds(region.border);
-                            probe = new Vector2(area.xMax + .5f, area.center.y);
-                            paused = false;
-                            Refresh();
-                        }
-                    }
-                }
-                using (new EditorGUILayout.HorizontalScope())
-                {
-                    if (GUILayout.Button(paused ? "继续" : "暂停")) paused = !paused;
-                    if (GUILayout.Button("从无雾开始")) { progress = 0; paused = false; Refresh(true); }
-                    if (GUILayout.Button("查看浓雾")) { progress = 1; paused = true; Refresh(true); }
-                }
-            }
-            scroll = EditorGUILayout.BeginScrollView(scroll);
+                EditorGUILayout.HelpBox("请打开 Scene 视图并启用 2D。", MessageType.Info);
+            if (world.Error != null) EditorGUILayout.HelpBox(world.Error, MessageType.Error);
             DrawProfile();
-            shapeOpen = EditorGUILayout.Foldout(shapeOpen, "地图范围与起散", true);
-            if (shapeOpen) DrawRegion();
-            fogOpen = EditorGUILayout.Foldout(fogOpen, "混合起雾与外观", true);
-            if (fogOpen) DrawAppearance();
-            motionOpen = EditorGUILayout.Foldout(motionOpen, "雾与涡流运动", true);
-            if (motionOpen) DrawMotion();
+            using (new EditorGUI.DisabledScope(draft != null))
+                tab = GUILayout.Toolbar(tab, Tabs);
+            scroll = EditorGUILayout.BeginScrollView(scroll);
+            if (tab == 0) DrawRegion();
+            else if (tab == 1) DrawCategories();
+            else DrawPreview();
             EditorGUILayout.EndScrollView();
-            using (new EditorGUI.DisabledScope(string.IsNullOrEmpty(sceneId) || Application.isPlaying))
+            using (new EditorGUI.DisabledScope(string.IsNullOrEmpty(sceneId) || Application.isPlaying || draft != null))
             using (new EditorGUILayout.HorizontalScope())
             {
                 if (GUILayout.Button("保存本场景雾区"))
@@ -282,61 +259,207 @@ namespace TidalResonance.Editor
             if (EditorGUI.EndChangeCheck()) Refresh();
         }
 
+        private void DrawPreview()
+        {
+            EditorGUILayout.LabelField("大类预览（不会写入配置）", EditorStyles.boldLabel);
+            foreach (var type in map.categories)
+            {
+                var options = new[] { "跟随默认", "无雾" }.Concat(type.variants.Select(v => v.name)).ToArray();
+                int choice = EditorGUILayout.Popup(type.name, (type.preview ?? -2) + 2, options);
+                type.preview = choice == 0 ? (int?)null : choice - 2;
+            }
+            SelectArea();
+            using (new EditorGUI.DisabledScope(!preview))
+            {
+                float progress = world.Progress(selected);
+                bool inside = map.categories[Area.category].Active != null && Area.Contains(Player);
+                string state = paused ? "暂停" : inside ? (progress < 1 ? "起雾中" : "浓雾") : (progress > 0 ? "散雾中" : "无雾");
+                Rect bar = EditorGUILayout.GetControlRect(false, 20);
+                EditorGUI.ProgressBar(bar, progress, (inside ? "区内" : "区外") + "  ·  " + state + $"  {progress:P0}");
+                follow = EditorGUILayout.ToggleLeft("运行时使用当前玩家位置", follow);
+                if (Application.isPlaying && follow && !UsingPlayer)
+                    EditorGUILayout.HelpBox("没有受控玩家，暂用模拟位置。", MessageType.Info);
+                using (new EditorGUI.DisabledScope(UsingPlayer))
+                {
+                    Vector2 pos = EditorGUILayout.Vector2Field(UsingPlayer ? "实际玩家" : "模拟玩家（黄色圆点）", Player);
+                    if (!UsingPlayer) probe = pos;
+                    using (new EditorGUILayout.HorizontalScope())
+                    {
+                        if (GUILayout.Button("模拟进入")) { probe = Area.Interior(); paused = false; Refresh(); }
+                        if (GUILayout.Button("模拟离开"))
+                        {
+                            Rect area = Area.Bounds(1);
+                            probe = new Vector2(area.xMax + .5f, area.center.y);
+                            paused = false;
+                            Refresh();
+                        }
+                    }
+                }
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    if (GUILayout.Button(paused ? "继续" : "暂停")) { paused = !paused; fullPreview = false; }
+                    if (GUILayout.Button("从无雾开始")) { paused = false; Refresh(true, 0); }
+                    if (GUILayout.Button("全部起雾并暂停")) { paused = true; Refresh(true, 1); }
+                }
+            }
+        }
+
+        private void SelectArea()
+        {
+            int index = EditorGUILayout.Popup("当前区域", selected, map.areas.Select(a => a.name).ToArray());
+            if (index == selected) return;
+            selected = index;
+            category = Area.category;
+            variant = 0;
+        }
+
+        private string[] CategoryNames => map.categories.Select(c => c.name).ToArray();
+
         private void DrawRegion()
         {
-            drawBounds = EditorGUILayout.ToggleLeft("显示并编辑范围与模拟玩家", drawBounds);
-            EditorGUILayout.HelpBox("青框内触发起雾，跨出青框开始散雾。外侧虚线是淡雾的最远范围。多个矩形拼成同一片雾区。", MessageType.None);
+            drawBounds = EditorGUILayout.ToggleLeft("显示并编辑轮廓", drawBounds);
+            if (draft != null)
+            {
+                preview = drawBounds = true;
+                draft.name = EditorGUILayout.TextField("区域名", draft.name);
+                draft.category = EditorGUILayout.Popup("雾大类", draft.category, CategoryNames);
+                EditorGUILayout.HelpBox($"已绘制 {draft.vertices.Count}/{FogPolygon.Limit} 个点。单击布点，点击起点闭合。不能自交。", MessageType.Info);
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    if (GUILayout.Button("撤回一点") && draft.vertices.Count > 0) draft.vertices.RemoveAt(draft.vertices.Count - 1);
+                    if (GUILayout.Button("闭合")) FinishDrawing();
+                    if (GUILayout.Button("取消")) draft = null;
+                }
+                return;
+            }
+            SelectArea();
+            Area.name = EditorGUILayout.TextField("区域名", Area.name);
+            int type = EditorGUILayout.Popup("绑定大类", Area.category, CategoryNames);
+            if (type != Area.category)
+            {
+                Area.category = category = type;
+                variant = 0;
+                Rebuild();
+            }
             using (new EditorGUILayout.HorizontalScope())
             {
-                if (region.parts.Count == 1) EditorGUILayout.LabelField("编辑矩形  1");
-                else selected = EditorGUILayout.IntSlider("编辑矩形", selected + 1, 1, region.parts.Count) - 1;
-                using (new EditorGUI.DisabledScope(region.parts.Count >= FogRegion.MaxParts))
+                if (GUILayout.Button("绘制新区域"))
                 {
-                    if (GUILayout.Button("添加", GUILayout.Width(48)))
-                    {
-                        Rect copy = region.parts[selected];
-                        copy.x += copy.width * .75f;
-                        selected = region.parts.Count;
-                        region.parts.Add(copy);
-                        GUI.changed = true;
-                    }
+                    draft = new FogPolygon { name = "区域 " + (map.areas.Count + 1), category = Area.category };
+                    preview = drawBounds = true;
+                    SceneView.RepaintAll();
                 }
-                using (new EditorGUI.DisabledScope(region.parts.Count == 1))
-                {
-                    if (GUILayout.Button("移除", GUILayout.Width(48)))
+                using (new EditorGUI.DisabledScope(map.areas.Count == 1))
+                    if (GUILayout.Button("删除区域"))
                     {
-                        region.parts.RemoveAt(selected);
-                        selected = Mathf.Min(selected, region.parts.Count - 1);
-                        GUI.changed = true;
+                        map.areas.RemoveAt(selected);
+                        selected = Mathf.Min(selected, map.areas.Count - 1);
+                        category = Area.category;
+                        variant = 0;
+                        Rebuild();
                     }
+            }
+            EditorGUILayout.HelpBox("拖动方点调整顶点，拖动中心圆点平移。点击边线插入顶点，Shift + 单击顶点删除。调试视图显示当前区域。", MessageType.Info);
+            var points = Area.vertices;
+            for (int i = 0; i < points.Count; i++)
+            {
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    Vector2 value = EditorGUILayout.Vector2Field((i + 1).ToString(), points[i]);
+                    if (value != points[i]) MoveVertex(i, value);
+                    using (new EditorGUI.DisabledScope(points.Count <= 3))
+                        if (GUILayout.Button("−", GUILayout.Width(24))) { RemoveVertex(i); break; }
                 }
             }
-            var part = region.parts[selected];
-            Vector2 center = EditorGUILayout.Vector2Field("中心（世界坐标）", part.center);
-            Vector2 size = EditorGUILayout.Vector2Field("宽高（世界单位）", part.size);
-            part.size = Vector2.Max(size, Vector2.one * .25f);
-            part.center = center;
-            var scene = SceneView.lastActiveSceneView;
-            using (new EditorGUI.DisabledScope(!scene))
+        }
+
+        private static string Unique(IEnumerable<string> names, string root)
+        {
+            var used = new HashSet<string>(names);
+            string name = root;
+            for (int i = 2; used.Contains(name); i++) name = root + " " + i;
+            return name;
+        }
+
+        private void DrawCategories()
+        {
+            int next = EditorGUILayout.Popup("雾大类", category, CategoryNames);
+            if (next != category) { category = next; variant = Mathf.Max(0, Category.defaultVariant); }
             using (new EditorGUILayout.HorizontalScope())
             {
-                if (GUILayout.Button("移至视图中心")) { part.center = scene.pivot; GUI.changed = true; }
-                if (GUILayout.Button("定位雾区")) scene.Frame(new Bounds(part.center, part.size + 2 * Vector2.one * region.border), false);
+                bool add = GUILayout.Button("新增大类");
+                bool copy = GUILayout.Button("复制大类");
+                if (add || copy)
+                {
+                    var c = add ? new FogCategory() : JsonUtility.FromJson<FogCategory>(JsonUtility.ToJson(Category));
+                    c.name = Unique(CategoryNames, add ? "新大类" : Category.name + " 副本");
+                    category = map.categories.Count;
+                    map.categories.Add(c);
+                    variant = 0;
+                }
+                using (new EditorGUI.DisabledScope(map.areas.Any(a => a.category == category)))
+                    if (GUILayout.Button("删除大类"))
+                    {
+                        map.categories.RemoveAt(category);
+                        foreach (var area in map.areas) if (area.category > category) area.category--;
+                        category = variant = 0;
+                    }
             }
-            region.parts[selected] = part;
+            var region = Category;
+            region.name = EditorGUILayout.DelayedTextField("大类名称", region.name);
+            var variants = region.variants;
+            string[] labels = variants.Select(v => v.name).ToArray();
+            region.defaultVariant = EditorGUILayout.Popup("默认表现", region.defaultVariant + 1,
+                new[] { "无雾" }.Concat(labels).ToArray()) - 1;
+            EditorGUILayout.Space();
+            int choice = EditorGUILayout.Popup("编辑小类", variant, labels);
+            if (choice != variant) region.preview = variant = choice;
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                bool add = GUILayout.Button("新增小类");
+                bool copy = GUILayout.Button("复制小类");
+                if (add || copy)
+                {
+                    var v = add ? new FogVariant() : JsonUtility.FromJson<FogVariant>(JsonUtility.ToJson(variants[variant]));
+                    v.name = Unique(labels, add ? "新小类" : v.name + " 副本");
+                    region.preview = variant = variants.Count;
+                    variants.Add(v);
+                }
+                using (new EditorGUI.DisabledScope(variants.Count == 1))
+                    if (GUILayout.Button("删除小类"))
+                    {
+                        variants.RemoveAt(variant);
+                        if (region.defaultVariant == variant) region.defaultVariant = 0;
+                        else if (region.defaultVariant > variant) region.defaultVariant--;
+                        region.preview = null;
+                        variant = 0;
+                    }
+            }
+            var style = variants[variant];
+            style.name = EditorGUILayout.DelayedTextField("小类名称", style.name);
+            style.tint = EditorGUILayout.ColorField(new GUIContent("雾颜色"), style.tint, true, false, false);
+            style.density = Percent("雾浓度", style.density, 0, 50);
+            style.coverage = Percent("覆盖率", style.coverage);
+            if (GUILayout.Button("预览此小类")) { region.preview = variant; Refresh(); }
+            EditorGUILayout.LabelField("当前表现", region.Active?.name ?? "无雾");
+            if (string.IsNullOrWhiteSpace(region.name) || map.categories.Count(c => c.name == region.name) > 1 ||
+                string.IsNullOrWhiteSpace(style.name) || style.name == "无雾" || variants.Count(v => v.name == style.name) > 1)
+                EditorGUILayout.HelpBox("大类名和同组小类名不能为空或重复。「无雾」为内置小类。", MessageType.Warning);
+            EditorGUILayout.LabelField("大类共享参数", EditorStyles.boldLabel);
             region.border = EditorGUILayout.Slider("外侧淡雾宽度", region.border, .1f, 16);
             region.rise = EditorGUILayout.Slider("起雾时长（秒）", region.rise, .5f, 60);
             region.fall = EditorGUILayout.Slider("散雾时长（秒）", region.fall, .5f, 60);
+            fogOpen = EditorGUILayout.Foldout(fogOpen, "雾团与外观", true);
+            if (fogOpen) DrawAppearance(region);
+            motionOpen = EditorGUILayout.Foldout(motionOpen, "雾与涡流运动", true);
+            if (motionOpen) DrawMotion(region);
         }
 
         private static float Percent(string label, float value, int min = 0, int max = 100)
             => EditorGUILayout.IntSlider(label + " (%)", Mathf.RoundToInt(value * 100), min, max) * .01f;
 
-        private void DrawAppearance()
+        private void DrawAppearance(FogCategory region)
         {
-            region.tint = EditorGUILayout.ColorField(new GUIContent("雾颜色"), region.tint, true, false, false);
-            region.density = Percent("雾浓度", region.density, 0, 50);
-            region.coverage = Percent("覆盖率", region.coverage);
             region.softness = Percent("雾团柔和度", region.softness, 20, 50);
             EditorGUI.BeginChangeCheck();
             region.size = EditorGUILayout.Slider("雾团尺度", region.size, .3f, 3.5f);
@@ -344,17 +467,17 @@ namespace TidalResonance.Editor
             region.retention = Percent("雾纹细节保留", region.retention);
             region.patchSize = EditorGUILayout.Slider("浓淡分区大小", region.patchSize, 1, 24);
             region.variation = Percent("局部浓淡差异", region.variation);
-            if (EditorGUI.EndChangeCheck()) simulation.NeedsSeed = true;
+            if (EditorGUI.EndChangeCheck()) Refresh(true);
             region.incoming = Percent("随风补雾量", region.incoming);
             region.refraction = Percent("雾内背景折射", region.refraction, 1, 10);
             EditorGUILayout.HelpBox("分区固定在地图上，浓雾处先起、后散。补雾量控制上风口吹入的雾，需要播放一段时间才会到达区内。", MessageType.None);
         }
 
-        private void DrawMotion()
+        private void DrawMotion(FogCategory region)
         {
             region.speed = EditorGUILayout.Slider("雾移动速度", region.speed, .5f, 1.5f);
             region.angle = EditorGUILayout.Slider("雾移动方向 (°)", region.angle, 0, 360);
-            region.Bend = Percent("雾受涡流影响", region.Bend, 0, FogRegion.MaxBendPercent);
+            region.Bend = Percent("雾受涡流影响", region.Bend, 0, FogSettings.MaxBendPercent);
             region.eddy = EditorGUILayout.Slider("涡流尺度", region.eddy, .4f, 2.5f);
             region.stretch = EditorGUILayout.Slider("沿流向拉伸", region.stretch, 1, 2.5f);
             region.power = Percent("湍流强度", region.power);
@@ -364,37 +487,72 @@ namespace TidalResonance.Editor
             region.evolution = EditorGUILayout.Slider("涡流演化速度", region.evolution, 0, 2);
         }
 
+        private void FinishDrawing()
+        {
+            if (!draft.Valid())
+            {
+                ShowNotification(new GUIContent("至少需要三个顶点，边线不能相交或重合"));
+                return;
+            }
+            selected = map.areas.Count;
+            category = draft.category;
+            variant = 0;
+            map.areas.Add(draft);
+            draft = null;
+            probe = Area.Interior();
+            Rebuild();
+        }
+
+        private void MoveVertex(int index, Vector2 value)
+        {
+            var points = Area.vertices;
+            Vector2 old = points[index];
+            points[index] = value;
+            if (!Area.Valid()) points[index] = old;
+            else Refresh();
+        }
+
+        private void RemoveVertex(int index)
+        {
+            var points = Area.vertices;
+            Vector2 old = points[index];
+            points.RemoveAt(index);
+            if (!Area.Valid()) points.Insert(index, old);
+            else Refresh();
+        }
+
         private static Vector2 Drag(Vector2 point, float scale, Handles.CapFunction cap)
             => Handles.Slider2D(point, Vector3.forward, Vector3.right, Vector3.up,
                 HandleUtility.GetHandleSize(point) * scale, cap, Vector2.zero);
 
+        private static float Distance(Vector2 point) =>
+            Vector2.Distance(Event.current.mousePosition, HandleUtility.WorldToGUIPoint(point));
+
         private void DrawHandles(SceneView scene)
         {
             if (Event.current.type == EventType.Repaint) pending = null;
-            if (!preview || !drawBounds || !scene.in2DMode) return;
-            using (new Handles.DrawingScope(new Color(.2f, 1, .85f)))
+            if (!preview || !scene.in2DMode) return;
+            if (drawBounds)
             {
-                for (int i = 0; i < region.parts.Count; i++)
+                for (int i = 0; i < map.areas.Count; i++)
                 {
-                    var r = region.parts[i];
-                    var color = Handles.color;
-                    color.a = i == selected ? 1 : .5f;
-                    Handles.DrawSolidRectangleWithOutline(r, Color.clear, color);
-                    DrawBorder(r, region.border);
+                    var area = map.areas[i];
+                    var color = Color.HSVToRGB((.45f + area.category * .618f) % 1, .8f, 1);
+                    color.a = i == selected ? 1 : .55f;
+                    using (new Handles.DrawingScope(color))
+                    {
+                        var v = area.vertices;
+                        for (int j = 0; j < v.Count; j++) Handles.DrawLine(v[j], v[(j+1) % v.Count], i == selected ? 3 : 1);
+                        Handles.Label(v[0], area.name + " · " + map.categories[area.category].name);
+                    }
                 }
-                Rect part = region.parts[selected];
-                EditorGUI.BeginChangeCheck();
-                Vector2 min = Drag(part.min, .08f, Handles.RectangleHandleCap);
-                Vector2 max = Drag(part.max, .08f, Handles.RectangleHandleCap);
-                Vector2 shift = Drag(part.center + Vector2.up * part.height * .5f, .09f, Handles.DotHandleCap)
-                    - (part.center + Vector2.up * part.height * .5f);
-                if (EditorGUI.EndChangeCheck())
+                if (tab == 0)
                 {
-                    max = Vector2.Max(max, min + Vector2.one * .25f);
-                    region.parts[selected] = new Rect(min + shift, max - min);
-                    Refresh();
+                    using (new Handles.DrawingScope(Color.cyan))
+                        EditScene(scene);
                 }
             }
+            if (draft != null || tab == 0) return;
             using (new Handles.DrawingScope(new Color(1, .78f, .15f)))
             {
                 if (UsingPlayer) Handles.DrawWireDisc(Player, Vector3.forward, HandleUtility.GetHandleSize(Player) * .11f);
@@ -409,18 +567,76 @@ namespace TidalResonance.Editor
             }
         }
 
-        private static void DrawBorder(Rect r, float w)
+        private void EditScene(SceneView scene)
         {
-            if (Event.current.type != EventType.Repaint) return;
-            // Draw the same rounded corners as the distance-to-rectangle mask.
-            for (int i = 0; i < 4; i++)
+            Event e = Event.current;
+            var ray = HandleUtility.GUIPointToWorldRay(e.mousePosition);
+            if (!new Plane(Vector3.forward, 0).Raycast(ray, out float distance)) return;
+            Vector2 mouse = ray.GetPoint(distance);
+            bool click = e.type == EventType.MouseDown && e.button == 0 && !e.alt && GUIUtility.hotControl == 0;
+            if (draft != null)
             {
-                Vector3 right = Quaternion.AngleAxis(90 * i, Vector3.forward) * Vector3.right;
-                Vector3 up = new Vector3(-right.y, right.x);
-                Vector3 a = (Vector3)r.center + Vector3.Scale(right - up, (Vector3)r.size * .5f);
-                Vector3 b = (Vector3)r.center + Vector3.Scale(right + up, (Vector3)r.size * .5f);
-                Handles.DrawDottedLine(a + right * w, b + right * w, 5);
-                Handles.DrawWireArc(b, Vector3.forward, right, 90, w);
+                var v = draft.vertices;
+                if (e.type == EventType.Layout) HandleUtility.AddDefaultControl(GUIUtility.GetControlID(FocusType.Passive));
+                if (e.type == EventType.MouseMove) scene.Repaint();
+                for (int i = 0; i < v.Count; i++)
+                {
+                    Handles.DrawWireDisc(v[i], Vector3.forward, HandleUtility.GetHandleSize(v[i]) * (i == 0 ? .09f : .04f));
+                    Handles.DrawLine(v[i], i + 1 < v.Count ? v[i + 1] : mouse);
+                }
+                if (v.Count >= 2) Handles.DrawDottedLine(mouse, v[0], 4);
+                if (click)
+                {
+                    if (v.Count >= 3 && Distance(v[0]) < 10) FinishDrawing();
+                    else if (v.Count < FogPolygon.Limit) v.Add(mouse);
+                    else ShowNotification(new GUIContent("顶点数已达上限"));
+                    e.Use();
+                    Repaint();
+                }
+                if (e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape)
+                {
+                    draft = null;
+                    e.Use();
+                    Repaint();
+                }
+                return;
+            }
+            var points = Area.vertices;
+            Vector2 center = Area.Bounds(0).center;
+            if (click)
+            {
+                int vertex = points.FindIndex(p => Distance(p) < 10);
+                if (vertex >= 0 && e.shift)
+                {
+                    RemoveVertex(vertex);
+                    e.Use();
+                    return;
+                }
+                if (vertex < 0 && Distance(center) > 10 && points.Count < FogPolygon.Limit)
+                {
+                    for (int i = 0; i < points.Count; i++)
+                    {
+                        Vector2 a = points[i], b = points[(i + 1) % points.Count];
+                        if (HandleUtility.DistanceToLine(a, b) > 5) continue;
+                        var edge = b - a;
+                        points.Insert(i + 1, a + edge * Mathf.Clamp01(Vector2.Dot(mouse - a, edge) / edge.sqrMagnitude));
+                        if (!Area.Valid()) points.RemoveAt(i + 1);
+                        e.Use();
+                        Refresh();
+                        return;
+                    }
+                }
+            }
+            for (int i = 0; i < points.Count; i++)
+            {
+                Vector2 value = Drag(points[i], .08f, Handles.RectangleHandleCap);
+                if (value != points[i]) MoveVertex(i, value);
+            }
+            Vector2 shift = Drag(center, .09f, Handles.DotHandleCap) - center;
+            if (shift != Vector2.zero)
+            {
+                for (int i = 0; i < points.Count; i++) points[i] += shift;
+                Refresh();
             }
         }
     }

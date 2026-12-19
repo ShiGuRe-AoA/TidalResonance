@@ -18,8 +18,9 @@ Shader "Hidden/TidalResonance/FogPreview"
         sampler2D _MapMask;
         float4 _MapUV;
         float4 _Domain, _Viewport;   // World XY origin and dimensions
-        float4 _Parts[8];           // Centers and half sizes, same limit as FogRegion.MaxParts
-        int _PartCount, _View;
+        sampler2D _RegionMask;
+        float4 _Edges[64]; // Start and end, same limit as FogPolygon.Limit
+        int _EdgeCount, _View;
         float4 _Shape;              // Vortex scale, stretch, strength, fine detail
         float4 _Motion;             // Flow direction, drift distance, evolution phase
         float4 _Wind;               // Mist velocity and accumulated travel
@@ -47,15 +48,23 @@ Shader "Hidden/TidalResonance/FogPreview"
             return _Shape.z * (axis*v.x + across*v.y);
         }
 
-        float regionMask(float2 world)
+        // Bake only when the outline or fade width changes.
+        float4 BakeMask(v2f_img input) : SV_Target
         {
+            float2 world = _Domain.xy + input.uv * _Domain.zw;
+            bool inside = false;
             float d2 = 1e12;
-            [loop] for (int i = 0; i < _PartCount; i++)
+            [loop] for (int i = 0; i < _EdgeCount; i++)
             {
-                float2 d = max(abs(world - _Parts[i].xy) - _Parts[i].zw, 0);
-                d2 = min(d2, dot(d, d));
+                float2 a = _Edges[i].xy, b = _Edges[i].zw;
+                float2 e = b - a, p = world - a;
+                float2 delta = p - e * saturate(dot(p,e) / max(dot(e,e), 1e-8));
+                d2 = min(d2, dot(delta, delta));
+                float side = e.x * p.y - e.y * p.x;
+                if ((a.y > world.y) != (b.y > world.y) && (side > 0) == (e.y > 0)) inside = !inside;
             }
-            return 1 - smoothstep(0, _Weather.w, sqrt(d2));
+            float mask = inside ? 1 : 1 - smoothstep(0, max(.001, _Weather.w), sqrt(d2));
+            return mask.xxxx;
         }
 
         float2 fastTravel(float2 delta)
@@ -120,12 +129,13 @@ Shader "Hidden/TidalResonance/FogPreview"
         {
             float2 uv = input.uv;
             float2 world = _Viewport.xy + uv * _Viewport.zw;
-            float mask = regionMask(world);
+            float2 localUV = (world - _Domain.xy) / _Domain.zw;
+            float mask = tex2D(_RegionMask, localUV).r * (all(localUV >= 0) && all(localUV <= 1) ? 1 : 0);
             if (_View == 3) return float4(mask.xxx, 1);
             if (_View == 0 && !OnMap(uv)) return tex2D(_MainTex, uv);
             if (mask <= 0) return _View == 0 ? tex2D(_MainTex, uv) : float4(0,0,0,1);
 
-            float3 cloud = tex2D(_Cloud, (world - _Domain.xy) / _Domain.zw).rgb;
+            float3 cloud = tex2D(_Cloud, localUV).rgb;
             float mid = 1 - _Appearance.y;
             float pattern = smoothstep(mid-_Appearance.z, mid+_Appearance.z, structureAt(cloud.rb));
             float fog = mask * _Appearance.x * pattern * cloud.g * smoothstep(0,.24,_Weather.x);
@@ -148,6 +158,23 @@ Shader "Hidden/TidalResonance/FogPreview"
         }
         Pass
         {
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment Composite
+            ENDCG
+        }
+        Pass
+        {
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment BakeMask
+            ENDCG
+        }
+        Pass
+        {
+            Blend One OneMinusSrcColor
             CGPROGRAM
             #pragma target 3.5
             #pragma vertex vert_img

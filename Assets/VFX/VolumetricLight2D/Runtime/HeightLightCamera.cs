@@ -17,8 +17,8 @@ namespace TidalResonance.VFX
 
         private HeightLightRenderer lighting;
         private MapCoverage coverage;
-        private FogSimulation fog;
-        private float progress;
+        private FogWorld fog;
+        private FogMap fogMap;
         private int lastFrame = -1;
         private bool reload;
 
@@ -37,7 +37,7 @@ namespace TidalResonance.VFX
             Release();
         }
 
-        private void OnValidate() => reload = true;
+        private void OnValidate() { fogMap = null; reload = true; }
         private void SceneLoaded(Scene scene, LoadSceneMode mode) => RefreshScene();
         private void SceneUnloaded(Scene scene) => RefreshScene();
         private void TilesChanged(Tilemap map, Tilemap.SyncTile[] changes) => RefreshScene();
@@ -53,6 +53,7 @@ namespace TidalResonance.VFX
         {
             lightingProfile = light;
             fogProfile = region;
+            fogMap = null;
             reload = true;
         }
 
@@ -64,7 +65,7 @@ namespace TidalResonance.VFX
             lighting = null;
             fog = null;
             coverage = null;
-            progress = 0;
+
             lastFrame = -1;
         }
 
@@ -82,18 +83,34 @@ namespace TidalResonance.VFX
                 buildingSprites = buildings
             };
             if (!fogProfile) return;
-            var region = fogProfile.region;
-            if (region?.parts == null || region.parts.Count == 0 || region.parts.Count > FogRegion.MaxParts ||
-                !fogShader || !fogShader.isSupported)
+            fogMap ??= fogProfile.Read();
+            if (fogMap == null || !fogShader || !fogShader.isSupported)
             {
                 Debug.LogWarning("雾区配置或 Shader 不可用，已跳过局部雾。", this);
                 return;
             }
-            fog = new FogSimulation(fogShader, coverage);
+            fog = new FogWorld(fogMap, fogShader, coverage);
         }
 
-        private FogSimulation DensitySource(Rect bounds) =>
-            progress > 0 && fog != null && fog.Covers(bounds) ? fog : null;
+        // Null restores the profile default. An empty string or 无雾 clears this category.
+        public bool SetFogVariant(string category, string variant)
+        {
+            if (!fogProfile) return false;
+            fogMap ??= fogProfile.Read();
+            var type = fogMap?.categories.Find(c => c.name == category);
+            if (type == null) return false;
+            if (variant == null) type.preview = null;
+            else if (variant == "" || variant == "无雾") type.preview = -1;
+            else
+            {
+                int index = type.variants.FindIndex(v => v.name == variant);
+                if (index < 0) return false;
+                type.preview = index;
+            }
+            return true;
+        }
+
+        private IFogDensity DensitySource(Rect bounds) => fog?.DensitySource(bounds);
 
         private void Advance()
         {
@@ -105,12 +122,7 @@ namespace TidalResonance.VFX
             lighting.cloudTravel += lighting.settings.cloudSpeed * dt;
             if (fog == null || !fogProfile) return;
             var player = PlayerCharacterCore.ActivePlayer;
-            var region = fogProfile.region;
-            bool inside = player && region.Contains(player.Position);
-            if (!inside && progress <= 0) return;
-            progress = region.Advance(progress, inside, dt);
-            if (progress > 0) fog.Step(region, progress, dt);
-            else fog.NeedsSeed = true;
+            fog.Step(player ? player.Position : (Vector2?)null, dt);
         }
 
         internal void Render(Camera camera, Shader lightShader, Shader fogShader, Sprite[] buildings,
@@ -127,7 +139,7 @@ namespace TidalResonance.VFX
             var bounds = HeightLightRenderer.VisibleBounds(camera);
             if (!lighting.Render(bounds, desc.width, desc.height)) return;
             // RenderOverlay reads the fog density first. Record the visible fog before the light blend.
-            if (progress > 0) fog.Composite(cmd, target, desc, bounds);
+            fog?.Composite(cmd, target, desc, bounds);
             lighting.Composite(cmd, target);
         }
     }

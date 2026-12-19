@@ -4,22 +4,26 @@ using UnityEngine;
 namespace TidalResonance.VFX
 {
     // The simulation lives in a padded world rectangle. No camera state enters Step.
-    internal sealed class FogSimulation : System.IDisposable
+    internal sealed class FogSimulation : System.IDisposable, IFogDensity
     {
         internal const string ShaderPath = "Assets/VFX/Fog2D/Runtime/Shaders/FogPreview.shader";
         private readonly Shader shader;
         private readonly MapCoverage coverage;
         private static readonly int FogCopy = Shader.PropertyToID("_TidalFogBackground");
 
-        internal FogSimulation(Shader shader, MapCoverage coverage)
+        internal FogSimulation(Shader shader, MapCoverage coverage, FogNoise noise)
         {
+            this.noise = noise;
             this.shader = shader;
             this.coverage = coverage;
         }
 
         private const float Padding = 2;
-        private readonly Vector4[] boxes = new Vector4[FogRegion.MaxParts];
-        private Texture2D flow, mist;
+        private readonly Vector4[] edges = new Vector4[FogPolygon.Limit];
+        private readonly FogNoise noise;
+        private RenderTexture mask;
+        private int edgeCount;
+        private float fadeWidth;
         private Material material;
         private RenderTexture current, next;
         private Rect domain;
@@ -47,10 +51,7 @@ namespace TidalResonance.VFX
                     return false;
                 }
                 material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
-                flow = FogFlow.Create();
-                material.SetTexture("_Flow", flow);
-                mist = FogFlow.CreateMist();
-                material.SetTexture("_MistNoise", mist);
+                noise.Bind(material);
             }
 
             if (domain != area || !current || !next || !current.IsCreated() || !next.IsCreated())
@@ -86,21 +87,47 @@ namespace TidalResonance.VFX
             };
         }
 
-        internal void Step(FogRegion p, float progress, float dt)
+        private void UpdateMask(FogPolygon polygon, float border)
         {
-            if (!Prepare(p.Bounds(p.border + Padding))) return;
+            var points = polygon.vertices;
+            bool dirty = edgeCount != points.Count || fadeWidth != border;
+            edgeCount = points.Count;
+            fadeWidth = border;
+            for (int i = 0; i < points.Count; i++)
+            {
+                var a = points[i];
+                var b = points[(i + 1) % points.Count];
+                var edge = new Vector4(a.x, a.y, b.x, b.y);
+                dirty |= !edges[i].Equals(edge);
+                edges[i] = edge;
+            }
+            if (!mask || !mask.IsCreated() || mask.width != current.width || mask.height != current.height)
+            {
+                VfxResources.Release(mask);
+                mask = new RenderTexture(current.width, current.height, 0, RenderTextureFormat.R8, RenderTextureReadWrite.Linear)
+                {
+                    filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp,
+                    hideFlags = HideFlags.HideAndDontSave, name = "Fog polygon mask"
+                };
+                dirty = true;
+            }
+            if (!dirty) return;
+            material.SetVectorArray("_Edges", edges);
+            material.SetInt("_EdgeCount", edgeCount);
+            var previous = RenderTexture.active;
+            try { Graphics.Blit(Texture2D.blackTexture, mask, material, 2); }
+            finally { RenderTexture.active = previous; }
+            material.SetTexture("_RegionMask", mask);
+        }
+
+        internal void Step(FogPolygon polygon, FogCategory p, FogVariant variant, float progress, float dt)
+        {
+            if (!Prepare(polygon.Bounds(p.border + Padding))) return;
             Vector2 velocity = Direction(p.angle) * (.95f * p.speed);
             Vector2 axis = Direction(p.heading);
             travel += dt * velocity;
             wind += dt * 1.9f * p.wind;
             phase += dt * p.evolution;
-            for (int i = 0; i < p.parts.Count; i++)
-            {
-                Rect r = p.parts[i];
-                boxes[i] = new Vector4(r.center.x, r.center.y, r.width * .5f, r.height * .5f);
-            }
-            material.SetVectorArray("_Parts", boxes);
-            material.SetInt("_PartCount", p.parts.Count);
             material.SetVector("_Domain", Frame(domain));
             material.SetVector("_Shape", new Vector4(p.eddy * 10, p.stretch, p.power, p.detail));
             material.SetVector("_Motion", new Vector4(axis.x, axis.y, wind, phase));
@@ -109,8 +136,9 @@ namespace TidalResonance.VFX
             material.SetFloat("_HorizontalStretch", Mathf.Clamp(p.horizontalStretch, 1, 8));
             material.SetVector("_Weather", new Vector4(progress, p.patchSize, p.variation, p.border));
             float refraction = Mathf.Clamp(p.refraction, .01f, .10f);
-            material.SetVector("_Appearance", new Vector4(p.density, p.coverage, p.softness, refraction * 1.6f));
-            material.SetColor("_FogTint", p.tint);
+            material.SetVector("_Appearance", new Vector4(variant.density, variant.coverage, p.softness, refraction * 1.6f));
+            material.SetColor("_FogTint", variant.tint);
+            UpdateMask(polygon, p.border);
             if (!NeedsSeed && dt <= 0) return;
             material.SetFloat("_Step", dt);
             material.SetFloat("_Seed", NeedsSeed ? 1 : 0);
@@ -127,12 +155,14 @@ namespace TidalResonance.VFX
         internal bool Covers(Rect viewport) => Ready && viewport.Overlaps(domain);
 
         // Use the density debug pass so region falloff, history and coverage stay identical.
-        internal void DrawDensity(Rect viewport, RenderTexture target)
+        public void DrawDensity(Rect viewport, RenderTexture target) => DrawDensity(viewport, target, false);
+
+        internal void DrawDensity(Rect viewport, RenderTexture target, bool blend)
         {
             material.SetVector("_Viewport", Frame(viewport));
             material.SetInt("_View", 1);
             material.SetTexture("_Cloud", current);
-            Graphics.Blit(Texture2D.blackTexture, target, material, 1);
+            Graphics.Blit(Texture2D.blackTexture, target, material, blend ? 3 : 1);
         }
 
         private void BindComposite(Rect viewport, int view)
@@ -183,8 +213,7 @@ namespace TidalResonance.VFX
             VfxResources.Release(current);
             VfxResources.Release(next);
             VfxResources.Release(material);
-            VfxResources.Release(flow);
-            VfxResources.Release(mist);
+            VfxResources.Release(mask);
         }
     }
 }
