@@ -117,6 +117,7 @@ namespace TidalResonance.Editor
             SetHour(hour);
             lastTick = EditorApplication.timeSinceStartup;
             EditorApplication.update += TickDay;
+            EditorApplication.update += UpdateGpu;
             SceneView.beforeSceneGui += BeginScene;
             SceneView.duringSceneGui += DrawDebug;
             Camera.onPostRender += AfterCamera;
@@ -133,6 +134,8 @@ namespace TidalResonance.Editor
         {
             PreviewMapCoverage.Release();
             EditorApplication.update -= TickDay;
+            EditorApplication.update -= UpdateGpu;
+            gpu.Reset();
             SceneView.beforeSceneGui -= BeginScene;
             SceneView.duringSceneGui -= DrawDebug;
             Camera.onPostRender -= AfterCamera;
@@ -252,7 +255,11 @@ namespace TidalResonance.Editor
                 case Panel.Structure: DrawStructureControls(); break;
             }
             EditorGUILayout.EndScrollView();
-            if (EditorGUI.EndChangeCheck()) SceneView.RepaintAll();
+            if (EditorGUI.EndChangeCheck())
+            {
+                gpu.Reset();
+                SceneView.RepaintAll();
+            }
         }
 
         private void DrawLightingControls()
@@ -328,12 +335,13 @@ namespace TidalResonance.Editor
             EditorGUILayout.EndHorizontal();
 
             EditorGUILayout.LabelField($"已识别 {proxies.Count} 个代理 · 关闭窗口后撤销预览", EditorStyles.miniLabel);
-            showTimings = EditorGUILayout.Foldout(showTimings, "性能采样（最近一次 CPU 耗时）", true);
+            showTimings = EditorGUILayout.Foldout(showTimings, "CPU 性能采样（最近一次）", true);
             if (showTimings)
             {
                 EditorGUILayout.LabelField($"扫描 {scanMs:F2} ms    重建 {bakeMs:F2} ms    渲染提交 {submitMs:F2} ms");
                 EditorGUILayout.LabelField($"高度场（{builtTiles} 块）{fieldMs:F2} ms    表面 {surfaceMs:F2} ms    上传 {uploadMs:F2} ms");
             }
+            DrawGpu();
         }
 
         private bool editOvercast;
@@ -876,7 +884,7 @@ namespace TidalResonance.Editor
             BindWeatherMap(VisibleBounds(cam), (rw + 1) / 2, (rh + 1) / 2);
             RenderOverlay(overlay, VisibleBounds(cam));
             submitMs = Elapsed(submit);
-            if (panel == Panel.Structure && showTimings) Repaint();
+            if (panel == Panel.Structure && (showTimings || showGpu)) Repaint();
 
             if (view == 0)
             {
@@ -1004,6 +1012,8 @@ namespace TidalResonance.Editor
             }
             try
             {
+                if (SampleGpu && SceneView.currentDrawingSceneView == SceneView.lastActiveSceneView)
+                    gpu.Begin(target, soften, scatter, shafts);
                 // Field tiles are 64 texels wide. Both reductions cover whole blocks,
                 // including any moving casters, without padding or temporal caching.
                 if (hierarchicalShadows && (view == 0 || view == 2 || view == 7))
@@ -1020,14 +1030,18 @@ namespace TidalResonance.Editor
                     material.SetTexture("_Top16", level16);
                     material.EnableKeyword(HeightSkipKeyword);
                 }
+                gpu.Mark(1);
                 if (soften)
                 {
                     temp = Buffer(target.width, target.height);
                     mask = Buffer(target.width, target.height);
                     Graphics.Blit(heights, mask, material, 2);
+                    gpu.Mark(2);
                     Filter(mask, 3);
                     material.SetTexture("_ShadowMask", mask);
                 }
+                else gpu.Mark(2);
+                gpu.Mark(3);
                 if (scatter)
                 {
                     if (halfAir && temp)
@@ -1041,6 +1055,7 @@ namespace TidalResonance.Editor
                     Filter(air, 5);
                     material.SetTexture("_AirMask", air);
                 }
+                gpu.Mark(4);
                 // Include both elevated view samples and off-screen fog between them and the sun.
                 Rect fogBounds = bounds;
                 Vector2 reach = sunSlope * FogHeight;
@@ -1063,6 +1078,7 @@ namespace TidalResonance.Editor
                     fogSource.DrawDensity(fogBounds, localFog);
                 }
                 material.SetTexture("_RayFog", localFog ? (Texture)localFog : Texture2D.blackTexture);
+                gpu.Mark(5);
                 if (shafts)
                 {
                     // Project both cloud layers once. Elevated samples look up the
@@ -1082,6 +1098,7 @@ namespace TidalResonance.Editor
                         Mathf.Max(size.x, openings.width / texels), Mathf.Max(size.y, openings.height / texels)));
                     Graphics.Blit(Texture2D.blackTexture, openings, material, 13);
                     material.SetTexture("_Openings", openings);
+                    gpu.Mark(6);
                     int scale = quality == 0 ? 2 : quality == 1 ? 3 : 4;
                     shaftLight = RenderTexture.GetTemporary((target.width + scale - 1) / scale,
                         (target.height + scale - 1) / scale, 0, RenderTextureFormat.RHalf, RenderTextureReadWrite.Linear);
@@ -1090,10 +1107,14 @@ namespace TidalResonance.Editor
                     Graphics.Blit(heights, shaftLight, material, 10);
                     material.SetTexture("_ShaftLight", shaftLight);
                 }
+                else gpu.Mark(6);
+                gpu.Mark(7);
                 Graphics.Blit(heights, target, material, 0);
+                gpu.Finish(localFog);
             }
             finally
             {
+                gpu.CancelIncomplete();
                 RenderTexture.active = old;
                 if (level4)
                 {
