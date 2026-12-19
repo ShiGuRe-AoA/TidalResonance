@@ -1,13 +1,16 @@
 using System;
+#if UNITY_EDITOR
 using UnityEditor;
+#endif
 using UnityEngine;
 
-namespace TidalResonance.Editor
+namespace TidalResonance.VFX
 {
     internal enum LightShape { Auto, Roof, Tree, Rock, Upright, Ignore }
 
     internal static class LightStructure
     {
+#if UNITY_EDITOR
         internal static float BuildingDetail { get; private set; } = .45f;
         internal static event Action DetailChanged;
         private static readonly GUIContent DetailLabel = new GUIContent("建筑细节法线强度",
@@ -16,6 +19,11 @@ namespace TidalResonance.Editor
         internal static void DrawBuildingDetail()
         {
             float value = EditorGUILayout.Slider(DetailLabel, BuildingDetail, 0, 1);
+            SetBuildingDetail(value);
+        }
+
+        internal static void SetBuildingDetail(float value)
+        {
             if (value == BuildingDetail) return;
             BuildingDetail = value;
             DetailChanged?.Invoke();
@@ -27,6 +35,8 @@ namespace TidalResonance.Editor
                 || string.IsNullOrEmpty(guid)) return null;
             return "sprite_" + guid + "_" + id;
         }
+
+#endif
 
         // Temporary CL_Town artwork. Both sheets also contain interiors and props.
         // Match whole sprites by GUID and local ID.

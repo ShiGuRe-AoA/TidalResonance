@@ -1,3 +1,4 @@
+using TidalResonance.VFX;
 using TidalResonance.Characters;
 using UnityEditor;
 using UnityEngine;
@@ -8,7 +9,7 @@ namespace TidalResonance.Editor
 {
     internal sealed class FogPreviewWindow : EditorWindow
     {
-        private const string Profiles = "Assets/VFX/Fog2D/Editor/Profiles";
+        private const string Profiles = "Assets/VFX/Fog2D/Profiles";
         private static readonly string[] Views = { "合成", "雾密度", "流场", "区域过渡", "原图" };
         [SerializeField] private FogRegion region = new FogRegion();
         [SerializeField] private string sceneId;
@@ -35,7 +36,7 @@ namespace TidalResonance.Editor
         private void OnEnable()
         {
             PreviewMapCoverage.Acquire();
-            simulation = new FogSimulation();
+            simulation = new FogSimulation(AssetDatabase.LoadAssetAtPath<Shader>(FogSimulation.ShaderPath), PreviewMapCoverage.Shared);
             activePreview = this;
             last = EditorApplication.timeSinceStartup;
             SwitchScene();
@@ -79,6 +80,8 @@ namespace TidalResonance.Editor
         private void LoadProfile()
         {
             var asset = string.IsNullOrEmpty(sceneId) ? null : AssetDatabase.LoadAssetAtPath<FogRegionProfile>(ProfilePath);
+            if (!asset && !string.IsNullOrEmpty(sceneId))
+                asset = AssetDatabase.LoadAssetAtPath<FogRegionProfile>("Assets/VFX/Fog2D/Editor/Profiles/fog_" + sceneId + ".asset");
             if (asset && asset.region.parts.Count > 0 && asset.region.parts.Count <= FogRegion.MaxParts)
                 region = JsonUtility.FromJson<FogRegion>(JsonUtility.ToJson(asset.region));
             else
@@ -96,7 +99,7 @@ namespace TidalResonance.Editor
 
         private void SaveProfile()
         {
-            if (!AssetDatabase.IsValidFolder(Profiles)) AssetDatabase.CreateFolder("Assets/VFX/Fog2D/Editor", "Profiles");
+            if (!AssetDatabase.IsValidFolder(Profiles)) AssetDatabase.CreateFolder("Assets/VFX/Fog2D", "Profiles");
             var asset = AssetDatabase.LoadAssetAtPath<FogRegionProfile>(ProfilePath);
             bool create = !asset;
             if (create) asset = CreateInstance<FogRegionProfile>();
@@ -106,7 +109,8 @@ namespace TidalResonance.Editor
             if (create) AssetDatabase.CreateAsset(asset, ProfilePath);
             EditorUtility.SetDirty(asset);
             AssetDatabase.SaveAssetIfDirty(asset);
-            ShowNotification(new GUIContent("已保存本场景的雾区配置"));
+            EditorGUIUtility.PingObject(asset);
+            ShowNotification(new GUIContent("已保存雾区，可拖入相机组件"));
         }
 
         private void Tick()

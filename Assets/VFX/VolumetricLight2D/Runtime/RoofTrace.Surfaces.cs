@@ -4,7 +4,7 @@ using System.Linq;
 using UnityEngine;
 using static System.Math;
 
-namespace TidalResonance.Editor
+namespace TidalResonance.VFX
 {
     // building-surfaces-lab.html. Reuse the measurements in RoofTrace, then
     // resolve visibility as one plane per opaque texel, from back to front.

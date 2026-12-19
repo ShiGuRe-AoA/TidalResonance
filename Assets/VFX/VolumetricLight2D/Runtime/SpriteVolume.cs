@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using static UnityEngine.Mathf;
 
-namespace TidalResonance.Editor
+namespace TidalResonance.VFX
 {
     // One horizontal interval of world depth per covered sprite texel.
     // Distances are source pixels, relative to Root. Positive depth is south.

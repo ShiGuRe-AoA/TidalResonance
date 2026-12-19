@@ -1,6 +1,6 @@
 using UnityEngine;
 
-namespace TidalResonance.Editor
+namespace TidalResonance.VFX
 {
     // The picker uses sRGB, stops interpolate in OKLab and the preview blends in project space.
     internal static class LightRamp

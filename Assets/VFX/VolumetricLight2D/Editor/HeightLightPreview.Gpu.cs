@@ -1,3 +1,4 @@
+using TidalResonance.VFX;
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -13,7 +14,7 @@ namespace TidalResonance.Editor
         private readonly GpuSampler gpu = new GpuSampler();
 
         private bool SampleGpu => showGpu && panel == Panel.Structure && enabledPreview &&
-            view == 0 && SceneView.lastActiveSceneView && SceneView.lastActiveSceneView.in2DMode;
+            lighting.view == 0 && SceneView.lastActiveSceneView && SceneView.lastActiveSceneView.in2DMode;
 
         private void UpdateGpu()
         {
@@ -46,7 +47,7 @@ namespace TidalResonance.Editor
                 EditorGUILayout.LabelField("等待 Scene 渲染和 GPU 时间戳…");
                 return;
             }
-            string layers = !hierarchicalShadows ? "关闭" : hierarchicalAir && gpu.air ? "地表和散射" : "仅地表";
+            string layers = !settings.hierarchicalShadows ? "关闭" : settings.hierarchicalAir && gpu.air ? "地表和散射" : "仅地表";
             EditorGUILayout.LabelField($"{gpu.width} × {gpu.height}  ·  分层{layers}  ·  最近 {gpu.count} 次的中位帧",
                 EditorStyles.miniLabel);
             var ms = frame.ms;
@@ -54,7 +55,7 @@ namespace TidalResonance.Editor
             {
                 EditorGUILayout.LabelField(label, active ? $"{ms[index]:F3} ms" : "—");
             }
-            Row("分层高度场", 0, hierarchicalShadows);
+            Row("分层高度场", 0, settings.hierarchicalShadows);
             Row("地表阴影", 1, gpu.soft);
             Row("阴影柔化", 2, gpu.soft);
             Row("空气散射与重建", 3, gpu.air);
@@ -67,7 +68,7 @@ namespace TidalResonance.Editor
         }
 
         // One outstanding sample. Poll queries on the render thread without waiting for the GPU.
-        private sealed class GpuSampler
+        private sealed class GpuSampler : HeightLightRenderer.IGpuSampler
         {
             internal sealed class Frame
             {
@@ -147,7 +148,7 @@ namespace TidalResonance.Editor
                 public int Compare(Frame a, Frame b) => a.total.CompareTo(b.total);
             }
 
-            internal void Begin(RenderTexture texture, bool soften, bool scatter, bool shafts)
+            public void Begin(RenderTexture texture, bool soften, bool scatter, bool shafts)
             {
                 double now = EditorApplication.timeSinceStartup;
                 if (error != null || pending || now < next) return;
@@ -184,17 +185,17 @@ namespace TidalResonance.Editor
                 Mark(0);
             }
 
-            internal void Mark(int index)
+            public void Mark(int index)
             {
                 if (recording) GL.IssuePluginEvent(callback, token | index);
             }
 
-            internal void CancelIncomplete()
+            public void CancelIncomplete()
             {
                 if (recording) Reset();
             }
 
-            internal void Finish(bool fog)
+            public void Finish(bool fog)
             {
                 if (!recording) return;
                 Mark(8);

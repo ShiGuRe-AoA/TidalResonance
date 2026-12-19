@@ -1,4 +1,4 @@
-namespace TidalResonance.Editor
+namespace TidalResonance.VFX
 {
     // Only the source IDs are needed to classify these CL_Town sprites.
     internal static class DemoFlatRoof

@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 
-namespace TidalResonance.Editor
+namespace TidalResonance.VFX
 {
     // One connected weather event. Adjacent rectangles share one simulation and have no internal seams.
     [Serializable]
@@ -48,13 +48,12 @@ namespace TidalResonance.Editor
 
         internal float Advance(float progress, bool inside, float seconds)
         {
-            // TODO: 本地 main 接入 GameClock 后，将区域时段与玩家位置同时作为起雾条件。
             return Mathf.MoveTowards(progress, inside ? 1 : 0, seconds / Mathf.Max(.1f, inside ? rise : fall));
         }
     }
 
-    internal sealed class FogRegionProfile : ScriptableObject
+    public sealed class FogRegionProfile : ScriptableObject
     {
-        public FogRegion region = new FogRegion();
+        [SerializeField] internal FogRegion region = new FogRegion();
     }
 }

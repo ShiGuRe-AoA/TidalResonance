@@ -2,7 +2,7 @@ using System;
 using UnityEngine;
 using Complex = System.Numerics.Complex;
 
-namespace TidalResonance.Editor
+namespace TidalResonance.VFX
 {
     // RG = curl, B = stationary damp patches.
     internal static class FogFlow

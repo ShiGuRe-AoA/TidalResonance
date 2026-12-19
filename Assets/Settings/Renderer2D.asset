@@ -15,8 +15,9 @@ MonoBehaviour:
   debugShaders:
     debugReplacementPS: {fileID: 4800000, guid: cf852408f2e174538bcd9b7fda1c5ae7, type: 3}
     hdrDebugViewPS: {fileID: 4800000, guid: 573620ae32aec764abd4d728906d2587, type: 3}
-  m_RendererFeatures: []
-  m_RendererFeatureMap: 
+  m_RendererFeatures:
+  - {fileID: 7132410472190562392}
+  m_RendererFeatureMap: 58d0310b8969fb62
   m_UseNativeRenderPass: 0
   m_LayerMask:
     serializedVersion: 2
@@ -64,3 +65,19 @@ MonoBehaviour:
   m_DefaultLitMaterial: {fileID: 2100000, guid: a97c105638bdf8b4a8650670310a4cd3, type: 2}
   m_DefaultUnlitMaterial: {fileID: 2100000, guid: 9dfc825aed78fcd4ba02077103263b40, type: 2}
   m_DefaultMaskMaterial: {fileID: 2100000, guid: 15d0c3709176029428a0da2f8cecf0b5, type: 2}
+--- !u!114 &7132410472190562392
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 9fcb26b640ab4093a1316f56f32640d2, type: 3}
+  m_Name: HeightLightFeature
+  m_EditorClassIdentifier:
+  m_Active: 1
+  lightShader: {fileID: 4800000, guid: 7116b17516b44732b26af02467ce5a02, type: 3}
+  fogShader: {fileID: 4800000, guid: 095514c3f71452040a4c8b6b31721eaf, type: 3}
+  buildingSprites: []

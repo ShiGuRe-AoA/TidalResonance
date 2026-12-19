@@ -1,67 +1,33 @@
 using System.Collections.Generic;
-using UnityEditor;
 using UnityEngine;
 using UnityEngine.Tilemaps;
 using Object = UnityEngine.Object;
 
-namespace TidalResonance.Editor
+namespace TidalResonance.VFX
 {
-    // One world-space silhouette for both Scene overlays. Camera movement only
-    // changes the lookup transform. Transparent tile pixels and empty cells stay clear.
-    internal static class PreviewMapCoverage
+    // One silhouette per camera, shared by its fog and lighting passes.
+    internal sealed class MapCoverage : System.IDisposable
     {
-        private static int users;
-        private static bool dirty;
-        private static bool hasTilemaps;
-        private static RenderTexture mask;
-        private static Rect area;
+        internal Shader shader;
+        internal int cullingMask = -1;
+        internal System.Func<GameObject, bool> hidden;
+        private bool dirty = true, hasTilemaps;
+        private RenderTexture mask;
+        private Rect area;
 
-        internal static void Acquire()
-        {
-            if (++users != 1) return;
-            dirty = true;
-            EditorApplication.hierarchyChanged += Invalidate;
-            EditorApplication.projectChanged += Invalidate;
-            Undo.undoRedoPerformed += Invalidate;
-            SceneVisibilityManager.visibilityChanged += Invalidate;
-            Tilemap.tilemapTileChanged += TilesChanged;
-            ObjectChangeEvents.changesPublished += ObjectsChanged;
-        }
+        internal bool Excluded(Renderer renderer) => !renderer.enabled || renderer.forceRenderingOff ||
+            (cullingMask & (1 << renderer.gameObject.layer)) == 0 || hidden?.Invoke(renderer.gameObject) == true;
 
-        internal static void Release()
+        internal void Invalidate() => dirty = true;
+
+        public void Dispose()
         {
-            if (--users != 0) return;
-            EditorApplication.hierarchyChanged -= Invalidate;
-            EditorApplication.projectChanged -= Invalidate;
-            Undo.undoRedoPerformed -= Invalidate;
-            SceneVisibilityManager.visibilityChanged -= Invalidate;
-            Tilemap.tilemapTileChanged -= TilesChanged;
-            ObjectChangeEvents.changesPublished -= ObjectsChanged;
-            Object.DestroyImmediate(mask);
+            VfxResources.Release(mask);
             mask = null;
+            dirty = true;
         }
 
-        private static void Invalidate() => dirty = true;
-        private static void TilesChanged(Tilemap map, Tilemap.SyncTile[] tiles) => Invalidate();
-
-        private static void ObjectsChanged(ref ObjectChangeEventStream stream)
-        {
-            for (int i = 0; i < stream.length; i++)
-            {
-                if (stream.GetEventType(i) != ObjectChangeKind.ChangeGameObjectOrComponentProperties) continue;
-                stream.GetChangeGameObjectOrComponentPropertiesEvent(i, out var change);
-                if (!change.scene.IsValid()) continue;
-                var target = EditorUtility.InstanceIDToObject(change.instanceId);
-                if (target is Tilemap || target is TilemapRenderer || target is Grid ||
-                    (target is Transform t && t.GetComponentInChildren<Tilemap>(true)))
-                {
-                    Invalidate();
-                    break;
-                }
-            }
-        }
-
-        internal static void Bind(Material material, Rect view)
+        internal void Bind(Material material, Rect view)
         {
             if (dirty || (mask && !mask.IsCreated())) Rebuild();
             // Sprite-only scenes have no tile boundary to clip against.
@@ -72,16 +38,16 @@ namespace TidalResonance.Editor
                 : new Vector4(0, 0, 1, 1));
         }
 
-        private static void Rebuild()
+        private void Rebuild()
         {
             var batches = new Dictionary<Sprite, List<Matrix4x4>>();
             Bounds bounds = default;
             var renderers = Object.FindObjectsByType<TilemapRenderer>(FindObjectsSortMode.None);
-            hasTilemaps = renderers.Length != 0;
+            hasTilemaps = false;
             foreach (var renderer in renderers)
             {
-                if (!renderer.enabled || renderer.forceRenderingOff ||
-                    SceneVisibilityManager.instance.IsHidden(renderer.gameObject)) continue;
+                if (Excluded(renderer)) continue;
+                hasTilemaps = true;
                 var map = renderer.GetComponent<Tilemap>();
                 if (!map || map.color.a <= 0 || map.GetUsedTilesCount() == 0) continue;
                 // Range queries skip empty cells even on sparsely painted maps.
@@ -109,11 +75,10 @@ namespace TidalResonance.Editor
                 }
             }
 
-            Object.DestroyImmediate(mask);
+            VfxResources.Release(mask);
             mask = null;
             dirty = false;
             if (batches.Count == 0 || bounds.size.x <= 0 || bounds.size.y <= 0) return;
-            var shader = AssetDatabase.LoadAssetAtPath<Shader>(RoofSilhouette.ShaderPath);
             if (!shader || !shader.isSupported) return;
             area = new Rect(bounds.min, bounds.size);
             float scale = Mathf.Min(64, Mathf.Min(4096, SystemInfo.maxTextureSize) / Mathf.Max(area.width, area.height));
@@ -154,7 +119,7 @@ namespace TidalResonance.Editor
             {
                 GL.PopMatrix();
                 RenderTexture.active = previous;
-                Object.DestroyImmediate(stamp);
+                VfxResources.Release(stamp);
             }
         }
     }

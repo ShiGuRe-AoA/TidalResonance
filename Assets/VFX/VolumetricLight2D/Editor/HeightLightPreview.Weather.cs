@@ -1,3 +1,6 @@
+using TidalResonance.VFX;
+using static TidalResonance.VFX.HeightLightSettings;
+using static TidalResonance.VFX.HeightLightRenderer;
 using System;
 using System.Collections.Generic;
 using UnityEditor;
@@ -10,68 +13,9 @@ namespace TidalResonance.Editor
     {
         private static readonly string[] WeatherNames = { "晴天", "阴天" };
 
-        [Serializable]
-        private sealed class Zone
-        {
-            public string name;
-            public bool enabled = true;
-            public int weather, priority;
-            public Vector2 center, size;
-            public float fade;
-            public float roundness = .85f, irregularity = .35f;
-        }
-
-        [Serializable]
-        private sealed class CloudKey
-        {
-            public float direct, density, contrast;
-            public Color tint;
-
-            public CloudKey(float direct, float density, float contrast, Color tint)
-            {
-                this.direct = direct;
-                this.density = density;
-                this.contrast = contrast;
-                this.tint = tint;
-            }
-        }
-
-        [Serializable]
-        private sealed class WeatherLayout
-        {
-            public bool enabled;
-            public int background;
-            public bool hasEdgeSettings;
-            public AnimationCurve difference;
-            public List<Zone> zones = new List<Zone>();
-            public float softness = .85f, ambient = .55f, fill = .25f;
-            public float contactSoftness, softDistance = DefaultSoftDistance;
-            public Color scatter = new Color(.82f, .88f, 1);
-            public CloudKey manual = new CloudKey(.35f, .18f, .25f, new Color32(151, 169, 197, 145));
-            // Same hour knots as DefaultDayKeys. Altitude and azimuth are shared.
-            public CloudKey[] keys =
-            {
-                new CloudKey(.15f, .02f, .12f, new Color32(24, 30, 69, 251)),
-                new CloudKey(.08f, .04f, .13f, new Color32(51, 57, 85, 234)),
-                new CloudKey(.21f, .16f, .16f, new Color32(139, 139, 160, 164)),
-                new CloudKey(.31f, .22f, .21f, new Color32(148, 163, 187, 145)),
-                new CloudKey(.35f, .18f, .25f, new Color32(160, 176, 199, 132)),
-                new CloudKey(.34f, .20f, .22f, new Color32(161, 169, 180, 140)),
-                new CloudKey(.24f, .13f, .20f, new Color32(153, 134, 150, 173)),
-                new CloudKey(.08f, .06f, .15f, new Color32(70, 66, 105, 222)),
-                new CloudKey(.13f, .03f, .12f, new Color32(32, 37, 79, 248))
-            };
-        }
-
-        [SerializeField] private WeatherLayout weather = new WeatherLayout();
         [SerializeField] private string weatherKey;
         private int selectedZone;
         private bool zonesOpen = true, editZone;
-        private RenderTexture weatherMap;
-        private Rect weatherBounds;
-        private bool weatherDirty = true;
-        private readonly List<int> zoneOrder = new List<int>();
-
         private void CheckWeatherScene(bool reload = false)
         {
             var scene = SceneManager.GetActiveScene();
@@ -83,13 +27,13 @@ namespace TidalResonance.Editor
                 return;
             }
             weatherKey = key;
-            weather = EditorPrefs.HasKey(key) ? JsonUtility.FromJson<WeatherLayout>(EditorPrefs.GetString(key))
+            settings.weather = EditorPrefs.HasKey(key) ? JsonUtility.FromJson<WeatherLayout>(EditorPrefs.GetString(key))
                                               : new WeatherLayout();
             EnsureEdgeSettings();
             selectedZone = 0;
             editZone = false;
-            weatherDirty = true;
-            if (view == 8 && !weather.enabled) view = 0;
+            lighting.weatherDirty = true;
+            if (lighting.view == 8 && !settings.weather.enabled) lighting.view = 0;
             Repaint();
         }
 
@@ -97,16 +41,16 @@ namespace TidalResonance.Editor
         private void EnsureEdgeSettings()
         {
             // Layouts saved before distance-based penumbrae only store the far softness.
-            if (weather.softDistance <= 0) weather.softDistance = DefaultSoftDistance;
-            if (weather.hasEdgeSettings) return;
+            if (settings.weather.softDistance <= 0) settings.weather.softDistance = DefaultSoftDistance;
+            if (settings.weather.hasEdgeSettings) return;
             var defaults = new Zone();
-            foreach (var z in weather.zones)
+            foreach (var z in settings.weather.zones)
             {
                 z.roundness = defaults.roundness;
                 z.irregularity = defaults.irregularity;
             }
-            weather.hasEdgeSettings = true;
-            weatherDirty = true;
+            settings.weather.hasEdgeSettings = true;
+            lighting.weatherDirty = true;
         }
 
         private void AddWeatherZone(bool half)
@@ -114,28 +58,28 @@ namespace TidalResonance.Editor
             var cam = SceneView.lastActiveSceneView.camera;
             Rect bounds = VisibleBounds(cam);
             float h = bounds.height, w = bounds.width;
-            weather.zones.Add(new Zone
+            settings.weather.zones.Add(new Zone
             {
-                name = "区域 " + (weather.zones.Count + 1),
+                name = "区域 " + (settings.weather.zones.Count + 1),
                 center = bounds.center + (half ? Vector2.right * w * .31f : Vector2.zero),
                 size = half ? new Vector2(.62f * w, h * 1.3f) : new Vector2(w * .45f, h * .55f),
                 fade = Mathf.Min(w, h) * .12f,
-                weather = 1 - weather.background
+                weather = 1 - settings.weather.background
             });
-            selectedZone = weather.zones.Count - 1;
+            selectedZone = settings.weather.zones.Count - 1;
             editZone = true;
-            weatherDirty = true;
+            lighting.weatherDirty = true;
             SceneView.RepaintAll();
         }
 
         private void DrawWeatherControls()
         {
             EditorGUILayout.BeginHorizontal();
-            weather.enabled = EditorGUILayout.ToggleLeft("区域天气", weather.enabled, EditorStyles.boldLabel);
+            settings.weather.enabled = EditorGUILayout.ToggleLeft("区域天气", settings.weather.enabled, EditorStyles.boldLabel);
             using (new EditorGUI.DisabledScope(string.IsNullOrEmpty(SceneManager.GetActiveScene().path)))
             {
                 if (GUILayout.Button("保存到本机", GUILayout.Width(88)))
-                    EditorPrefs.SetString(weatherKey, JsonUtility.ToJson(weather));
+                    EditorPrefs.SetString(weatherKey, JsonUtility.ToJson(settings.weather));
                 if (GUILayout.Button("重新读取", GUILayout.Width(74)))
                 {
                     CheckWeatherScene(true);
@@ -143,9 +87,9 @@ namespace TidalResonance.Editor
                 }
             }
             EditorGUILayout.EndHorizontal();
-            if (!weather.enabled)
+            if (!settings.weather.enabled)
             {
-                if (view == 8) view = 0;
+                if (lighting.view == 8) lighting.view = 0;
                 EditorGUILayout.HelpBox("启用后可划定天气区域并调整昼夜差异。阴天光照在「调色」页设置。", MessageType.Info);
                 return;
             }
@@ -155,11 +99,11 @@ namespace TidalResonance.Editor
             DrawWeatherDifference();
             EditorGUILayout.EndVertical();
 
-            zonesOpen = EditorGUILayout.Foldout(zonesOpen, $"天气区域（{weather.zones.Count}）", true);
+            zonesOpen = EditorGUILayout.Foldout(zonesOpen, $"天气区域（{settings.weather.zones.Count}）", true);
             if (zonesOpen)
             {
                 EditorGUI.BeginChangeCheck();
-                weather.background = EditorGUILayout.Popup("区域外天气", weather.background, WeatherNames);
+                settings.weather.background = EditorGUILayout.Popup("区域外天气", settings.weather.background, WeatherNames);
                 using (new EditorGUI.DisabledScope(!SceneView.lastActiveSceneView || !SceneView.lastActiveSceneView.in2DMode))
                 {
                     EditorGUILayout.BeginHorizontal();
@@ -167,15 +111,15 @@ namespace TidalResonance.Editor
                     if (GUILayout.Button("右半屏放置对照区")) AddWeatherZone(true);
                     EditorGUILayout.EndHorizontal();
                 }
-                if (weather.zones.Count > 0) DrawZoneSettings();
+                if (settings.weather.zones.Count > 0) DrawZoneSettings();
                 else EditorGUILayout.HelpBox("添加对照区可直接比较晴天与阴天。放置后区域固定在地图上。", MessageType.Info);
-                if (EditorGUI.EndChangeCheck()) weatherDirty = true;
+                if (EditorGUI.EndChangeCheck()) lighting.weatherDirty = true;
             }
         }
 
         private void DrawZoneSettings()
         {
-            var zones = weather.zones;
+            var zones = settings.weather.zones;
             var labels = new string[zones.Count];
             for (int i = 0; i < zones.Count; i++)
                 labels[i] = $"{i+1}. {zones[i].name} · {WeatherNames[zones[i].weather]}" + (zones[i].enabled ? "" : "（停用）");
@@ -202,7 +146,7 @@ namespace TidalResonance.Editor
             {
                 zones.RemoveAt(selectedZone);
                 selectedZone = Mathf.Max(0, selectedZone - 1);
-                weatherDirty = true;
+                lighting.weatherDirty = true;
                 SceneView.RepaintAll();
             }
             EditorGUILayout.EndHorizontal();
@@ -211,18 +155,18 @@ namespace TidalResonance.Editor
         private void DrawOvercastSettings()
         {
             EditorGUILayout.LabelField("投影与补光", EditorStyles.boldLabel);
-            DrawShadowSoftness(ref weather.contactSoftness, ref weather.softness, ref weather.softDistance);
-            weather.ambient = EditorGUILayout.Slider("环境亮度", weather.ambient, 0, 1);
-            weather.fill = EditorGUILayout.Slider("天空补光", weather.fill, 0, 1);
+            DrawShadowSoftness(ref settings.weather.contactSoftness, ref settings.weather.softness, ref settings.weather.softDistance);
+            settings.weather.ambient = EditorGUILayout.Slider("环境亮度", settings.weather.ambient, 0, 1);
+            settings.weather.fill = EditorGUILayout.Slider("天空补光", settings.weather.fill, 0, 1);
             EditorGUILayout.BeginVertical(EditorStyles.helpBox);
             EditorGUILayout.LabelField("直射、散射与环境色", EditorStyles.boldLabel);
             int index = EditableKey();
-            if (cycling)
+            if (settings.cycling)
             {
                 int pick = EditorGUILayout.Popup("阴天时刻", index + 1, AtmosphereTimes) - 1;
                 if (pick != index)
                 {
-                    if (pick >= 0) Seek(dayKeys[pick].hour);
+                    if (pick >= 0) Seek(settings.dayKeys[pick].hour);
                     else
                     {
                         playing = true;
@@ -232,9 +176,9 @@ namespace TidalResonance.Editor
                 }
                 if (index < 0) EditorGUILayout.LabelField("选择时刻可暂停并调整对应节点。", EditorStyles.miniLabel);
             }
-            if (!cycling || index >= 0)
+            if (!settings.cycling || index >= 0)
             {
-                CloudKey k = cycling ? weather.keys[index] : weather.manual;
+                CloudKey k = settings.cycling ? settings.weather.keys[index] : settings.weather.manual;
                 k.direct = EditorGUILayout.Slider("直射倍率", k.direct, 0, 1);
                 k.contrast = EditorGUILayout.Slider("光照对比度", k.contrast, 0, 1);
                 k.density = EditorGUILayout.Slider("散射浓度", k.density, 0, 1);
@@ -242,15 +186,15 @@ namespace TidalResonance.Editor
                 tint.a = EditorGUILayout.Slider("环境色强度", k.tint.a, 0, 1);
                 k.tint = tint;
             }
-            weather.scatter = EditorGUILayout.ColorField(new GUIContent("散射光色"), weather.scatter, false, false, false);
+            settings.weather.scatter = EditorGUILayout.ColorField(new GUIContent("散射光色"), settings.weather.scatter, false, false, false);
             EditorGUILayout.EndVertical();
         }
 
         private void DrawWeatherHandles(SceneView scene)
         {
-            if (!enabledPreview || !scene.in2DMode || !weather.enabled || panel != Panel.Weather || !zonesOpen || !editZone ||
-                selectedZone >= weather.zones.Count || (view != 0 && view != 8)) return;
-            var z = weather.zones[selectedZone];
+            if (!enabledPreview || !scene.in2DMode || !settings.weather.enabled || panel != Panel.Weather || !zonesOpen || !editZone ||
+                selectedZone >= settings.weather.zones.Count || (lighting.view != 0 && lighting.view != 8)) return;
+            var z = settings.weather.zones[selectedZone];
             if (!z.enabled) return;
             Vector2 Drag(Vector2 p, Handles.CapFunction cap) => Handles.Slider2D(p, Vector3.forward,
                 Vector3.right, Vector3.up, HandleUtility.GetHandleSize(p) * .085f, cap, Vector2.zero);
@@ -277,14 +221,12 @@ namespace TidalResonance.Editor
                 {
                     z.center = (lo + hi) * .5f + delta;
                     z.size = Vector2.Max(Vector2.one * .01f, hi - lo);
-                    weatherDirty = true;
+                    lighting.weatherDirty = true;
                     Repaint();
                     SceneView.RepaintAll();
                 }
             }
         }
-
-        private static float CornerRadius(Zone z) => .5f * Mathf.Min(z.size.x, z.size.y) * Mathf.Clamp01(z.roundness);
 
         private static void DrawWeatherOutline(Rect rect, float radius, Color color)
         {
@@ -309,102 +251,9 @@ namespace TidalResonance.Editor
             }
         }
 
-        private static float FadeWidth(Zone z) => Mathf.Min(z.fade, .5f * Mathf.Min(z.size.x, z.size.y));
-
-        // R = overcast weight. Newer zones win ties. Neither light changes nor
-        // time scrubbing invalidate the camera's world-space coverage map.
-        private void BindWeatherMap(Rect bounds, int w, int h)
-        {
-            if (!weather.enabled)
-            {
-                material.SetTexture("_WeatherMap", Texture2D.blackTexture);
-                return;
-            }
-            if (!weatherMap || weatherMap.width != w || weatherMap.height != h)
-            {
-                DestroyImmediate(weatherMap);
-                weatherMap = new RenderTexture(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear)
-                {
-                    hideFlags = HideFlags.HideAndDontSave, filterMode = FilterMode.Bilinear,
-                    wrapMode = TextureWrapMode.Clamp
-                };
-                weatherDirty = true;
-            }
-            if (weatherDirty || bounds != weatherBounds || !weatherMap.IsCreated())
-            {
-                zoneOrder.Clear();
-                for (int i = 0; i < weather.zones.Count; i++)
-                {
-                    var z = weather.zones[i];
-                    if (z.enabled && bounds.Overlaps(new Rect(z.center - z.size * .5f, z.size))) zoneOrder.Add(i);
-                }
-                zoneOrder.Sort((a, b) =>
-                {
-                    int cmp = weather.zones[a].priority.CompareTo(weather.zones[b].priority);
-                    return cmp != 0 ? cmp : a.CompareTo(b);
-                });
-                var old = RenderTexture.active;
-                try
-                {
-                    RenderTexture.active = weatherMap;
-                    GL.Clear(false, true, weather.background == 1 ? Color.white : Color.black);
-                    material.SetVector("_WeatherBounds", new Vector4(bounds.x, bounds.y, bounds.width, bounds.height));
-                    foreach (int i in zoneOrder)
-                    {
-                        var z = weather.zones[i];
-                        material.SetVector("_WeatherRect", new Vector4(z.center.x, z.center.y, z.size.x * .5f, z.size.y * .5f));
-                        material.SetVector("_WeatherEdge", new Vector4(FadeWidth(z), z.weather, CornerRadius(z), z.irregularity));
-                        Graphics.Blit(Texture2D.whiteTexture, weatherMap, material, 9);
-                    }
-                    weatherBounds = bounds;
-                    weatherDirty = false;
-                }
-                finally { RenderTexture.active = old; }
-            }
-            material.SetTexture("_WeatherMap", weatherMap);
-        }
-
-        private Sky CloudySky()
-        {
-            if (!cycling)
-            {
-                var k = weather.manual;
-                return new Sky(elevation, k.direct, k.density, k.contrast, k.tint);
-            }
-            int i = DayInterval(hour, out float t);
-            var a = weather.keys[i];
-            var b = weather.keys[(i + 1) % weather.keys.Length];
-            float density = Mathf.Lerp(a.density, b.density, t);
-            return new Sky(CurrentElevation, Mathf.Lerp(a.direct, b.direct, t),
-                density,
-                Mathf.Lerp(a.contrast, b.contrast, t),
-                Color.Lerp(a.tint, b.tint, t));
-        }
-
-        private static Color AmbientGain(Color tint) => Color.Lerp(Color.white,
-            QualitySettings.activeColorSpace == ColorSpace.Linear ? tint.linear : tint, tint.a);
-
-        private static AnimationCurve DefaultDifference() => new AnimationCurve(
-            new Keyframe(0, .15f), new Keyframe(5, .15f), new Keyframe(8, 1),
-            new Keyframe(16, 1), new Keyframe(20, .15f), new Keyframe(24, .15f));
-
-        // Old scene preferences predate the curve. Also handle an emptied curve.
-        private AnimationCurve DifferenceCurve
-        {
-            get
-            {
-                if (weather.difference == null || weather.difference.length == 0)
-                    weather.difference = DefaultDifference();
-                return weather.difference;
-            }
-        }
-
-        private float DifferenceAt(float time) => Mathf.Clamp01(DifferenceCurve.Evaluate(time));
-        private float WeatherDifference => cycling ? DifferenceAt(hour) : 1f;
-
         private void DrawWeatherDifference()
         {
-            var curve = DifferenceCurve;
+            var curve = lighting.DifferenceCurve;
             float midnight = curve.Evaluate(0);
             EditorGUILayout.BeginHorizontal();
             EditorGUI.BeginChangeCheck();
@@ -419,17 +268,17 @@ namespace TidalResonance.Editor
                     SetMidnightKey(curve, 0, value);
                     SetMidnightKey(curve, 24, value);
                 }
-                weather.difference = curve;
+                settings.weather.difference = curve;
                 SceneView.RepaintAll();
             }
             if (GUILayout.Button("还原曲线", GUILayout.Width(78)))
             {
-                weather.difference = DefaultDifference();
+                settings.weather.difference = DefaultDifference();
                 SceneView.RepaintAll();
             }
             EditorGUILayout.EndHorizontal();
-            int minutes = Mathf.FloorToInt(hour * 60);
-            EditorGUILayout.LabelField(cycling ? $"当前 {minutes / 60:00}:{minutes % 60:00} · 天气差异 {WeatherDifference:P0}" :
+            int minutes = Mathf.FloorToInt(lighting.hour * 60);
+            EditorGUILayout.LabelField(settings.cycling ? $"当前 {minutes / 60:00}:{minutes % 60:00} · 天气差异 {lighting.WeatherDifference:P0}" :
                 "手动调光使用完整预设，曲线仅在昼夜循环中生效。", EditorStyles.miniLabel);
             EditorGUILayout.LabelField("横轴 0–24 时，纵轴 0 为晴天，1 为完整阴天。", EditorStyles.miniLabel);
         }
@@ -446,17 +295,5 @@ namespace TidalResonance.Editor
             }
         }
 
-        private void BindOvercast(Sky cloudy)
-        {
-            material.SetFloat("_WeatherDifference", WeatherDifference);
-            material.SetVector("_CloudGain", AmbientGain(cloudy.tint));
-            material.SetVector("_CloudLight", new Vector4(strength * cloudy.direct, cloudy.density,
-                lightTint * cloudy.direct, cloudy.contrast * cloudy.direct));
-            material.SetVector("_CloudFill", new Vector4(weather.ambient, weather.fill, softness, weather.softness));
-            material.SetVector("_Penumbra", new Vector4(contactSoftness, weather.contactSoftness,
-                softDistance, weather.softDistance));
-            Color scatter = QualitySettings.activeColorSpace == ColorSpace.Linear ? weather.scatter.linear : weather.scatter;
-            material.SetVector("_CloudAir", Color.Lerp(scatter, new Color(.39f, .57f, 1), MoonWeight));
-        }
     }
 }

@@ -3,7 +3,7 @@ using UnityEngine;
 using UnityEngine.Tilemaps;
 using Object = UnityEngine.Object;
 
-namespace TidalResonance.Editor
+namespace TidalResonance.VFX
 {
     // Source space uses downward rows, matching the HTML experiment. Keep
     // colour for roof tracing, and threshold before measuring any bounds.
@@ -93,7 +93,7 @@ namespace TidalResonance.Editor
             return found && bounds.size.x > .0001f && bounds.size.y > .0001f;
         }
 
-        internal const string ShaderPath = "Assets/VFX/VolumetricLight2D/Editor/HeightLightPreview.shader";
+        internal const string ShaderPath = "Assets/VFX/VolumetricLight2D/Runtime/Shaders/HeightLightPreview.shader";
 
         internal static Matrix4x4 CellMatrix(Tilemap map, Vector3Int cell)
         {
@@ -166,7 +166,7 @@ namespace TidalResonance.Editor
                 GL.PopMatrix();
                 RenderTexture.active = old;
                 RenderTexture.ReleaseTemporary(target);
-                if (readback) Object.DestroyImmediate(readback);
+                if (readback) VfxResources.Release(readback);
             }
         }
 

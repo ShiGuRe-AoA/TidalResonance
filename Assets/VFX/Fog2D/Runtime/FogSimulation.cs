@@ -1,12 +1,22 @@
-using UnityEditor;
+using UnityEngine.Rendering;
 using UnityEngine;
 
-namespace TidalResonance.Editor
+namespace TidalResonance.VFX
 {
     // The simulation lives in a padded world rectangle. No camera state enters Step.
     internal sealed class FogSimulation : System.IDisposable
     {
-        internal const string ShaderPath = "Assets/VFX/Fog2D/Editor/FogPreview.shader";
+        internal const string ShaderPath = "Assets/VFX/Fog2D/Runtime/Shaders/FogPreview.shader";
+        private readonly Shader shader;
+        private readonly MapCoverage coverage;
+        private static readonly int FogCopy = Shader.PropertyToID("_TidalFogBackground");
+
+        internal FogSimulation(Shader shader, MapCoverage coverage)
+        {
+            this.shader = shader;
+            this.coverage = coverage;
+        }
+
         private const float Padding = 2;
         private readonly Vector4[] boxes = new Vector4[FogRegion.MaxParts];
         private Texture2D flow, mist;
@@ -31,8 +41,7 @@ namespace TidalResonance.Editor
         {
             if (!material)
             {
-                Shader shader = AssetDatabase.LoadAssetAtPath<Shader>(ShaderPath);
-                if (!shader || !shader.isSupported || ShaderUtil.ShaderHasError(shader))
+                if (!shader || !shader.isSupported)
                 {
                     Error = "雾效着色器不可用，请检查 Console 和 " + ShaderPath;
                     return false;
@@ -53,8 +62,8 @@ namespace TidalResonance.Editor
                 int h = Mathf.Max(32, Mathf.CeilToInt(domain.height * scale));
                 if (!current || !next || current.width != w || current.height != h)
                 {
-                    Object.DestroyImmediate(current);
-                    Object.DestroyImmediate(next);
+                    VfxResources.Release(current);
+                    VfxResources.Release(next);
                     current = Buffer(w, h);
                     next = Buffer(w, h);
                 }
@@ -125,13 +134,31 @@ namespace TidalResonance.Editor
             Graphics.Blit(Texture2D.blackTexture, target, material, 1);
         }
 
-        internal void Composite(RenderTexture target, Rect viewport, int view)
+        private void BindComposite(Rect viewport, int view)
         {
-            if (!Ready || !target || (view == 0 && !viewport.Overlaps(domain))) return;
-            if (view == 0) PreviewMapCoverage.Bind(material, viewport);
+            if (view == 0) coverage.Bind(material, viewport);
             material.SetVector("_Viewport", Frame(viewport));
             material.SetInt("_View", view);
             material.SetTexture("_Cloud", current);
+        }
+
+        internal void Composite(CommandBuffer cmd, RenderTargetIdentifier target, RenderTextureDescriptor desc, Rect viewport)
+        {
+            if (!Covers(viewport)) return;
+            BindComposite(viewport, 0);
+            desc.depthBufferBits = 0;
+            desc.msaaSamples = 1;
+            desc.bindMS = false;
+            cmd.GetTemporaryRT(FogCopy, desc, FilterMode.Bilinear);
+            cmd.Blit(target, FogCopy);
+            cmd.Blit(FogCopy, target, material, 1);
+            cmd.ReleaseTemporaryRT(FogCopy);
+        }
+
+        internal void Composite(RenderTexture target, Rect viewport, int view)
+        {
+            if (!Ready || !target || (view == 0 && !viewport.Overlaps(domain))) return;
+            BindComposite(viewport, view);
             var desc = target.descriptor;
             desc.depthBufferBits = 0;
             desc.msaaSamples = 1;
@@ -152,11 +179,11 @@ namespace TidalResonance.Editor
 
         public void Dispose()
         {
-            Object.DestroyImmediate(current);
-            Object.DestroyImmediate(next);
-            Object.DestroyImmediate(material);
-            Object.DestroyImmediate(flow);
-            Object.DestroyImmediate(mist);
+            VfxResources.Release(current);
+            VfxResources.Release(next);
+            VfxResources.Release(material);
+            VfxResources.Release(flow);
+            VfxResources.Release(mist);
         }
     }
 }
