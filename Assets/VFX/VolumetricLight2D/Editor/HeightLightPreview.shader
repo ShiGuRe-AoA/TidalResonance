@@ -47,10 +47,24 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             // Each additional 0.08 world units of dense foliage halves direct light.
             static const float LeafHalfDistance = .08;
 
-            float2 Occlusion(float4 segment, float ray, float softness, float2 ids, float3 ignored)
+            float2 Occlusion(float4 segment, float ray, float softness, float2 ids, float3 ignored,
+                             float halfRise, sampler2D field, float2 uv, float2 neighbour)
             {
                 float solid = saturate((segment.r - ray) / softness);
-                if (segment.a > 0) solid = min(solid, saturate((ray - segment.a) / softness));
+                if (segment.a > 0)
+                {
+                    float depth = min(segment.r - ray, ray - segment.a);
+                    float span = 0;
+                    [branch] if (halfRise > 0 && depth > -halfRise)
+                    {
+                        // A single isolated row (e.g. the rim of an eave) must
+                        // not turn into an opaque strip at steep sun angles.
+                        float a = tex2Dlod(field, float4(uv - neighbour, 0, 0)).r;
+                        float b = tex2Dlod(field, float4(uv + neighbour, 0, 0)).r;
+                        if (max(a, b) >= segment.a - _Field.w) span = halfRise;
+                    }
+                    solid = saturate((depth + span) / softness);
+                }
                 float leaves = saturate(min(ray - segment.g, segment.b - ray) / softness);
                 // A wall meets the underside of both signed roof bodies.
                 // Their filled ground intervals must not darken that facade.
@@ -106,6 +120,10 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 // sampled in widely spaced bands at grazing light angles.
                 int steps = clamp((int)ceil(reach / (.8 * _Field.w)), 1, budget);
                 float stride = reach / steps;
+                // At high sun one horizontal step can cross an entire elevated
+                // shell. Test its vertical interval rather than just the midpoint.
+                float halfRise = budget == 384 ? (.5 * stride * _Sun.z + _Field.w) * smoothstep(1, 2, _Sun.z) : 0;
+                float2 neighbour = (abs(_Sun.x) > abs(_Sun.y) ? float2(1, 0) : float2(0, 1)) * _Field.xy * _Field.w;
                 float2 hit = float2(1, 0);
                 float2 foliage = 0; // total coverage, coverage-weighted distance
                 int s = 0;
@@ -127,7 +145,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     {
                         float d = (s + .5) * stride;
                         float2 first = start + delta * d;
-                        float lower = z + _Sun.z * d + bias;
+                        float lower = z + _Sun.z * d + bias - halfRise;
                         if (coarse >= 4 && s + coarse <= steps && ClearBatch(_Top16, 16, first,
                             start + delta * ((s + coarse - .5) * stride), lower))
                         {
@@ -153,12 +171,12 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     float ray = z + _Sun.z * dist + bias;
                     float softness = max(_Field.w, dist * .042);
                     float2 ids = ignored.x != 0 ? tex2Dlod(_Owners, float4(uv, 0, 0)).rg : 0;
-                    float2 blocked = Occlusion(segment, ray, softness, ids, ignored);
+                    float2 blocked = Occlusion(segment, ray, softness, ids, ignored, halfRise, _MainTex, uv, neighbour);
                     if (_Moving > 0)
                     {
                         float4 moving = tex2Dlod(_MovingHeight, float4(uv, 0, 0));
                         float2 other = ignored.x != 0 ? tex2Dlod(_MovingOwner, float4(uv, 0, 0)).rg : 0;
-                        blocked = max(blocked, Occlusion(moving, ray, softness, other, ignored));
+                        blocked = max(blocked, Occlusion(moving, ray, softness, other, ignored, halfRise, _MovingHeight, uv, neighbour));
                     }
                     float visibility = 1 - blocked.x;
                     if (visibility < hit.x) hit = float2(visibility, dist);
