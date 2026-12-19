@@ -47,6 +47,6 @@ git log --oneline -- Assets/VFX/VolumetricLight2D Assets/Editor/HeightLightPrevi
 两个预览窗口共用自动分面算法。旧版棱线识别和建筑配置读取已移除，预览不再依赖 `Editor/Profiles`。
 
 1. 在 `Tools/Tidal Resonance/光影结构线` 选择新 Sprite 或单个建筑 Tilemap。将形状设为「建筑」，检查分面、表面高度、世界法线和接地线。
-2. 核对 `Runtime/HeightLightRenderer.cs` 的 `Classify` 与 `Runtime/LightStructure.cs` 的 `IsDemoBuilding`。选中对象后指定形状只影响预览。用新图复测自动分面的屋檐、屋谷和烟囱。
+2. 核对 `Runtime/HeightLightRenderer.cs` 的 `Classify` 与 `Runtime/LightStructure.cs` 的 `IsDemoBuilding`。运行时通过 `Renderer2D.asset` 中的 `buildingSprites` 匹配现有四个建筑精灵，换图时同步更新列表。选中对象后指定形状只影响预览。用新图复测自动分面的屋檐、屋谷和烟囱。
 3. 若后续停用建筑 Tilemap，再复查 `RoofSilhouette.MapBounds`、`CellMatrix`、`Capture` 的拼图分支，以及两个窗口里的 Tilemap 选择和扫描。地形、水面等其他 Tilemap 不在本次替换范围内。
 4. 在光影预览里对照世界法线、表面受光和仅投影。左右换光应交换坡面明暗，墙面应单独受光，缩放实例后投影应保持接地。
