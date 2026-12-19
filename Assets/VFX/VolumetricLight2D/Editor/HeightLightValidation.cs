@@ -145,7 +145,7 @@ namespace TidalResonance.Editor
                 using var cmd = new CommandBuffer();
                 foreach (var lamp in HeightPointLight.Active)
                 {
-                    if (!lamp || !lamp.followClock || lamp.Power(0) <= 0 || lamp.Power(12) > 0 ||
+                    if (!lamp || !lamp.FollowClock || lamp.Power(0) <= 0 || lamp.Power(12) > 0 ||
                         lamp.radius <= lamp.height || lamp.emission <= 0 || lamp.coreRadius <= 0) continue;
                     var fixture = lamp.includeFixture ? lamp.GetComponentInChildren<SpriteRenderer>() : null;
                     using var coverage = new MapCoverage

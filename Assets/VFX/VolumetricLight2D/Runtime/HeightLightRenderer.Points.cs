@@ -10,6 +10,8 @@ namespace TidalResonance.VFX
         private readonly Dictionary<Renderer, int> fixtures = new Dictionary<Renderer, int>();
         private readonly MaterialPropertyBlock pointProperties = new MaterialPropertyBlock();
         private static readonly int PointSource = Shader.PropertyToID("_TRPointSource");
+        private static readonly int PointMask = Shader.PropertyToID("_TRPointMask");
+        private static readonly int PointHorizontal = Shader.PropertyToID("_TRPointHorizontal");
         private int pointRevision = -1;
         private Rect pointBounds;
         private RenderTexture pointFog;
@@ -79,7 +81,11 @@ namespace TidalResonance.VFX
             foreach (var lamp in points)
             {
                 Vector2 center = lamp.Center, span = ProjectedSpan(lamp);
-                var rgb = QualitySettings.activeColorSpace == ColorSpace.Linear ? lamp.color.linear : lamp.color;
+                var profile = lamp.profile;
+                float strength = profile ? profile.contactStrength : lamp.shadowStrength;
+                bool soft = profile && profile.soften && profile.farSoftness > 0 && strength > 0;
+                var rgb = lamp.LightColor;
+                if (QualitySettings.activeColorSpace == ColorSpace.Linear) rgb = rgb.linear;
                 rgb *= lamp.Power(clockHour ?? hour);
                 int owner = 0;
                 if (lamp.Fixture) fixtures.TryGetValue(lamp.Fixture, out owner);
@@ -87,11 +93,50 @@ namespace TidalResonance.VFX
                 pointProperties.SetVector("_PointRect", new Vector4(center.x, center.y, span.x, span.y));
                 pointProperties.SetVector("_PointLight", new Vector4(center.x, center.y - lamp.height,
                     lamp.height, Mathf.Max(.01f, lamp.radius)));
-                pointProperties.SetVector("_PointColor", new Vector4(rgb.r, rgb.g, rgb.b, lamp.shadowStrength));
+                pointProperties.SetVector("_PointColor", new Vector4(rgb.r, rgb.g, rgb.b, strength));
                 pointProperties.SetVector("_PointCore", new Vector4(lamp.coreRadius, lamp.emission, lamp.mistScatter, owner));
-                cmd.DrawProcedural(Matrix4x4.identity, material, 16, MeshTopology.Triangles, 6, 1, pointProperties);
+                pointProperties.SetVector("_PointShadow", profile
+                    ? new Vector4(profile.farStrength, Mathf.Max(.001f, profile.farDistance),
+                        profile.contactSoftness, profile.farSoftness)
+                    : new Vector4(strength, 1, 0, 0));
+                if (!soft)
+                {
+                    DrawPointPass(cmd, 16);
+                    continue;
+                }
+
+                DrawPointMask(cmd, center, span, profile.sourceRadius);
+                cmd.SetRenderTarget(target, RenderBufferLoadAction.Load, RenderBufferStoreAction.Store);
+                DrawPointPass(cmd, 19);
+                cmd.ReleaseTemporaryRT(PointHorizontal);
+                cmd.ReleaseTemporaryRT(PointMask);
             }
             cmd.ReleaseTemporaryRT(PointSource);
+        }
+
+        private void DrawPointPass(CommandBuffer cmd, int pass)
+        {
+            cmd.DrawProcedural(Matrix4x4.identity, material, pass, MeshTopology.Triangles, 6, 1, pointProperties);
+        }
+
+        private void DrawPointMask(CommandBuffer cmd, Vector2 center, Vector2 span, float sourceRadius)
+        {
+            // Snap to camera pixels so the two filter axes sample the same receivers.
+            float w = overlay.width, h = overlay.height;
+            var scale = new Vector2(w / lastBounds.width, h / lastBounds.height);
+            var min = Vector2.Max(Vector2.zero, Vector2.Scale(center - span - lastBounds.min, scale));
+            var max = Vector2.Min(new Vector2(w, h), Vector2.Scale(center + span - lastBounds.min, scale));
+            int x = Mathf.FloorToInt(min.x), y = Mathf.FloorToInt(min.y);
+            int width = Mathf.Max(1, Mathf.CeilToInt(max.x) - x);
+            int height = Mathf.Max(1, Mathf.CeilToInt(max.y) - y);
+            pointProperties.SetVector("_PointWindow", new Vector4(x / w, y / h, width / w, height / h));
+            pointProperties.SetVector("_PointFilter", new Vector4(1f / width, 1f / height, sourceRadius * scale.x, 0));
+            cmd.GetTemporaryRT(PointMask, width, height, 0, FilterMode.Point, surfaces.format, RenderTextureReadWrite.Linear);
+            cmd.GetTemporaryRT(PointHorizontal, width, height, 0, FilterMode.Point, surfaces.format, RenderTextureReadWrite.Linear);
+            cmd.SetRenderTarget(PointMask, RenderBufferLoadAction.DontCare, RenderBufferStoreAction.Store);
+            DrawPointPass(cmd, 17);
+            cmd.SetRenderTarget(PointHorizontal, RenderBufferLoadAction.DontCare, RenderBufferStoreAction.Store);
+            DrawPointPass(cmd, 18);
         }
     }
 }

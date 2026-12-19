@@ -7,6 +7,7 @@ namespace TidalResonance.VFX
     [AddComponentMenu("Tidal Resonance/Height Point Light")]
     public sealed class HeightPointLight : MonoBehaviour
     {
+        public HeightPointLightProfile profile;
         [Tooltip("灯芯在画面上的位置。留空时使用本物体的位置。")]
         public Transform emitter;
         [Tooltip("从本物体或子物体的第一个 SpriteRenderer 生成灯具高度和法线。")]
@@ -31,11 +32,15 @@ namespace TidalResonance.VFX
         internal SpriteRenderer Fixture { get; private set; }
         internal Vector2 Center => (emitter ? emitter : transform).position;
 
+        internal Color LightColor => profile ? profile.color : color;
+        internal bool FollowClock => profile ? profile.followClock : followClock;
+
         internal float Power(float hour)
         {
-            float factor = followClock && brightness != null && brightness.length > 0
-                ? brightness.Evaluate(Mathf.Repeat(hour, 24)) : 1;
-            return Mathf.Max(0, intensity) * Mathf.Max(0, factor);
+            var curve = profile ? profile.brightness : brightness;
+            float factor = FollowClock && curve != null && curve.length > 0
+                ? curve.Evaluate(Mathf.Repeat(hour, 24)) : 1;
+            return Mathf.Max(0, profile ? profile.intensity : intensity) * Mathf.Max(0, factor);
         }
 
         private void OnEnable()
@@ -62,7 +67,7 @@ namespace TidalResonance.VFX
         {
             Vector3 center = Center;
             var previous = Gizmos.color;
-            Gizmos.color = color;
+            Gizmos.color = LightColor;
             Gizmos.DrawWireSphere(center, coreRadius);
             Vector3 ground = center - Vector3.up * height;
             Gizmos.DrawLine(center, ground);
