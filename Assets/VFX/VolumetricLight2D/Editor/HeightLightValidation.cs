@@ -127,6 +127,77 @@ namespace TidalResonance.Editor
             Debug.Log("多边形雾区和配置验证通过");
         }
 
+        // Use the actual lamp and its animation frame. Keep the environment at midnight
+        // while changing only the input to the lamp clock, so daylight cannot mask failure.
+        [MenuItem("Tools/Tidal Resonance/验证高度场路灯")]
+        private static void CheckStreetLights()
+        {
+            var shader = AssetDatabase.LoadAssetAtPath<Shader>(RoofSilhouette.ShaderPath);
+            Check(shader && shader.isSupported, "Height light shader unavailable");
+            var previous = RenderTexture.active;
+            bool async = ShaderUtil.allowAsyncCompilation;
+            var target = RenderTexture.GetTemporary(129, 129, 0, RenderTextureFormat.ARGBHalf);
+            var pixels = new Texture2D(129, 129, TextureFormat.RGBAFloat, false, true);
+            int tested = 0;
+            try
+            {
+                ShaderUtil.allowAsyncCompilation = false;
+                using var cmd = new CommandBuffer();
+                foreach (var lamp in HeightPointLight.Active)
+                {
+                    if (!lamp || !lamp.followClock || lamp.Power(0) <= 0 || lamp.Power(12) > 0 ||
+                        lamp.radius <= lamp.height || lamp.emission <= 0 || lamp.coreRadius <= 0) continue;
+                    var fixture = lamp.includeFixture ? lamp.GetComponentInChildren<SpriteRenderer>() : null;
+                    using var coverage = new MapCoverage
+                    {
+                        shader = shader,
+                        hidden = go => go != lamp.gameObject && (!fixture || go != fixture.gameObject)
+                    };
+                    using var renderer = new HeightLightRenderer(new HeightLightSettings { cycling = true }, coverage);
+                    renderer.SetHour(0);
+                    float span = 2.4f * lamp.radius;
+                    var rect = new Rect(lamp.Center - Vector2.one * (.5f * span), Vector2.one * span);
+                    Color[] Sample(float hour)
+                    {
+                        renderer.clockHour = hour;
+                        Check(renderer.Render(rect, 129, 129), "Lamp render unavailable");
+                        cmd.Clear();
+                        cmd.SetRenderTarget(target);
+                        cmd.ClearRenderTarget(false, true, new Color(.2f, .2f, .2f));
+                        renderer.Composite(cmd, target);
+                        Graphics.ExecuteCommandBuffer(cmd);
+                        RenderTexture.active = target;
+                        pixels.ReadPixels(new Rect(0, 0, 129, 129), 0, 0);
+                        return pixels.GetPixels();
+                    }
+                    var off = Sample(12);
+                    var on = Sample(0);
+                    if (fixture) Check(renderer.tracked.Contains(fixture), "Lamp fixture missing from height field");
+                    int center = 64 * 129 + 64;
+                    Check((on[center] - off[center]).maxColorComponent > .02f, "No visible lamp core: " + lamp.name);
+                    int lit = 0;
+                    for (int i = 0; i < on.Length; i++)
+                    {
+                        int x = i % 129 - 64, y = i / 129 - 64;
+                        if (x * x + y * y < 100) continue;
+                        if ((on[i] - off[i]).maxColorComponent > .01f) lit++;
+                    }
+                    Check(lit > 32, "No light outside the lamp core: " + lamp.name);
+                    tested++;
+                }
+                Check(tested > 0, "Open a scene with an enabled night lamp and a daytime off period");
+                Check(!ShaderUtil.ShaderHasError(shader), "Point light shader failed");
+                Debug.Log($"高度场路灯验证通过，共 {tested} 盏。");
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+                RenderTexture.ReleaseTemporary(target);
+                UnityEngine.Object.DestroyImmediate(pixels);
+                ShaderUtil.allowAsyncCompilation = async;
+            }
+        }
+
         public static void Run()
         {
             CheckFogMap();

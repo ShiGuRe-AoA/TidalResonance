@@ -1,0 +1,97 @@
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace TidalResonance.VFX
+{
+    internal sealed partial class HeightLightRenderer
+    {
+        private readonly List<HeightPointLight> points = new List<HeightPointLight>();
+        private readonly Dictionary<Renderer, int> fixtures = new Dictionary<Renderer, int>();
+        private readonly MaterialPropertyBlock pointProperties = new MaterialPropertyBlock();
+        private static readonly int PointSource = Shader.PropertyToID("_TRPointSource");
+        private int pointRevision = -1;
+        private Rect pointBounds;
+        private RenderTexture pointFog;
+        internal float? clockHour;
+
+        private void CollectPoints(Rect visible)
+        {
+            bool changed = pointRevision != HeightPointLight.Revision;
+            if (changed)
+            {
+                pointRevision = HeightPointLight.Revision;
+                fixtures.Clear();
+                dirty = true;
+            }
+            points.Clear();
+            Rect needed = visible;
+            foreach (var lamp in HeightPointLight.Active)
+            {
+                if (!lamp || !lamp.isActiveAndEnabled) continue;
+                if (changed)
+                {
+                    lamp.RefreshFixture();
+                    if (lamp.Fixture) fixtures[lamp.Fixture] = 0;
+                }
+                var go = lamp.gameObject;
+                if (view != 0 || (coverage.cullingMask & (1 << go.layer)) == 0 ||
+                    coverage.hidden?.Invoke(go) == true || lamp.Power(clockHour ?? hour) <= 0 ||
+                    (lamp.emitter && !lamp.emitter.gameObject.activeInHierarchy) ||
+                    (lamp.Fixture && coverage.Excluded(lamp.Fixture))) continue;
+
+                Vector2 center = lamp.Center;
+                // Screen Y = ground Y + elevation. A sphere projects to an ellipse.
+                Vector2 span = ProjectedSpan(lamp);
+                if (!visible.Overlaps(new Rect(center - span, 2 * span))) continue;
+                points.Add(lamp);
+                Vector2 ground = center - Vector2.up * lamp.height;
+                needed.min = Vector2.Min(needed.min, ground);
+                needed.max = Vector2.Max(needed.max, ground);
+            }
+            if (pointBounds != needed) rebake = true;
+            pointBounds = needed;
+        }
+
+        private static Vector2 ProjectedSpan(HeightPointLight lamp)
+        {
+            float radius = Mathf.Max(.01f, lamp.radius);
+            return Vector2.Max(new Vector2(radius, radius * 1.415f), Vector2.one * lamp.coreRadius * 3);
+        }
+
+        private RenderTexture PointFog(int w, int h)
+        {
+            if (!pointFog || pointFog.width != w || pointFog.height != h)
+            {
+                VfxResources.Release(pointFog);
+                pointFog = new RenderTexture(w, h, 0, RenderTextureFormat.R8, RenderTextureReadWrite.Linear)
+                {
+                    hideFlags = HideFlags.HideAndDontSave, filterMode = FilterMode.Bilinear,
+                    wrapMode = TextureWrapMode.Clamp, name = "Height point light fog"
+                };
+            }
+            return pointFog;
+        }
+
+        private void DrawPoints(CommandBuffer cmd, RenderTargetIdentifier target)
+        {
+            cmd.SetRenderTarget(target, RenderBufferLoadAction.Load, RenderBufferStoreAction.Store);
+            foreach (var lamp in points)
+            {
+                Vector2 center = lamp.Center, span = ProjectedSpan(lamp);
+                var rgb = QualitySettings.activeColorSpace == ColorSpace.Linear ? lamp.color.linear : lamp.color;
+                rgb *= lamp.Power(clockHour ?? hour);
+                int owner = 0;
+                if (lamp.Fixture) fixtures.TryGetValue(lamp.Fixture, out owner);
+                pointProperties.SetTexture("_PointField", heights);
+                pointProperties.SetVector("_PointRect", new Vector4(center.x, center.y, span.x, span.y));
+                pointProperties.SetVector("_PointLight", new Vector4(center.x, center.y - lamp.height,
+                    lamp.height, Mathf.Max(.01f, lamp.radius)));
+                pointProperties.SetVector("_PointColor", new Vector4(rgb.r, rgb.g, rgb.b, lamp.shadowStrength));
+                pointProperties.SetVector("_PointCore", new Vector4(lamp.coreRadius, lamp.emission, lamp.mistScatter, owner));
+                cmd.DrawProcedural(Matrix4x4.identity, material, 16, MeshTopology.Triangles, 6, 1, pointProperties);
+            }
+            cmd.ReleaseTemporaryRT(PointSource);
+        }
+    }
+}

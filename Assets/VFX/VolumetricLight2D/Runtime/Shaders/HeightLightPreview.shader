@@ -1059,6 +1059,113 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             }
             ENDCG
         }
+        // Draw projected point-light bounds after the ambient and directional passes.
+        Pass
+        {
+            Name "HeightPointLight"
+            Blend One One
+            ColorMask RGB
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex pointVertex
+            #pragma fragment pointPixel
+
+            sampler2D _TRPointSource, _PointField;
+            float4 _PointRect;  // projected centre, half extents
+            float4 _PointLight; // ground XY, height, radius
+            float4 _PointColor; // linear radiance, shadow strength
+            float4 _PointCore;  // radius, emission, fog scattering, fixture ID
+
+            struct PointVertexData
+            {
+                float4 pos : SV_POSITION;
+                float2 uv : TEXCOORD0;
+            };
+
+            PointVertexData pointVertex(uint id : SV_VertexID)
+            {
+                uint index = id < 3 ? id : 6 - id;
+                float2 corner = float2(index & 1, index >> 1);
+                float2 world = _PointRect.xy + (corner * 2 - 1) * _PointRect.zw;
+                PointVertexData o;
+                o.uv = (world - _RayBounds.xy) / _RayBounds.zw;
+                o.pos = float4(o.uv * 2 - 1, 0, 1);
+                #if UNITY_UV_STARTS_AT_TOP
+                    o.pos.y = -o.pos.y;
+                #endif
+                return o;
+            }
+
+            float2 PointBlock(sampler2D field, sampler2D owners, float2 uv, float z,
+                              float3 ignore, float rise, float2 neighbour, float endDistance)
+            {
+                float4 body = tex2Dlod(field, float4(uv, 0, 0));
+                if (max(body.r, body.b) + rise <= z) return 0;
+                float2 ids = tex2Dlod(owners, float4(uv, 0, 0)).rg;
+                // Ignore the housing near the emitter, not the rest of its pole.
+                if (_PointCore.w > 0 && ids.x == _PointCore.w && endDistance < max(2 * _PointCore.x, 3 * _Field.w))
+                    body.r = body.a = 0;
+                return Occlusion(body, z, _Field.w, ids, ignore, rise, field, uv, neighbour);
+            }
+
+            float PointVisibility(float2 start, float z, float3 delta, float3 ignore)
+            {
+                float reach = length(delta.xy);
+                if (reach < _Field.w || _PointColor.a <= 0) return 1;
+                int count = clamp((int)ceil(reach / _Field.w), 1, 64);
+                float stride = reach / count;
+                float rise = abs(delta.z) / count * .5;
+                float2 neighbour = (abs(delta.x) > abs(delta.y) ? float2(1,0) : float2(0,1)) * _Field.xy * _Field.w;
+                float solid = 0, leaves = 0;
+                [loop] for (int i = 0; i < count; i++)
+                {
+                    float t = (i + .5) / count;
+                    float2 uv = start + delta.xy * (t * _Field.xy);
+                    float sampleZ = z + delta.z * t + _Field.w;
+                    float endDistance = (1 - t) * length(delta);
+                    float2 hit = PointBlock(_PointField, _Owners, uv, sampleZ, ignore, rise, neighbour, endDistance);
+                    if (_Moving > 0 && hit.x < 1)
+                        hit = max(hit, PointBlock(_MovingHeight, _MovingOwner, uv, sampleZ, ignore, rise, neighbour, endDistance));
+                    solid = max(solid, hit.x);
+                    leaves += hit.y;
+                    if (solid >= 1) break;
+                }
+                float visibility = (1 - solid) * exp2(-leaves * stride / LeafHalfDistance);
+                return lerp(1, visibility, _PointColor.a);
+            }
+
+            float4 pointPixel(PointVertexData input) : SV_Target
+            {
+                float2 uv = input.uv;
+                float2 world = _RayBounds.xy + uv * _RayBounds.zw;
+                float4 receiver = tex2Dlod(_Receivers, float4(uv,0,0));
+                float2 foot = world - float2(0, receiver.g);
+                float3 delta = _PointLight.xyz - float3(foot, receiver.r);
+                float distance2 = dot(delta,delta);
+                float range = saturate(1 - distance2 / (_PointLight.w * _PointLight.w));
+                float2 screen = world - _PointRect.xy;
+                float d2 = dot(screen, screen) / max(.000001, _PointCore.x * _PointCore.x);
+                bool fixture = _PointCore.w > 0 && receiver.a == _PointCore.w;
+                float glow = _PointCore.x > 0 && (fixture || receiver.a == 0) ?
+                    _PointCore.y * (exp2(-2.5 * d2) + .1 * exp2(-.65 * d2)) : 0;
+                if ((range <= 0 && glow < .0001) || (receiver.a == 0 && MapCoverage(uv) < .5)) return 0;
+                float4 surface = tex2Dlod(_Normals, float4(uv,0,0));
+                float3 normal = receiver.a == 0 ? float3(0,0,1) : surface.xyz * 2 - 1;
+                float facing = saturate(dot(normal, delta) * rsqrt(max(.000001, distance2)));
+                float2 start = _Viewport.xy + uv * _Viewport.zw - float2(0, receiver.g * _Field.y);
+                float visibility = PointVisibility(start, receiver.r, delta, ShadowOwners(receiver.a, surface.a));
+                float falloff = range * range / (1 + 2 * (1 - range));
+                float mist = LocalMist(foot);
+                float along = (mist + 2 * LocalMist(foot + .5 * delta.xy) + LocalMist(_PointLight.xy)) * .25;
+                float transmission = exp(-_FogExtinction * along * sqrt(distance2));
+                float3 artwork = tex2Dlod(_TRPointSource, float4(uv,0,0)).rgb;
+                float3 diffuse = artwork * facing * transmission;
+                float scatter = _PointCore.z * mist * (.35 + .65 * transmission);
+                float3 light = (diffuse + scatter) * (falloff * visibility) + glow * (1 - saturate(mist));
+                return float4(_PointColor.rgb * light, 0);
+            }
+            ENDCG
+        }
     }
     Fallback Off
 }
