@@ -144,6 +144,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
 
             sampler2D _RayFog;
             float4 _RayBounds, _RayCloud; // world bounds; cover, travel, daylight, shaft strength
+            float2 _CloudScale; // size multiplier, lateral sampling radius in world units
             float _RayFogGain, _RayClear, _RaySoftness, _FogExtinction;
             float4 _RayFogBounds;
             float2 _LayerHeights; // lower cloud, fog ceiling
@@ -178,8 +179,9 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             {
                 upper -= _RayCloud.y * HighWind;
                 lower -= _RayCloud.y * LowWind;
-                return float2(LayerDepth(upper / 8 + float2(17.2, 6.4)),
-                              LayerDepth(lower / 4.6 + float2(3.7, 23.1)));
+                // Scale after wind displacement to keep velocity in world units.
+                return float2(LayerDepth(upper / (8 * _CloudScale.x) + float2(17.2, 6.4)),
+                              LayerDepth(lower / (4.6 * _CloudScale.x) + float2(3.7, 23.1)));
             }
 
             float CloudTransmission(float2 world, float z)
@@ -750,7 +752,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float2 sun = _Sun.xy / _Sun.z;
                 float2 axis = sun + float2(0, 1);
                 float2 side = float2(axis.y, -axis.x) / max(length(axis), .001);
-                side *= 1.25 / _OpeningBounds.zw;
+                side *= _CloudScale.y / _OpeningBounds.zw;
                 // Resolve narrow gaps between the eight more expensive geometry taps.
                 float2 quarter = .25 * dz * axis / _OpeningBounds.zw;
                 float light = 0, transmittance = 1;

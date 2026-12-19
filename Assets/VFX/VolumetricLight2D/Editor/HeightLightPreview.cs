@@ -62,6 +62,8 @@ namespace TidalResonance.Editor
         private float direction = 310, elevation = 32, strength = .62f, softness = .5f, fog = .48f;
         private bool cloudRays;
         private float cloudCover = .46f, cloudSpeed = .32f, cloudTravel, rayStrength = 1.35f;
+        private float cloudScale = 2f;
+        private float BeamSampleRadius => 1.25f * cloudScale;
         private float raySoftness = .5f, clearScatter = .12f, fogBoost = 1.45f;
         private const float LowerCloudHeight = 8f, FogHeight = 4f;
         private float fogExtinction = .55f;
@@ -280,6 +282,8 @@ namespace TidalResonance.Editor
         private void DrawCloudControls()
         {
             cloudCover = EditorGUILayout.Slider("云量", cloudCover, 0, 1);
+            cloudScale = EditorGUILayout.Slider(new GUIContent("云团大小（倍）", "1 为原始大小。放大两层云和光束的横向采样范围，使透光缝隙更宽、更疏，云速不变。"),
+                cloudScale, .5f, 4f);
             cloudSpeed = EditorGUILayout.Slider("云速（世界单位/秒）", cloudSpeed, -2, 2);
             raySoftness = EditorGUILayout.Slider(new GUIContent("光束柔化", "调整两层云的透光边缘，地面光斑和空中光束同步变化。"),
                 raySoftness, 0, 1);
@@ -906,6 +910,7 @@ namespace TidalResonance.Editor
         {
             material.SetVector("_RayBounds", new Vector4(bounds.x, bounds.y, bounds.width, bounds.height));
             material.SetVector("_RayCloud", new Vector4(cloudCover, cloudTravel, sunlight, shafts));
+            material.SetVector("_CloudScale", new Vector4(cloudScale, BeamSampleRadius, 0, 0));
             material.SetFloat("_RaySoftness", raySoftness);
         }
 
@@ -1024,7 +1029,7 @@ namespace TidalResonance.Editor
                     // Project both cloud layers once. Elevated samples look up the
                     // ground end of the same ray, including points outside the camera.
                     Vector2 shift = -LowerCloudHeight * (Vector2.up + new Vector2(Mathf.Sin(a), Mathf.Cos(a)) / slope);
-                    float pad = Mathf.Max(2, ceiling);
+                    float pad = Mathf.Max(2, ceiling) + Mathf.Max(0, BeamSampleRadius - 1.25f);
                     Vector2 origin = bounds.min + Vector2.Min(shift, Vector2.zero) - Vector2.one * pad;
                     Vector2 end = bounds.max + Vector2.Max(shift, Vector2.zero) + Vector2.one * pad;
                     float texels = Mathf.Clamp(.5f * target.width / bounds.width, 8, 32);
