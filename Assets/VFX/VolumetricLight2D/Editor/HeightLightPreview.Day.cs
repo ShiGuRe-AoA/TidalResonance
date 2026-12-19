@@ -56,6 +56,48 @@ namespace TidalResonance.Editor
         private Color CurrentSkyTint => cycling ? sky.tint : manualTint;
         private float MoonWeight => cycling ? Mathf.SmoothStep(0, 1, (Mathf.Abs(hour - 12) - 6) / 1.5f) : 0;
 
+        // Screen-space inclination from the right horizon. The sprite height
+        // already contributes one vertical unit per unit of sampled height.
+        private float ShaftAngle => Mathf.Lerp(15, 165, (hour - 6) / 12);
+        private Vector2 DayShaftSlope => new Vector2(Mathf.Tan((90 - ShaftAngle) * Mathf.Deg2Rad), 0);
+
+        private AnimationCurve shaftVisibility;
+        private static AnimationCurve DefaultShaftVisibility()
+        {
+            float[] weights = { 1, .95f, .75f, .50f, .25f, .10f, .05f };
+            var keys = new Keyframe[13];
+            for (int i = 0; i < keys.Length; ++i)
+            {
+                int k = 6 - Mathf.Abs(i - 6);
+                float tangent = k == 0 || k == 6 ? 0 : .5f * (weights[k + 1] - weights[k - 1]);
+                if (i > 6) tangent = -tangent;
+                keys[i] = new Keyframe(6 + i, weights[k], tangent, tangent);
+            }
+            return new AnimationCurve(keys);
+        }
+
+        private AnimationCurve ShaftCurve
+        {
+            get
+            {
+                if (shaftVisibility == null || shaftVisibility.length == 0)
+                    shaftVisibility = DefaultShaftVisibility();
+                return shaftVisibility;
+            }
+        }
+
+        private float ShaftVisibility => cycling ? Mathf.Clamp01(ShaftCurve.Evaluate(Mathf.Clamp(hour, 6, 18))) : 1;
+
+        private void DrawShaftVisibility()
+        {
+            EditorGUILayout.BeginHorizontal();
+            shaftVisibility = EditorGUILayout.CurveField(new GUIContent("光束可见度", "横轴为 06:00–18:00，纵轴为光束强度倍率。不会减弱地面云影和雾层消光。"), ShaftCurve,
+                Color.yellow, new Rect(6, 0, 12, 1));
+            if (GUILayout.Button("还原", GUILayout.Width(46))) shaftVisibility = DefaultShaftVisibility();
+            EditorGUILayout.EndHorizontal();
+            EditorGUILayout.LabelField($"光束倾角 {ShaftAngle:0.#}°   可见度 {ShaftVisibility:P0}   仅影响空中光束", EditorStyles.miniLabel);
+        }
+
         // These are project-space values, shared by the shader and the display swatch.
         private Color AirColor
         {

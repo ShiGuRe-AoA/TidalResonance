@@ -270,6 +270,7 @@ namespace TidalResonance.Editor
             {
                 DrawCloudControls();
                 rayStrength = EditorGUILayout.Slider("光束强度", rayStrength, 0, 2);
+                if (cycling) DrawShaftVisibility();
                 clearScatter = EditorGUILayout.Slider("无雾光束底强度", clearScatter, 0, .3f);
                 fogExtinction = EditorGUILayout.Slider("雾层消光", fogExtinction, 0, 2);
                 fogBoost = EditorGUILayout.Slider("局部雾散射增益", fogBoost, 0, 6);
@@ -919,7 +920,9 @@ namespace TidalResonance.Editor
             if (view == 0) PreviewMapCoverage.Bind(material, bounds);
             float a = CurrentDirection * Mathf.Deg2Rad;
             float slope = Mathf.Tan(Mathf.Min(CurrentElevation, 89.99f) * Mathf.Deg2Rad);
-            material.SetVector("_Sun", new Vector4(Mathf.Sin(a), Mathf.Cos(a), slope, CurrentElevation / 90));
+            Vector2 sunDirection = new Vector2(Mathf.Sin(a), Mathf.Cos(a));
+            Vector2 sunSlope = sunDirection / slope;
+            material.SetVector("_Sun", new Vector4(sunDirection.x, sunDirection.y, slope, CurrentElevation / 90));
             material.SetFloat("_Moving", movingVisible ? 1 : 0);
             if (movingVisible)
             {
@@ -935,9 +938,15 @@ namespace TidalResonance.Editor
             float sunlight = cloudRays ? (1 - MoonWeight) * direct : 0;
             bool litView = view == 0 || view == 3;
             bool solar = sunlight > 0 && cloudCover < 1 && (litView || view == 2 || view == 7);
-            bool shafts = solar && litView && rayStrength > 0;
+            float shaftStrength = solar && litView ? rayStrength * ShaftVisibility : 0;
+            bool shafts = shaftStrength > 0;
             bool scatter = litView && (density > 0 || (weather.enabled && cloudy.density > 0));
-            BindClouds(bounds, sunlight, shafts ? rayStrength : 0);
+            BindClouds(bounds, sunlight, shaftStrength);
+            // In accelerated daylight keep the upper cloud's projection within
+            // 12 * .08 = .96 world units of its wind-driven position.
+            Vector2 cloudOffset = cycling ? sunDirection * .08f : sunSlope;
+            Vector2 shaftSlope = cycling ? DayShaftSlope : sunSlope;
+            material.SetVector("_CloudProjection", new Vector4(cloudOffset.x, cloudOffset.y, shaftSlope.x, shaftSlope.y));
             material.SetFloat("_RayFogGain", fogBoost);
             material.SetFloat("_RayClear", clearScatter);
             material.SetVector("_LayerHeights", new Vector4(LowerCloudHeight, FogHeight, 0, 0));
@@ -1004,7 +1013,7 @@ namespace TidalResonance.Editor
                 }
                 // Include both elevated view samples and off-screen fog between them and the sun.
                 Rect fogBounds = bounds;
-                Vector2 reach = new Vector2(Mathf.Sin(a), Mathf.Cos(a)) * (FogHeight / slope);
+                Vector2 reach = sunSlope * FogHeight;
                 fogBounds.xMin += Mathf.Min(0, reach.x);
                 fogBounds.xMax += Mathf.Max(0, reach.x);
                 fogBounds.yMin += Mathf.Min(0, reach.y) - Mathf.Max(ceiling, FogHeight);
@@ -1028,7 +1037,7 @@ namespace TidalResonance.Editor
                 {
                     // Project both cloud layers once. Elevated samples look up the
                     // ground end of the same ray, including points outside the camera.
-                    Vector2 shift = -LowerCloudHeight * (Vector2.up + new Vector2(Mathf.Sin(a), Mathf.Cos(a)) / slope);
+                    Vector2 shift = -LowerCloudHeight * (Vector2.up + shaftSlope);
                     float pad = Mathf.Max(2, ceiling) + Mathf.Max(0, BeamSampleRadius - 1.25f);
                     Vector2 origin = bounds.min + Vector2.Min(shift, Vector2.zero) - Vector2.one * pad;
                     Vector2 end = bounds.max + Vector2.Max(shift, Vector2.zero) + Vector2.one * pad;

@@ -145,6 +145,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             sampler2D _RayFog;
             float4 _RayBounds, _RayCloud; // world bounds; cover, travel, daylight, shaft strength
             float2 _CloudScale; // size multiplier, lateral sampling radius in world units
+            float4 _CloudProjection; // xy: offset per cloud height, zw: horizontal travel per shaft height
             float _RayFogGain, _RayClear, _RaySoftness, _FogExtinction;
             float4 _RayFogBounds;
             float2 _LayerHeights; // lower cloud, fog ceiling
@@ -188,9 +189,10 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             {
                 if (_RayCloud.x <= 0) return 1;
                 if (_RayCloud.x >= 1) return 0;
-                float2 sun = _Sun.xy / _Sun.z;
-                float2 upper = world + sun * (_LayerHeights.x + 4 - z);
-                float2 lower = world + sun * (_LayerHeights.x - z);
+                // Match the ground opening used by the shaft at this height.
+                float2 ground = world - _CloudProjection.zw * z;
+                float2 upper = ground + _CloudProjection.xy * (_LayerHeights.x + 4);
+                float2 lower = ground + _CloudProjection.xy * _LayerHeights.x;
                 float2 depths = CloudDepths(upper, lower);
                 if (z >= _LayerHeights.x + 4) depths.x = 0;
                 if (z >= _LayerHeights.x) depths.y = 0;
@@ -749,8 +751,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float2 world = _RayBounds.xy + uv * _RayBounds.zw;
                 float2 fieldUV = _Viewport.xy + uv * _Viewport.zw;
                 float dz = span / 8;
-                float2 sun = _Sun.xy / _Sun.z;
-                float2 axis = sun + float2(0, 1);
+                float2 axis = _CloudProjection.zw + float2(0, 1);
                 float2 side = float2(axis.y, -axis.x) / max(length(axis), .001);
                 side *= _CloudScale.y / _OpeningBounds.zw;
                 // Resolve narrow gaps between the eight more expensive geometry taps.
@@ -768,7 +769,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     float stepT = exp(-extinction * dz);
                     float effectiveLength = extinction < .0001 ? dz : (1 - stepT) / extinction;
                     float scatter = clear + mist * _RayFogGain / _LayerHeights.y;
-                    float2 center = (p - sun * h - _OpeningBounds.xy) / _OpeningBounds.zw;
+                    float2 center = (p - _CloudProjection.zw * h - _OpeningBounds.xy) / _OpeningBounds.zw;
                     float aperture = .25 * (BeamOpening(center - 1.5 * quarter, side)
                                           + BeamOpening(center - .5 * quarter, side)
                                           + BeamOpening(center + .5 * quarter, side)
