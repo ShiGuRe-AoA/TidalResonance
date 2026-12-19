@@ -145,7 +145,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             sampler2D _RayFog;
             float4 _RayBounds, _RayCloud; // world bounds; cover, travel, daylight, shaft strength
             float2 _CloudScale; // size multiplier, lateral sampling radius in world units
-            float4 _CloudProjection; // xy: offset per cloud height, zw: horizontal travel per shaft height
+            float4 _CloudProjection; // xy: slope between layers, zw: slope below the low clouds
             float _RayFogGain, _RayClear, _RaySoftness, _FogExtinction;
             float4 _RayFogBounds;
             float2 _LayerHeights; // lower cloud, fog ceiling
@@ -189,10 +189,10 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             {
                 if (_RayCloud.x <= 0) return 1;
                 if (_RayCloud.x >= 1) return 0;
-                // Match the ground opening used by the shaft at this height.
-                float2 ground = world - _CloudProjection.zw * z;
-                float2 upper = ground + _CloudProjection.xy * (_LayerHeights.x + 4);
-                float2 lower = ground + _CloudProjection.xy * _LayerHeights.x;
+                // Trace back to the moving aperture. At the low cloud plane
+                // changing the shaft angle causes zero displacement.
+                float2 lower = world + _CloudProjection.zw * (_LayerHeights.x - z);
+                float2 upper = lower + _CloudProjection.xy * 4;
                 float2 depths = CloudDepths(upper, lower);
                 if (z >= _LayerHeights.x + 4) depths.x = 0;
                 if (z >= _LayerHeights.x) depths.y = 0;
@@ -726,6 +726,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #pragma fragment cloudShafts
             sampler2D _Openings;
             float4 _OpeningBounds;
+            float _ShaftFootSoftness;
 
             float OpeningAt(float2 uv)
             {
@@ -734,11 +735,15 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
 
             // A wide clearing gets soft skylight. Narrow gaps get a directional
             // highlight only where the sky is more open than on either side.
-            float BeamOpening(float2 uv, float2 side)
+            float BeamOpening(float2 uv, float2 side, float diffusion)
             {
                 float center = OpeningAt(uv);
                 float adjacent = .5 * (OpeningAt(uv - side) + OpeningAt(uv + side));
-                return .18 * center + 2.4 * max(0, center - adjacent);
+                float focused = .18 * center + 2.4 * max(0, center - adjacent);
+                // Fade the narrow highlight into a dim, broad 1:2:1 filter.
+                // Reuse the side samples so the softened foot costs no extra taps.
+                float diffuse = .09 * (center + adjacent);
+                return lerp(focused, diffuse, diffusion);
             }
 
             float4 cloudShafts(v2f_img input) : SV_Target
@@ -770,10 +775,11 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     float effectiveLength = extinction < .0001 ? dz : (1 - stepT) / extinction;
                     float scatter = clear + mist * _RayFogGain / _LayerHeights.y;
                     float2 center = (p - _CloudProjection.zw * h - _OpeningBounds.xy) / _OpeningBounds.zw;
-                    float aperture = .25 * (BeamOpening(center - 1.5 * quarter, side)
-                                          + BeamOpening(center - .5 * quarter, side)
-                                          + BeamOpening(center + .5 * quarter, side)
-                                          + BeamOpening(center + 1.5 * quarter, side));
+                    float diffusion = _ShaftFootSoftness * (1 - smoothstep(.10, .78, h / _LayerHeights.x));
+                    float aperture = .25 * (BeamOpening(center - 1.5 * quarter, side, diffusion)
+                                          + BeamOpening(center - .5 * quarter, side, diffusion)
+                                          + BeamOpening(center + .5 * quarter, side, diffusion)
+                                          + BeamOpening(center + 1.5 * quarter, side, diffusion));
                     float incoming = aperture * FogTransmission(p, h);
                     if (scatter * incoming > 0)
                     {

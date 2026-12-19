@@ -942,11 +942,12 @@ namespace TidalResonance.Editor
             bool shafts = shaftStrength > 0;
             bool scatter = litView && (density > 0 || (weather.enabled && cloudy.density > 0));
             BindClouds(bounds, sunlight, shaftStrength);
-            // In accelerated daylight keep the upper cloud's projection within
-            // 12 * .08 = .96 world units of its wind-driven position.
-            Vector2 cloudOffset = cycling ? sunDirection * .08f : sunSlope;
+            // Both wind fields meet at the low cloud plane. Only manual lighting
+            // uses sun parallax between layers, so the day orbit can't move the source.
+            Vector2 layerSlope = cycling ? Vector2.zero : sunSlope;
             Vector2 shaftSlope = cycling ? DayShaftSlope : sunSlope;
-            material.SetVector("_CloudProjection", new Vector4(cloudOffset.x, cloudOffset.y, shaftSlope.x, shaftSlope.y));
+            material.SetVector("_CloudProjection", new Vector4(layerSlope.x, layerSlope.y, shaftSlope.x, shaftSlope.y));
+            material.SetFloat("_ShaftFootSoftness", ShaftFootSoftness);
             material.SetFloat("_RayFogGain", fogBoost);
             material.SetFloat("_RayClear", clearScatter);
             material.SetVector("_LayerHeights", new Vector4(LowerCloudHeight, FogHeight, 0, 0));

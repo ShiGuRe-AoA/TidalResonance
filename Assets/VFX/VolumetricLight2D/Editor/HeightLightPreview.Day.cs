@@ -60,6 +60,8 @@ namespace TidalResonance.Editor
         // already contributes one vertical unit per unit of sampled height.
         private float ShaftAngle => Mathf.Lerp(15, 165, (hour - 6) / 12);
         private Vector2 DayShaftSlope => new Vector2(Mathf.Tan((90 - ShaftAngle) * Mathf.Deg2Rad), 0);
+        // Full diffusion through 08:00 and from 16:00, with a two-hour transition.
+        private float ShaftFootSoftness => cycling ? Mathf.SmoothStep(0, 1, (Mathf.Abs(hour - 12) - 2) / 2) : 0;
 
         private AnimationCurve shaftVisibility;
         private static AnimationCurve DefaultShaftVisibility()
