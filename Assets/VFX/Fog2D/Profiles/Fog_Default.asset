@@ -11,23 +11,14 @@ MonoBehaviour:
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 0fdd6a9f648579b4688afea2819b13f1, type: 3}
   m_Name: Fog_Default
-  m_EditorClassIdentifier:
+  m_EditorClassIdentifier: 
   region:
-    parts:
-    - serializedVersion: 2
-      x: -8
-      y: -5
-      width: 16
-      height: 10
     border: 3
     rise: 6
     fall: 9
     patchSize: 6
     variation: 0.85
     incoming: 0.8
-    tint: {r: 0.8, g: 0.89, b: 0.94, a: 1}
-    density: 0.48
-    coverage: 0.68
     softness: 0.35
     size: 1.15
     retention: 0.12
@@ -43,3 +34,53 @@ MonoBehaviour:
     heading: 0
     evolution: 0.65
     refraction: 0.09
+    parts:
+    - serializedVersion: 2
+      x: -8
+      y: -5
+      width: 16
+      height: 10
+    tint: {r: 0.8, g: 0.89, b: 0.94, a: 1}
+    density: 0.48
+    coverage: 0.68
+  map:
+    categories:
+    - border: 3
+      rise: 6
+      fall: 9
+      patchSize: 6
+      variation: 0.84999996
+      incoming: 0.79999995
+      softness: 0.35
+      size: 0.3
+      retention: 0.29999998
+      horizontalStretch: 1.5
+      speed: 0.5
+      angle: 0
+      bend: 0.19999999
+      eddy: 0.8
+      stretch: 1.2
+      power: 0.5
+      detail: 0.42
+      wind: 0.2
+      heading: 0
+      evolution: 1.2
+      refraction: 0.04
+      name: "\u9ED8\u8BA4"
+      variants:
+      - name: "\u9ED8\u8BA4"
+        tint: {r: 0.8, g: 0.89, b: 0.94, a: 1}
+        density: 0.48
+        coverage: 0.68
+      defaultVariant: 0
+    areas:
+    - name: "\u533A\u57DF 1"
+      category: 0
+      vertices:
+      - {x: -8, y: -5}
+      - {x: -0.08353424, y: -5}
+      - {x: 0.046876907, y: 0.8534999}
+      - {x: 8.021453, y: 0.88969994}
+      - {x: 8, y: 5}
+      - {x: -8, y: 5}
+  version: 1
