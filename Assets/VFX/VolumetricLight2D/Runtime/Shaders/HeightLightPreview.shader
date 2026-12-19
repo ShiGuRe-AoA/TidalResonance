@@ -246,7 +246,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
 
             sampler2D _RayFog;
             float4 _RayBounds, _RayCloud; // world bounds; cover, travel, daylight, shaft strength
-            float2 _CloudScale; // size multiplier, lateral sampling radius in world units
+            float4 _CloudScale; // max scale, lateral radius, variation, fine frequency
+            float _CloudDetailFrequency;
             float4 _CloudProjection; // xy: slope between layers, zw: slope below the low clouds
             float _RayFogGain, _RayClear, _RaySoftness, _ShaftFootSoftness, _FogExtinction;
             float4 _RayFogBounds;
@@ -276,8 +277,18 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float LayerDensity(float2 p)
             {
                 float2 q = float2(.8 * p.x - .6 * p.y, .6 * p.x + .8 * p.y);
-                float density = .60 * CloudNoise(p) + .28 * CloudNoise(q * 2.37 + 8)
-                              + .12 * CloudNoise(p * 5.13 + 3);
+                // Each layer already has its own advected coordinates. Vary weights,
+                // never divide world position by a spatially varying scale.
+                float2 weights = float2(.60, .28);
+                UNITY_BRANCH
+                if (_CloudScale.z > 0)
+                {
+                    float field = CloudNoise(p * .48 + float2(43.7, 91.3));
+                    float fine = lerp(.10, .78, smoothstep(.22, .78, field));
+                    weights = lerp(weights, float2(.88 - fine, fine), _CloudScale.z);
+                }
+                float density = weights.x * CloudNoise(p) + weights.y * CloudNoise(q * _CloudScale.w + 8)
+                              + .12 * CloudNoise(p * _CloudDetailFrequency + 3);
                 return density + 1.42 * _RayCloud.x - 1.21;
             }
 

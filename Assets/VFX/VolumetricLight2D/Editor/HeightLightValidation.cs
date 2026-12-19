@@ -44,9 +44,60 @@ namespace TidalResonance.Editor
             Debug.Log("昼夜角度默认值、午夜衔接和曲线序列化检查通过");
         }
 
+        [MenuItem("Tools/Tidal Resonance/验证云团尺度")]
+        private static void CheckCloudScale()
+        {
+            var legacy = JsonUtility.FromJson<HeightLightSettings>("{\"cloudScale\":0.5}");
+            Check(legacy.CloudMin == .5f && legacy.CloudMax == .5f, "Lost legacy cloud scale");
+            var settings = new HeightLightSettings { cloudScale = .75f, minCloudScale = .25f };
+            settings = JsonUtility.FromJson<HeightLightSettings>(JsonUtility.ToJson(settings));
+            Check(settings.CloudMin == .25f && settings.CloudMax == .75f, "Cloud range round trip");
+            settings.minCloudScale = 4;
+            Check(settings.CloudMin == settings.CloudMax, "Inverted cloud range");
+            settings.minCloudScale = .25f;
+            using var coverage = new MapCoverage { shader = AssetDatabase.LoadAssetAtPath<Shader>(RoofSilhouette.ShaderPath) };
+            using var preview = new HeightLightRenderer(settings, coverage) { view = HeightLightRenderer.CloudFlowView };
+            var previous = RenderTexture.active;
+            bool async = ShaderUtil.allowAsyncCompilation;
+            var pixels = new Texture2D(128, 64, TextureFormat.RGBA32, false);
+            try
+            {
+                ShaderUtil.allowAsyncCompilation = false;
+                Color32[] Sample(float min, float max)
+                {
+                    settings.minCloudScale = min;
+                    settings.cloudScale = max;
+                    Check(preview.Render(new Rect(-8, -4, 16, 8), 128, 64), "Cloud flow unavailable");
+                    RenderTexture.active = preview.overlay;
+                    pixels.ReadPixels(new Rect(0, 0, 128, 64), 0, 0);
+                    return pixels.GetPixels32();
+                }
+                var original = Sample(0, .5f);
+                var fixedSize = Sample(.5f, .5f);
+                var mixed = Sample(.25f, .75f);
+                var repeated = Sample(.25f, .75f);
+                int changed = 0;
+                for (int i = 0; i < mixed.Length; i++)
+                {
+                    Check(original[i].Equals(fixedSize[i]), "Legacy and fixed cloud scales differ");
+                    Check(mixed[i].Equals(repeated[i]), "Frozen cloud flow flickers");
+                    if (!mixed[i].Equals(fixedSize[i])) changed++;
+                }
+                Check(changed > mixed.Length / 10, "Cloud range had no visible effect");
+                Debug.Log("云团尺度、旧配置兼容和冻结稳定性检查通过");
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+                ShaderUtil.allowAsyncCompilation = async;
+                UnityEngine.Object.DestroyImmediate(pixels);
+            }
+        }
+
         public static void Run()
         {
             CheckOrbit();
+            CheckCloudScale();
             var renderer = AssetDatabase.LoadAssetAtPath<Renderer2DData>("Assets/Settings/Renderer2D.asset");
             var feature = renderer.rendererFeatures.Find(item => item is HeightLightFeature);
             Check(feature && feature.isActive, "Missing height light feature");
@@ -58,7 +109,7 @@ namespace TidalResonance.Editor
             for (int i = 0; i < buildings.arraySize; i++)
                 Check(buildings.GetArrayElementAtIndex(i).objectReferenceValue is Sprite, "Missing building sprite");
 
-            var settings = new HeightLightSettings { cycling = true, cloudRays = true };
+            var settings = new HeightLightSettings { cycling = true, cloudRays = true, minCloudScale = .25f };
             settings.weather.enabled = true;
             settings.weather.zones.Add(new HeightLightSettings.Zone { size = Vector2.one * 3, weather = 1 });
             settings = JsonUtility.FromJson<HeightLightSettings>(JsonUtility.ToJson(settings));

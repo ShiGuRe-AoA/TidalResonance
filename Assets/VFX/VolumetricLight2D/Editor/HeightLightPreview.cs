@@ -33,7 +33,7 @@ namespace TidalResonance.Editor
             "精细使用原始精度。均衡在大视口半分辨率采样散射。性能进一步降低地面精度。表面和法线保持全分辨率。");
         private bool showTimings;
         private bool showRamp, enabledPreview = true;
-        [SerializeField] private HeightLightSettings settings = new HeightLightSettings();
+        [SerializeField] private HeightLightSettings settings = new HeightLightSettings { minCloudScale = .25f };
         private HeightLightRenderer lighting;
 
         [MenuItem("Tools/Tidal Resonance/光影预览")]
@@ -277,8 +277,14 @@ namespace TidalResonance.Editor
         private void DrawCloudControls()
         {
             settings.cloudCover = EditorGUILayout.Slider("云量", settings.cloudCover, 0, 1);
-            settings.cloudScale = EditorGUILayout.Slider(new GUIContent("云团大小（倍）", "1 为原始大小。放大两层云和光束的横向采样范围，使透光缝隙更宽、更疏，云速不变。"),
-                settings.cloudScale, .5f, 4f);
+            float min = settings.CloudMin, max = settings.CloudMax;
+            min = EditorGUILayout.Slider("最小云团（倍）", min, .25f, 4f);
+            max = EditorGUILayout.Slider("最大云团（倍）", Mathf.Max(min, max), .25f, 4f);
+            settings.minCloudScale = Mathf.Min(min, max);
+            settings.cloudScale = max;
+            EditorGUILayout.LabelField(settings.CloudMin == settings.CloudMax
+                ? "固定尺度 · 拉开上下限可混合粗细不同的云缝"
+                : "高云和低云各自混合大小云团，粗细分布随风移动", EditorStyles.miniLabel);
             settings.cloudSpeed = EditorGUILayout.Slider("云速（世界单位/秒）", settings.cloudSpeed, -2, 2);
             settings.raySoftness = EditorGUILayout.Slider(new GUIContent("近云端光束柔化", "低云出口的最小柔化，控制云缝边缘。"),
                 settings.raySoftness, 0, 1);

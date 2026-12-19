@@ -26,7 +26,12 @@ namespace TidalResonance.VFX
         public bool cloudRays;
         public bool prefilterShafts = true;
         public float cloudCover = .46f, cloudSpeed = .32f, rayStrength = 1.35f;
-        public float cloudScale = 2f;
+        // Retain the serialized single-scale field as the upper bound. Old profiles
+        // have no minimum, so they keep their exact fixed scale on load.
+        public float cloudScale = .75f;
+        public float minCloudScale;
+        internal float CloudMax => Mathf.Clamp(cloudScale, .25f, 4f);
+        internal float CloudMin => minCloudScale > 0 ? Mathf.Clamp(minCloudScale, .25f, CloudMax) : CloudMax;
         public float raySoftness = .25f, groundRaySoftness = .75f;
         public float clearScatter = .12f, fogBoost = 1.45f;
         public float fogExtinction = .55f;

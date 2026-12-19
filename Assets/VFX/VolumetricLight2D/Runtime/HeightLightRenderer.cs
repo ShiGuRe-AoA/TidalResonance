@@ -81,7 +81,8 @@ namespace TidalResonance.VFX
         internal const int CloudFlowView = 9;
         internal int cloudLayer;
         internal bool cloudArrows = true;
-        internal float BeamSampleRadius => 1.25f * settings.cloudScale;
+        // Use the log midpoint for the existing three-tap contrast filter.
+        internal float BeamSampleRadius => 1.25f * Mathf.Sqrt(settings.CloudMin * settings.CloudMax);
         internal float ShaftFootSoftness => Mathf.Max(settings.raySoftness, settings.groundRaySoftness);
         internal const float LowerCloudHeight = 8f, FogHeight = 4f;
         internal float CurrentContrast => settings.cycling && settings.followDayContrast ? sky.contrast : settings.contrast;
@@ -520,7 +521,12 @@ namespace TidalResonance.VFX
         {
             material.SetVector("_RayBounds", new Vector4(bounds.x, bounds.y, bounds.width, bounds.height));
             material.SetVector("_RayCloud", new Vector4(settings.cloudCover, cloudTravel, sunlight, shafts));
-            material.SetVector("_CloudScale", new Vector4(settings.cloudScale, BeamSampleRadius, 0, 0));
+            float ratio = settings.CloudMax / settings.CloudMin;
+            // Fade from the original 2.37 octave to the fine endpoint as the range opens.
+            float variation = Mathf.Clamp01((ratio - 1) / 1.37f);
+            material.SetVector("_CloudScale", new Vector4(settings.CloudMax, BeamSampleRadius, variation,
+                Mathf.Lerp(2.37f, ratio, variation)));
+            material.SetFloat("_CloudDetailFrequency", 5.13f * Mathf.Sqrt(ratio));
             material.SetFloat("_RaySoftness", settings.raySoftness);
             material.SetFloat("_ShaftFootSoftness", ShaftFootSoftness);
         }

@@ -75,7 +75,7 @@ namespace TidalResonance.VFX
             coverage = new MapCoverage { shader = lightShader, cullingMask = camera.cullingMask };
             var settings = lightingProfile
                 ? JsonUtility.FromJson<HeightLightSettings>(JsonUtility.ToJson(lightingProfile.settings))
-                : new HeightLightSettings { cycling = true, cloudRays = true };
+                : new HeightLightSettings { cycling = true, cloudRays = true, minCloudScale = .25f };
             lighting = new HeightLightRenderer(settings, coverage)
             {
                 densitySource = DensitySource,
