@@ -38,6 +38,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 return tex2Dlod(_MapMask, float4(p, 0, 0)).r;
             }
             float3 _AmbientGain, _CloudGain;
+            float _DayExposure;
             float4 _CloudFill; // overcast ambient, sky fill, clear and overcast far softness
             float4 _Penumbra; // clear/overcast contact softness, then far distances in world units
             float2 _ShadowStrength; // contact strength, far/contact ratio
@@ -728,7 +729,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float4 ambientMultiply(v2f_img input) : SV_Target
             {
                 if (MapCoverage(input.uv) < .5) return 1;
-                return float4(lerp(_AmbientGain, _CloudGain, WeatherWeight(input.uv)), 1);
+                return float4(lerp(_AmbientGain, _CloudGain, WeatherWeight(input.uv)) * _DayExposure, 1);
             }
             ENDCG
         }
@@ -743,7 +744,9 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #pragma target 3.5
             float4 composite(v2f_img input) : SV_Target
             {
-                return tex2D(_MainTex, input.uv) * MapCoverage(input.uv);
+                float4 light = tex2D(_MainTex, input.uv) * MapCoverage(input.uv);
+                light.rgb *= _DayExposure;
+                return light;
             }
             ENDCG
         }

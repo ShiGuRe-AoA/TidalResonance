@@ -941,7 +941,10 @@ namespace TidalResonance.Editor
             var previous = RenderTexture.active;
             try
             {
-                if (weather.enabled || CurrentSkyTint.a > 0)
+                // Scale the scene and premultiplied light equally, leaving coverage intact.
+                float exposure = DayExposure;
+                material.SetFloat("_DayExposure", exposure);
+                if (weather.enabled || CurrentSkyTint.a > 0 || exposure != 1)
                     Graphics.Blit(Texture2D.whiteTexture, target, material, 7);
                 Graphics.Blit(overlay, target, material, 8);
             }

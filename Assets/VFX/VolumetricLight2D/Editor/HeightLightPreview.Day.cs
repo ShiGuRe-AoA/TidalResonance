@@ -364,10 +364,40 @@ namespace TidalResonance.Editor
             EditorGUILayout.EndHorizontal();
         }
 
+        [SerializeField] private AnimationCurve dayExposure = DefaultExposure();
+
+        private static AnimationCurve DefaultExposure() => new AnimationCurve(
+            new Keyframe(0, 1), new Keyframe(8, 1),
+            new Keyframe(10, 1.05f, .055f, .055f), new Keyframe(12, 1.17f),
+            new Keyframe(14, 1.05f, -.055f, -.055f), new Keyframe(15, 1.01f, -.02f, -.02f),
+            new Keyframe(16, 1), new Keyframe(24, 1));
+
+        private float DayExposure => cycling && dayExposure != null && dayExposure.length > 0
+            ? Mathf.Clamp(dayExposure.Evaluate(hour), 0, 2) : 1;
+
+        private void DrawExposure()
+        {
+            if (dayExposure == null || dayExposure.length == 0) dayExposure = DefaultExposure();
+            float midnight = dayExposure.Evaluate(0);
+            EditorGUILayout.BeginHorizontal();
+            EditorGUI.BeginChangeCheck();
+            dayExposure = EditorGUILayout.CurveField("昼夜曝光倍率", dayExposure, Color.yellow, new Rect(0, 0, 24, 2));
+            if (EditorGUI.EndChangeCheck() && dayExposure != null && dayExposure.length > 0)
+            {
+                float first = dayExposure.Evaluate(0);
+                SetMidnightKey(dayExposure, 0, first == midnight ? dayExposure.Evaluate(24) : first);
+                SetMidnightKey(dayExposure, 24, dayExposure.Evaluate(0));
+            }
+            if (GUILayout.Button("还原", GUILayout.Width(46))) dayExposure = DefaultExposure();
+            EditorGUILayout.EndHorizontal();
+            EditorGUILayout.LabelField($"当前曝光 {DayExposure:0.00}×   横轴 0–24 时，1× 保持原亮度", EditorStyles.miniLabel);
+        }
+
         private void DrawDaySettings()
         {
             EditorGUILayout.LabelField("昼夜循环", EditorStyles.boldLabel);
             daySeconds = EditorGUILayout.IntSlider("每昼夜（秒）", daySeconds, 10, 600);
+            DrawExposure();
             EditorGUILayout.LabelField($"方位角 {CurrentDirection:0.#}°   高度角 {CurrentElevation:0.#}°   晴天直射倍率 {sky.direct:0.00}");
             EditorGUILayout.LabelField($"晴天投影 {strength * sky.direct:0.00} → {Mathf.Min(strength, farStrength) * sky.direct:0.00}   亮部染色 {lightTint * sky.direct:0.00}   预设对比度 {sky.contrast:0.00}");
         }
