@@ -60,6 +60,8 @@ namespace TidalResonance.Editor
         private int cloudLayer;
         private bool cloudArrows = true;
         private float direction = 310, elevation = 32, strength = .62f, softness = .5f, fog = .48f;
+        private const float DefaultSoftDistance = 2f;
+        [SerializeField] private float contactSoftness, softDistance = DefaultSoftDistance;
         private bool cloudRays;
         private float cloudCover = .46f, cloudSpeed = .32f, cloudTravel, rayStrength = 1.35f;
         private float cloudScale = 2f;
@@ -351,10 +353,23 @@ namespace TidalResonance.Editor
 
         private bool editOvercast;
 
+        private static void DrawShadowSoftness(ref float contact, ref float far, ref float distance)
+        {
+            float nearValue = EditorGUILayout.Slider(new GUIContent("接地端柔化",
+                "遮挡物与受影面相接时的柔化。0 保持接触边缘清晰。"), contact, 0, 1);
+            if (nearValue > far) far = nearValue;
+            far = EditorGUILayout.Slider(new GUIContent("最远端柔化",
+                "达到远端距离后的柔化上限。两端都设为 0 可关闭柔化。"), far, 0, 1);
+            contact = Mathf.Min(nearValue, far);
+            distance = EditorGUILayout.Slider(new GUIContent("远端距离（世界单位）",
+                "沿光线从受影面量到遮挡物，包含离地高度。柔化从接地端线性增加，到此距离后保持上限。"),
+                distance, .1f, 20f);
+        }
+
         private void DrawClearSettings()
         {
             EditorGUILayout.LabelField("投影与补光", EditorStyles.boldLabel);
-            softness = EditorGUILayout.Slider("投影柔化", softness, 0, 1);
+            DrawShadowSoftness(ref contactSoftness, ref softness, ref softDistance);
             ambient = EditorGUILayout.Slider(AmbientLabel, ambient, 0, 1);
             skyFill = EditorGUILayout.Slider(SkyLabel, skyFill, 0, 1);
             if (cycling) followDayContrast = EditorGUILayout.Toggle("对比度随昼夜变化", followDayContrast);

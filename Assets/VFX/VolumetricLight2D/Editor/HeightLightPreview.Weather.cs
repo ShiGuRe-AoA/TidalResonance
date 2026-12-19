@@ -45,6 +45,7 @@ namespace TidalResonance.Editor
             public AnimationCurve difference;
             public List<Zone> zones = new List<Zone>();
             public float softness = .85f, ambient = .55f, fill = .25f;
+            public float contactSoftness, softDistance = DefaultSoftDistance;
             public Color scatter = new Color(.82f, .88f, 1);
             public CloudKey manual = new CloudKey(.35f, .18f, .25f, new Color32(151, 169, 197, 145));
             // Same hour knots as DefaultDayKeys. Altitude and azimuth are shared.
@@ -95,6 +96,8 @@ namespace TidalResonance.Editor
         // Older saved layouts and open windows predate the two edge fields.
         private void EnsureEdgeSettings()
         {
+            // Layouts saved before distance-based penumbrae only store the far softness.
+            if (weather.softDistance <= 0) weather.softDistance = DefaultSoftDistance;
             if (weather.hasEdgeSettings) return;
             var defaults = new Zone();
             foreach (var z in weather.zones)
@@ -208,7 +211,7 @@ namespace TidalResonance.Editor
         private void DrawOvercastSettings()
         {
             EditorGUILayout.LabelField("投影与补光", EditorStyles.boldLabel);
-            weather.softness = EditorGUILayout.Slider("投影柔化", weather.softness, 0, 1);
+            DrawShadowSoftness(ref weather.contactSoftness, ref weather.softness, ref weather.softDistance);
             weather.ambient = EditorGUILayout.Slider("环境亮度", weather.ambient, 0, 1);
             weather.fill = EditorGUILayout.Slider("天空补光", weather.fill, 0, 1);
             EditorGUILayout.BeginVertical(EditorStyles.helpBox);
@@ -450,6 +453,8 @@ namespace TidalResonance.Editor
             material.SetVector("_CloudLight", new Vector4(strength * cloudy.direct, cloudy.density,
                 lightTint * cloudy.direct, cloudy.contrast * cloudy.direct));
             material.SetVector("_CloudFill", new Vector4(weather.ambient, weather.fill, softness, weather.softness));
+            material.SetVector("_Penumbra", new Vector4(contactSoftness, weather.contactSoftness,
+                softDistance, weather.softDistance));
             Color scatter = QualitySettings.activeColorSpace == ColorSpace.Linear ? weather.scatter.linear : weather.scatter;
             material.SetVector("_CloudAir", Color.Lerp(scatter, new Color(.39f, .57f, 1), MoonWeight));
         }

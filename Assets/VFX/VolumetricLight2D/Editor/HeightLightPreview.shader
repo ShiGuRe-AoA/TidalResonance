@@ -38,7 +38,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 return tex2Dlod(_MapMask, float4(p, 0, 0)).r;
             }
             float3 _AmbientGain, _CloudGain;
-            float4 _CloudFill; // overcast ambient, sky fill, clear and overcast softness
+            float4 _CloudFill; // overcast ambient, sky fill, clear and overcast far softness
+            float4 _Penumbra; // clear/overcast contact softness, then far distances in world units
             float _WeatherDifference;
             float ZoneWeight(float2 uv) { return tex2Dlod(_WeatherMap, float4(uv, 0, 0)).r; }
             float WeatherWeight(float2 uv) { return ZoneWeight(uv) * _WeatherDifference; }
@@ -106,7 +107,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             }
             #endif
 
-            // Solids keep the nearest strongest blocker. Foliage attenuates
+            // Solids use first contact for distance and peak coverage for opacity. Foliage attenuates
             // along the ray, using its mean distance for the penumbra.
             float2 Visibility(float2 start, float z, int budget, float3 ignored)
             {
@@ -172,17 +173,26 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     float softness = max(_Field.w, dist * .042);
                     float2 ids = ignored.x != 0 ? tex2Dlod(_Owners, float4(uv, 0, 0)).rg : 0;
                     float2 blocked = Occlusion(segment, ray, softness, ids, ignored, halfRise, _MainTex, uv, neighbour);
+                    float2 bottom = segment.ag; // solid underside and canopy base
                     if (_Moving > 0)
                     {
                         float4 moving = tex2Dlod(_MovingHeight, float4(uv, 0, 0));
                         float2 other = ignored.x != 0 ? tex2Dlod(_MovingOwner, float4(uv, 0, 0)).rg : 0;
-                        blocked = max(blocked, Occlusion(moving, ray, softness, other, ignored, halfRise, _MovingHeight, uv, neighbour));
+                        float2 dynamicBlock = Occlusion(moving, ray, softness, other, ignored, halfRise, _MovingHeight, uv, neighbour);
+                        bottom.x = dynamicBlock.x > blocked.x ? moving.a : bottom.x;
+                        bottom.y = dynamicBlock.y > blocked.y ? moving.g : bottom.y;
+                        blocked = max(blocked, dynamicBlock);
                     }
+                    // Measure from the receiver to the start of the hit interval.
+                    // The bias and steep-ray padding can hit an elevated shell early.
+                    // Its underside still bounds the distance along the actual light ray.
+                    float2 travel = max(s * stride, (bottom - z) / max(_Sun.z, .000001));
                     float visibility = 1 - blocked.x;
-                    if (visibility < hit.x) hit = float2(visibility, dist);
+                    if (hit.x == 1 && visibility < 1) hit.y = travel.x;
+                    hit.x = min(hit.x, visibility);
                     if (hit.x <= 0) return hit;
                     // Static and moving masks cover the same step. Count it once.
-                    foliage += blocked.y * float2(1, dist);
+                    foliage += blocked.y * float2(1, travel.y);
                 }
                 #if defined(TR_HEIGHT_SKIP) || defined(TR_AIR_SKIP)
                 }
@@ -501,18 +511,20 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #pragma fragment shadowMask
             #pragma multi_compile_local_fragment _ TR_HEIGHT_SKIP
 
-            float4 _Receivers_TexelSize;
-
             float4 shadowMask(v2f_img input) : SV_Target
             {
                 float4 receiver = _Control.z == 7 ? 0 : tex2D(_Receivers, input.uv);
                 float2 start = _Viewport.xy + _Viewport.zw * input.uv - float2(0, receiver.g * _Field.y);
                 float surface = receiver.a == 0 ? 0 : tex2Dlod(_Normals, float4(input.uv, 0, 0)).a;
                 float2 hit = Visibility(start, receiver.r, 384, ShadowOwners(receiver.a, surface));
-                float pixels = hit.y * _Field.x * _Receivers_TexelSize.z / _Viewport.z;
-                float softness = lerp(_CloudFill.z, _CloudFill.w, WeatherWeight(input.uv));
-                float radius = softness * min(MaxRadius, .85 + pixels * .095);
-                return float4(hit.x, hit.x < 1 ? radius : 0, receiver.a, 1);
+                float distanceToCaster = hit.y * sqrt(1 + _Sun.z * _Sun.z);
+                float weather = WeatherWeight(input.uv);
+                float contact = lerp(_Penumbra.x, _Penumbra.y, weather);
+                float farSoftness = lerp(_CloudFill.z, _CloudFill.w, weather);
+                float farDistance = lerp(_Penumbra.z, _Penumbra.w, weather);
+                float t = saturate(distanceToCaster / max(farDistance, .0001));
+                float radius = MaxRadius * lerp(contact, farSoftness, t);
+                return float4(hit.x, hit.x < 1 ? radius : 0, receiver.a, hit.x < 1 ? 1 : 0);
             }
             ENDCG
         }
@@ -530,7 +542,9 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float radius = center.g;
                 // Lit pixels have no blocker. Borrow the radius of a nearby
                 // shadow only if its penumbra can actually reach this pixel.
-                int limit = (int)ceil(MaxRadius * _Control.w);
+                // Preserve the local contact radius in both passes, even if it
+                // is zero. Only originally lit pixels need to borrow a radius.
+                int limit = center.a > 0 ? 0 : (int)ceil(MaxRadius * _Control.w);
                 [loop]
                 for (int j = 1; j <= limit; j++)
                 {
@@ -555,7 +569,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     if (a.b == center.b) { sum += a.r * w; total += w; }
                     if (b.b == center.b) { sum += b.r * w; total += w; }
                 }
-                return float4(sum / total, radius, center.b, 1);
+                return float4(sum / total, radius, center.b, center.a);
             }
             ENDCG
         }
