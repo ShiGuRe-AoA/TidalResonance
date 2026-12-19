@@ -102,7 +102,8 @@ namespace TidalResonance.Editor
         private void TickDay()
         {
             bool advanceDay = cycling && playing;
-            bool drift = cloudRays && cloudSpeed != 0 && (view == 0 || view == 2 || view == 3 || view == 7);
+            bool drift = cloudSpeed != 0 && (view == CloudFlowView ||
+                (cloudRays && (view == 0 || view == 2 || view == 3 || view == 7)));
             double now = EditorApplication.timeSinceStartup;
             double elapsed = now - lastTick;
             if (elapsed < 1.0 / 30) return;

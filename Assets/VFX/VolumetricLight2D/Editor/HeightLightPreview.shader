@@ -161,7 +161,17 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 return smoothstep(-width, width, density + 1.42 * _RayCloud.x - 1.21);
             }
 
-            // Both cloud planes are stationary in world space apart from their own wind.
+            static const float2 HighWind = float2(.68, .11);
+            static const float2 LowWind = float2(1.48, -.33);
+
+            float2 CloudDepths(float2 upper, float2 lower)
+            {
+                upper -= _RayCloud.y * HighWind;
+                lower -= _RayCloud.y * LowWind;
+                return float2(LayerDepth(upper / 8 + float2(17.2, 6.4)),
+                              LayerDepth(lower / 4.6 + float2(3.7, 23.1)));
+            }
+
             float CloudTransmission(float2 world, float z)
             {
                 if (_RayCloud.x <= 0) return 1;
@@ -169,11 +179,10 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float2 sun = _Sun.xy / _Sun.z;
                 float2 upper = world + sun * (_LayerHeights.x + 4 - z);
                 float2 lower = world + sun * (_LayerHeights.x - z);
-                upper -= _RayCloud.y * float2(.68, .11);
-                lower -= _RayCloud.y * float2(1.48, -.33);
-                float high = z < _LayerHeights.x + 4 ? LayerDepth(upper / 8 + float2(17.2, 6.4)) : 0;
-                float low = z < _LayerHeights.x ? LayerDepth(lower / 4.6 + float2(3.7, 23.1)) : 0;
-                return exp(-3.6 * (high + low));
+                float2 depths = CloudDepths(upper, lower);
+                if (z >= _LayerHeights.x + 4) depths.x = 0;
+                if (z >= _LayerHeights.x) depths.y = 0;
+                return exp(-3.6 * (depths.x + depths.y));
             }
 
             float LocalMist(float2 p)
@@ -724,6 +733,49 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     transmittance *= stepT;
                 }
                 return float4(light, 0, 0, 1);
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "CloudFlow"
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment cloudFlow
+            float4 _FlowDisplay; // buffer size, layer selection, signed wind speed
+
+            float3 WindArrow(float3 background, float2 pixel, float2 wind, float3 tint)
+            {
+                float2 p = (frac(pixel / 112) - .5) * 112;
+                float2 axis = normalize(wind) * sign(_FlowDisplay.w);
+                float halfLength = 5 + 10 * sqrt(length(wind) * abs(_FlowDisplay.w));
+                float x = dot(p, axis);
+                float y = abs(dot(p, float2(-axis.y, axis.x)));
+                float shaft = max(abs(x) - halfLength, y);
+                float head = max(abs(y - (halfLength - x) * .75), abs(halfLength - x - 3) - 3);
+                float d = min(shaft, head);
+                float3 rim = lerp(background, float3(.015, .03, .045), 1 - smoothstep(1.7, 2.7, d));
+                return lerp(rim, tint, 1 - smoothstep(.65, 1.5, d));
+            }
+
+            float4 cloudFlow(v2f_img input) : SV_Target
+            {
+                float2 world = _RayBounds.xy + input.uv * _RayBounds.zw;
+                float2 depth = CloudDepths(world, world);
+                if (_FlowDisplay.z == 1) depth.y = 0;
+                if (_FlowDisplay.z == 2) depth.x = 0;
+                float3 high = float3(.08, .72, .95);
+                float3 low = float3(1, .51, .12);
+                float3 color = lerp(float3(.025, .045, .075), high, depth.x);
+                color = lerp(color, lerp(low, 1, depth.x), depth.y);
+                if (_FlowDisplay.w != 0)
+                {
+                    float2 pixel = input.uv * _FlowDisplay.xy;
+                    if (_FlowDisplay.z != 2) color = WindArrow(color, pixel, HighWind, high);
+                    if (_FlowDisplay.z != 1) color = WindArrow(color, pixel + 56, LowWind, low);
+                }
+                return float4(color, 1);
             }
             ENDCG
         }

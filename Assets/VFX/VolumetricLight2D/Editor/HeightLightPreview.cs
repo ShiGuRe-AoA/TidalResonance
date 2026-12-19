@@ -55,6 +55,10 @@ namespace TidalResonance.Editor
         private RenderTexture overlay;
         private Rect extent;
         private int view, width, height;
+        private const int CloudFlowView = 9;
+        private static readonly string[] CloudLayers = { "双层", "高云", "低云" };
+        private int cloudLayer;
+        private bool cloudArrows = true;
         private float direction = 310, elevation = 32, strength = .62f, softness = .5f, fog = .48f;
         private bool cloudRays;
         private float cloudCover = .46f, cloudSpeed = .32f, cloudTravel, rayStrength = 1;
@@ -192,16 +196,29 @@ namespace TidalResonance.Editor
             EditorGUI.BeginChangeCheck();
             EditorGUILayout.BeginHorizontal();
             enabledPreview = EditorGUILayout.ToggleLeft("2D 场景预览", enabledPreview, EditorStyles.boldLabel);
+            if (GUILayout.Button(view == CloudFlowView ? "返回合成" : "云气流场", EditorStyles.miniButton, GUILayout.Width(84)))
+            {
+                view = view == CloudFlowView ? 0 : CloudFlowView;
+                SceneView.RepaintAll();
+            }
             if (weather.enabled && GUILayout.Button(view == 8 ? "返回合成" : "天气权重", EditorStyles.miniButton, GUILayout.Width(84)))
             {
                 view = view == 8 ? 0 : 8;
                 SceneView.RepaintAll();
             }
             EditorGUILayout.EndHorizontal();
-            int mode = GUILayout.SelectionGrid(view == 8 ? -1 : view, Views, 4);
+            int mode = GUILayout.SelectionGrid(view >= Views.Length ? -1 : view, Views, 4);
             if (mode >= 0) view = mode;
             EditorGUILayout.Space(4);
-            DrawLightingMode();
+            if (view == CloudFlowView)
+            {
+                EditorGUILayout.BeginHorizontal();
+                cloudLayer = GUILayout.Toolbar(cloudLayer, CloudLayers);
+                cloudArrows = GUILayout.Toggle(cloudArrows, "风向箭头", GUILayout.Width(90));
+                EditorGUILayout.EndHorizontal();
+                EditorGUILayout.LabelField("青色为高云，橙色为低云，白色为重叠，深色为云隙。", EditorStyles.miniLabel);
+            }
+            else DrawLightingMode();
             if (view == 8)
                 EditorGUILayout.LabelField("天气权重 · 黑色为晴天，白色为阴天，灰色为过渡。", EditorStyles.miniLabel);
             EditorGUILayout.Space(6);
@@ -234,17 +251,21 @@ namespace TidalResonance.Editor
 
         private void DrawLightingControls()
         {
+            if (view == CloudFlowView)
+            {
+                EditorGUILayout.LabelField("未投影的云密度", EditorStyles.boldLabel);
+                DrawCloudControls();
+                EditorGUILayout.HelpBox("箭头表示各层风速和方向。云速为 0 时冻结两层，负值反向。参数与合成视图共用。", MessageType.Info);
+                return;
+            }
             if (cycling) DrawDaySettings();
             EditorGUILayout.LabelField("共用投影", EditorStyles.boldLabel);
             strength = EditorGUILayout.Slider("投影强度", strength, 0, 1);
             cloudRays = EditorGUILayout.ToggleLeft("云隙光 · 隐形云层", cloudRays, EditorStyles.boldLabel);
             if (cloudRays)
             {
-                cloudCover = EditorGUILayout.Slider("云量", cloudCover, 0, 1);
-                cloudSpeed = EditorGUILayout.Slider("云速（世界单位/秒）", cloudSpeed, -2, 2);
+                DrawCloudControls();
                 rayStrength = EditorGUILayout.Slider("光束强度", rayStrength, 0, 2);
-                raySoftness = EditorGUILayout.Slider(new GUIContent("光束柔化", "调整两层云的透光边缘，地面光斑和空中光束同步变化。"),
-                    raySoftness, 0, 1);
                 clearScatter = EditorGUILayout.Slider("无雾光束底强度", clearScatter, 0, .3f);
                 fogExtinction = EditorGUILayout.Slider("雾层消光", fogExtinction, 0, 2);
                 fogBoost = EditorGUILayout.Slider("局部雾散射增益", fogBoost, 0, 6);
@@ -253,6 +274,14 @@ namespace TidalResonance.Editor
             EditorGUILayout.LabelField("晴天和阴天的光照参数及预设总览在「调色」页。", EditorStyles.miniLabel);
         }
 
+
+        private void DrawCloudControls()
+        {
+            cloudCover = EditorGUILayout.Slider("云量", cloudCover, 0, 1);
+            cloudSpeed = EditorGUILayout.Slider("云速（世界单位/秒）", cloudSpeed, -2, 2);
+            raySoftness = EditorGUILayout.Slider(new GUIContent("光束柔化", "调整两层云的透光边缘，地面光斑和空中光束同步变化。"),
+                raySoftness, 0, 1);
+        }
 
         private void DrawStructureControls()
         {
@@ -794,6 +823,22 @@ namespace TidalResonance.Editor
             float resolution = Mathf.Min(1f, 1536f / Mathf.Max(cam.pixelWidth, cam.pixelHeight));
             int rw = Mathf.Max(1, Mathf.RoundToInt(cam.pixelWidth * resolution));
             int rh = Mathf.Max(1, Mathf.RoundToInt(cam.pixelHeight * resolution));
+            if (!overlay || overlay.width != rw || overlay.height != rh)
+            {
+                DestroyImmediate(overlay);
+                overlay = new RenderTexture(rw, rh, 0, RenderTextureFormat.ARGB32)
+                    { hideFlags = HideFlags.HideAndDontSave };
+            }
+            if (view == CloudFlowView)
+            {
+                BindClouds(VisibleBounds(cam), 0, 0);
+                material.SetVector("_FlowDisplay", new Vector4(rw, rh, cloudLayer, cloudArrows ? cloudSpeed : 0));
+                var previous = RenderTexture.active;
+                try { Graphics.Blit(Texture2D.blackTexture, overlay, material, 11); }
+                finally { RenderTexture.active = previous; }
+                DrawDebugOverlay(cam);
+                return;
+            }
             if (!dirty) TrackMotion();
             if (dirty) Scan();
             if (dirty || rebake || !surfaces || surfaces.width != rw || surfaces.height != rh ||
@@ -811,12 +856,6 @@ namespace TidalResonance.Editor
                 lastViewId = scene.GetInstanceID();
                 dirty = rebake = false;
             }
-            if (!overlay || overlay.width != rw || overlay.height != rh)
-            {
-                DestroyImmediate(overlay);
-                overlay = new RenderTexture(rw, rh, 0, RenderTextureFormat.ARGB32)
-                    { hideFlags = HideFlags.HideAndDontSave };
-            }
             material.SetTexture("_Receivers", surfaces);
             material.SetTexture("_Owners", owners);
             material.SetTexture("_Normals", normals);
@@ -833,6 +872,11 @@ namespace TidalResonance.Editor
                 DrawComposite(cam.targetTexture);
                 return;
             }
+            DrawDebugOverlay(cam);
+        }
+
+        private void DrawDebugOverlay(Camera cam)
+        {
             Handles.BeginGUI();
             try
             {
@@ -854,6 +898,13 @@ namespace TidalResonance.Editor
                 Graphics.Blit(overlay, target, material, 8);
             }
             finally { RenderTexture.active = previous; }
+        }
+
+        private void BindClouds(Rect bounds, float sunlight, float shafts)
+        {
+            material.SetVector("_RayBounds", new Vector4(bounds.x, bounds.y, bounds.width, bounds.height));
+            material.SetVector("_RayCloud", new Vector4(cloudCover, cloudTravel, sunlight, shafts));
+            material.SetFloat("_RaySoftness", raySoftness);
         }
 
         private void RenderOverlay(RenderTexture target, Rect bounds)
@@ -878,11 +929,9 @@ namespace TidalResonance.Editor
             bool solar = sunlight > 0 && cloudCover < 1 && (litView || view == 2 || view == 7);
             bool shafts = solar && litView && rayStrength > 0;
             bool scatter = litView && (density > 0 || (weather.enabled && cloudy.density > 0));
-            material.SetVector("_RayBounds", new Vector4(bounds.x, bounds.y, bounds.width, bounds.height));
-            material.SetVector("_RayCloud", new Vector4(cloudCover, cloudTravel, sunlight, shafts ? rayStrength : 0));
+            BindClouds(bounds, sunlight, shafts ? rayStrength : 0);
             material.SetFloat("_RayFogGain", fogBoost);
             material.SetFloat("_RayClear", clearScatter);
-            material.SetFloat("_RaySoftness", raySoftness);
             material.SetVector("_LayerHeights", new Vector4(LowerCloudHeight, FogHeight, 0, 0));
             material.SetVector("_Control", new Vector4(strength * direct, scatter ? density : 0, view, soften ? maxSoftness : 0));
             material.SetVector("_AirColor", AirColor);
