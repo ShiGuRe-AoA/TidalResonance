@@ -60,6 +60,7 @@ namespace TidalResonance.Editor
         private int cloudLayer;
         private bool cloudArrows = true;
         private float direction = 310, elevation = 32, strength = .62f, softness = .5f, fog = .48f;
+        [SerializeField] private float farStrength = .32f;
         private const float DefaultSoftDistance = 2f;
         [SerializeField] private float contactSoftness, softDistance = DefaultSoftDistance;
         private bool cloudRays;
@@ -277,7 +278,11 @@ namespace TidalResonance.Editor
             }
             if (cycling) DrawDaySettings();
             EditorGUILayout.LabelField("共用投影", EditorStyles.boldLabel);
-            strength = EditorGUILayout.Slider("投影强度", strength, 0, 1);
+            strength = EditorGUILayout.Slider(new GUIContent("接地端投影强度",
+                "沿用原投影强度作为明暗基准。悬空物体按离受影面的距离衰减。"), strength, 0, 1);
+            farStrength = Mathf.Min(strength, EditorGUILayout.Slider(new GUIContent("远端投影强度",
+                "不超过接地端强度，与柔化共用远端距离。两端同值可关闭衰减，关闭柔化后仍可衰减。"),
+                farStrength, 0, 1));
             cloudRays = EditorGUILayout.ToggleLeft("云隙光 · 隐形云层", cloudRays, EditorStyles.boldLabel);
             if (cloudRays)
             {
@@ -362,7 +367,7 @@ namespace TidalResonance.Editor
                 "达到远端距离后的柔化上限。两端都设为 0 可关闭柔化。"), far, 0, 1);
             contact = Mathf.Min(nearValue, far);
             distance = EditorGUILayout.Slider(new GUIContent("远端距离（世界单位）",
-                "沿光线从受影面量到遮挡物，包含离地高度。柔化从接地端线性增加，到此距离后保持上限。"),
+                "沿光线从受影面量到遮挡物，包含离地高度。柔化和投影强度线性过渡，到此距离后保持远端值。"),
                 distance, .1f, 20f);
         }
 
@@ -992,6 +997,9 @@ namespace TidalResonance.Editor
             material.SetFloat("_RayClear", clearScatter);
             material.SetVector("_LayerHeights", new Vector4(LowerCloudHeight, FogHeight, 0, 0));
             material.SetVector("_Control", new Vector4(strength * direct, scatter ? density : 0, view, soften ? maxSoftness : 0));
+            // The composite already applies contact strength to the lighting ramp.
+            material.SetVector("_ShadowStrength", new Vector4(strength,
+                strength > 0 ? Mathf.Clamp01(farStrength / strength) : 0, 0, 0));
             material.SetVector("_AirColor", AirColor);
             if (view == 0)
             {

@@ -371,7 +371,7 @@ namespace TidalResonance.Editor
             EditorGUILayout.LabelField("昼夜循环", EditorStyles.boldLabel);
             daySeconds = EditorGUILayout.IntSlider("每昼夜（秒）", daySeconds, 10, 600);
             EditorGUILayout.LabelField($"方位角 {CurrentDirection:0.#}°   高度角 {CurrentElevation:0.#}°   晴天直射倍率 {sky.direct:0.00}");
-            EditorGUILayout.LabelField($"晴天投影 {strength * sky.direct:0.00}   亮部染色 {lightTint * sky.direct:0.00}   预设对比度 {sky.contrast:0.00}");
+            EditorGUILayout.LabelField($"晴天投影 {strength * sky.direct:0.00} → {Mathf.Min(strength, farStrength) * sky.direct:0.00}   亮部染色 {lightTint * sky.direct:0.00}   预设对比度 {sky.contrast:0.00}");
         }
     }
 }

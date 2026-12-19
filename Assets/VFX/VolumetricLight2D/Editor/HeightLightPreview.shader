@@ -40,6 +40,19 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float3 _AmbientGain, _CloudGain;
             float4 _CloudFill; // overcast ambient, sky fill, clear and overcast far softness
             float4 _Penumbra; // clear/overcast contact softness, then far distances in world units
+            float2 _ShadowStrength; // contact strength, far/contact ratio
+
+            float ShadowProgress(float travel, float weather)
+            {
+                float distanceToCaster = travel * sqrt(1 + _Sun.z * _Sun.z);
+                return saturate(distanceToCaster / max(lerp(_Penumbra.z, _Penumbra.w, weather), .0001));
+            }
+
+            float ShadowVisibility(float visibility, float t)
+            {
+                if (_ShadowStrength.x <= 0) return 1;
+                return lerp(visibility, 1, t * (1 - _ShadowStrength.y));
+            }
             float _WeatherDifference;
             float ZoneWeight(float2 uv) { return tex2Dlod(_WeatherMap, float4(uv, 0, 0)).r; }
             float WeatherWeight(float2 uv) { return ZoneWeight(uv) * _WeatherDifference; }
@@ -353,10 +366,11 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 return value / weight;
             }
 
-            float Shadow(float2 uv, float2 start, float z, float3 ignored)
+            float Shadow(float2 uv, float2 start, float z, float3 ignored, float weather)
             {
                 if (_Control.w > 0) return tex2Dlod(_ShadowMask, float4(uv, 0, 0)).r;
-                return Visibility(start, z, 384, ignored).x;
+                float2 hit = Visibility(start, z, 384, ignored);
+                return ShadowVisibility(hit.x, ShadowProgress(hit.y, weather));
             }
 
             float4 frag(v2f_img input) : SV_Target
@@ -383,7 +397,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 // behind sprites, matching the HTML ground projection.
                 if (_Control.z == 7)
                 {
-                    float ground = Shadow(input.uv, uv, 0, 0);
+                    float ground = lerp(1, Shadow(input.uv, uv, 0, 0, overcast), _ShadowStrength.x);
                     if (daylight > 0) ground *= lerp(1, CloudTransmission(world, 0) * FogTransmission(world, 0), saturate(daylight));
                     return float4(ground.xxx, 1);
                 }
@@ -417,7 +431,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     shaft = daylight * _RayCloud.w * tex2Dlod(_ShaftLight, float4(input.uv, 0, 0)).r;
                 if (_Control.z == 3) return float4(airColor * (air + shaft), 1);
 
-                float visibility = transmission * Shadow(input.uv, baseUV, z, ShadowOwners(receiver.a, surface.a));
+                float visibility = transmission * Shadow(input.uv, baseUV, z, ShadowOwners(receiver.a, surface.a), overcast);
                 float facing = 1;
                 float3 L = normalize(float3(_Sun.xy, _Sun.z));
                 // Ground has no stored normal. Preserve its direct visibility
@@ -517,14 +531,12 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float2 start = _Viewport.xy + _Viewport.zw * input.uv - float2(0, receiver.g * _Field.y);
                 float surface = receiver.a == 0 ? 0 : tex2Dlod(_Normals, float4(input.uv, 0, 0)).a;
                 float2 hit = Visibility(start, receiver.r, 384, ShadowOwners(receiver.a, surface));
-                float distanceToCaster = hit.y * sqrt(1 + _Sun.z * _Sun.z);
                 float weather = WeatherWeight(input.uv);
                 float contact = lerp(_Penumbra.x, _Penumbra.y, weather);
                 float farSoftness = lerp(_CloudFill.z, _CloudFill.w, weather);
-                float farDistance = lerp(_Penumbra.z, _Penumbra.w, weather);
-                float t = saturate(distanceToCaster / max(farDistance, .0001));
+                float t = ShadowProgress(hit.y, weather);
                 float radius = MaxRadius * lerp(contact, farSoftness, t);
-                return float4(hit.x, hit.x < 1 ? radius : 0, receiver.a, hit.x < 1 ? 1 : 0);
+                return float4(ShadowVisibility(hit.x, t), hit.x < 1 ? radius : 0, receiver.a, hit.x < 1 ? 1 : 0);
             }
             ENDCG
         }
