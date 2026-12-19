@@ -46,7 +46,8 @@ namespace TidalResonance.Editor
                 EditorGUILayout.LabelField("等待 Scene 渲染和 GPU 时间戳…");
                 return;
             }
-            EditorGUILayout.LabelField($"{gpu.width} × {gpu.height}  ·  分层{(hierarchicalShadows ? "开" : "关")}  ·  最近 {gpu.count} 次的中位帧",
+            string layers = !hierarchicalShadows ? "关闭" : hierarchicalAir && gpu.air ? "地表和散射" : "仅地表";
+            EditorGUILayout.LabelField($"{gpu.width} × {gpu.height}  ·  分层{layers}  ·  最近 {gpu.count} 次的中位帧",
                 EditorStyles.miniLabel);
             var ms = frame.ms;
             void Row(string label, int index, bool active = true)

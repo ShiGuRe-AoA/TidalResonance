@@ -96,8 +96,10 @@ namespace TidalResonance.Editor
         private static readonly GUIContent QualityLabel = new GUIContent("预览精度",
             "精细使用原始精度。均衡在大视口半分辨率采样散射。性能进一步降低地面精度。表面和法线保持全分辨率。");
         private int quality = 1;
-        [SerializeField] private bool hierarchicalShadows;
+        [SerializeField] private bool hierarchicalShadows = true;
+        [SerializeField] private bool hierarchicalAir = true;
         private const string HeightSkipKeyword = "TR_HEIGHT_SKIP";
+        private const string AirSkipKeyword = "TR_AIR_SKIP";
         private float lastDirection, lastElevation;
         private bool showTimings;
         private double scanMs, bakeMs, fieldMs, surfaceMs, uploadMs, submitMs;
@@ -303,7 +305,10 @@ namespace TidalResonance.Editor
         {
             EditorGUILayout.LabelField("高度场与建筑", EditorStyles.boldLabel);
             hierarchicalShadows = EditorGUILayout.ToggleLeft(new GUIContent("分层加速地表阴影",
-                "用 4×4 和 16×16 最大高度跳过空区。仅影响地表投影，密集场景可能更慢。"), hierarchicalShadows);
+                "用 4×4 和 16×16 最大高度跳过空区。密集场景可能更慢。"), hierarchicalShadows);
+            using (new EditorGUI.DisabledScope(!hierarchicalShadows))
+                hierarchicalAir = EditorGUILayout.ToggleLeft(new GUIContent("空气散射复用分层高度场",
+                    "保留原有采样位置与树冠透光计算。关闭可单独对比散射耗时，不影响丁达尔光束。"), hierarchicalAir);
             EditorGUI.BeginChangeCheck();
             quality = EditorGUILayout.Popup(QualityLabel, quality, QualityLabels);
             heightScale = EditorGUILayout.Slider("全局高度倍率", heightScale, .4f, 1.6f);
@@ -1016,7 +1021,8 @@ namespace TidalResonance.Editor
                     gpu.Begin(target, soften, scatter, shafts);
                 // Field tiles are 64 texels wide. Both reductions cover whole blocks,
                 // including any moving casters, without padding or temporal caching.
-                if (hierarchicalShadows && (view == 0 || view == 2 || view == 7))
+                bool skipAir = hierarchicalShadows && hierarchicalAir && scatter;
+                if (hierarchicalShadows && (view == 0 || view == 2 || view == 7 || skipAir))
                 {
                     level4 = HeightLevel(width / 4, height / 4);
                     level16 = HeightLevel(width / 16, height / 16);
@@ -1029,6 +1035,7 @@ namespace TidalResonance.Editor
                     material.SetTexture("_Top4", level4);
                     material.SetTexture("_Top16", level16);
                     material.EnableKeyword(HeightSkipKeyword);
+                    if (skipAir) material.EnableKeyword(AirSkipKeyword);
                 }
                 gpu.Mark(1);
                 if (soften)
@@ -1119,6 +1126,7 @@ namespace TidalResonance.Editor
                 if (level4)
                 {
                     material.DisableKeyword(HeightSkipKeyword);
+                    material.DisableKeyword(AirSkipKeyword);
                     material.SetTexture("_Top4", null);
                     material.SetTexture("_Top16", null);
                     RenderTexture.ReleaseTemporary(level4);

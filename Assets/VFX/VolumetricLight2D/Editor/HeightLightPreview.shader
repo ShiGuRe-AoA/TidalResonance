@@ -71,7 +71,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 return float3(id, attached ? -id : id, abs(id) + .5);
             }
 
-            #if defined(TR_HEIGHT_SKIP)
+            #if defined(TR_HEIGHT_SKIP) || defined(TR_AIR_SKIP)
             sampler2D _Top4, _Top16;
             float4 _GridSize; // source dimensions and inverse dimensions
 
@@ -80,8 +80,11 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             bool ClearBatch(sampler2D tops, float block, float2 first, float2 last, float ray)
             {
                 float2 size = _GridSize.xy / block;
-                float2 a = (floor(first * size) + .5) / size;
-                float2 b = (floor(last * size) + .5) / size;
+                // Include either neighbour when a point sample rounds onto a
+                // tile boundary. The batch has a full texel of spare span.
+                float2 pad = .01 * _GridSize.zw;
+                float2 a = (floor((min(first, last) - pad) * size) + .5) / size;
+                float2 b = (floor((max(first, last) + pad) * size) + .5) / size;
                 float h = max(tex2Dlod(tops, float4(a, 0, 0)).r, tex2Dlod(tops, float4(b, 0, 0)).r);
                 h = max(h, tex2Dlod(tops, float4(a.x, b.y, 0, 0)).r);
                 h = max(h, tex2Dlod(tops, float4(b.x, a.y, 0, 0)).r);
@@ -106,7 +109,13 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float2 hit = float2(1, 0);
                 float2 foliage = 0; // total coverage, coverage-weighted distance
                 int s = 0;
-                #if defined(TR_HEIGHT_SKIP)
+                #if defined(TR_HEIGHT_SKIP) || defined(TR_AIR_SKIP)
+                #if defined(TR_AIR_SKIP)
+                const bool skipBlocks = true;
+                #else
+                // Keep the main pass's single-sample reconstruction fallback unchanged.
+                bool skipBlocks = budget == 384;
+                #endif
                 // At grazing angles the step budget can stretch the stride.
                 // Count original sample intervals, keeping a one-texel margin.
                 float cellsPerStep = max(abs(_Sun.x), abs(_Sun.y)) * stride / _Field.w;
@@ -114,7 +123,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 int fine = 1 + (int)(3 / max(1.0, cellsPerStep));
                 [loop] while (s < steps)
                 {
-                    if (budget == 384)
+                    if (skipBlocks)
                     {
                         float d = (s + .5) * stride;
                         float2 first = start + delta * d;
@@ -132,7 +141,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                             continue;
                         }
                     }
-                    int end = budget == 384 ? min(s + 4, steps) : steps;
+                    int end = skipBlocks ? min(s + 4, steps) : steps;
                 #else
                     int end = steps;
                 #endif
@@ -157,7 +166,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     // Static and moving masks cover the same step. Count it once.
                     foliage += blocked.y * float2(1, dist);
                 }
-                #if defined(TR_HEIGHT_SKIP)
+                #if defined(TR_HEIGHT_SKIP) || defined(TR_AIR_SKIP)
                 }
                 #endif
                 if (foliage.x > 0)
@@ -539,6 +548,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #pragma target 3.5
             #pragma vertex vert_img
             #pragma fragment sampleAir
+            #pragma multi_compile_local_fragment _ TR_AIR_SKIP
 
             // A 4x4 Bayer permutation gives 16 distinct offsets per stratum.
             // The phase is deterministic so a still Scene view never flickers.
@@ -556,7 +566,11 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float2 baseUV = _Viewport.xy + _Viewport.zw * input.uv - float2(0, receiver.g * _Field.y);
                 float phase = AirPhase((uint2)input.pos.xy);
                 float sunlit = 0;
+                #if defined(TR_AIR_SKIP)
+                [loop]
+                #else
                 [unroll]
+                #endif
                 for (int n = 0; n < 4; ++n)
                 {
                     sunlit += .25 * AirSample(baseUV, receiver.r, (n + phase) * .25);
