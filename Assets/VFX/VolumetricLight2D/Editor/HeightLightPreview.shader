@@ -247,7 +247,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float4 _RayBounds, _RayCloud; // world bounds; cover, travel, daylight, shaft strength
             float2 _CloudScale; // size multiplier, lateral sampling radius in world units
             float4 _CloudProjection; // xy: slope between layers, zw: slope below the low clouds
-            float _RayFogGain, _RayClear, _RaySoftness, _FogExtinction;
+            float _RayFogGain, _RayClear, _RaySoftness, _ShaftFootSoftness, _FogExtinction;
             float4 _RayFogBounds;
             float2 _LayerHeights; // lower cloud, fog ceiling
 
@@ -265,25 +265,35 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                             lerp(CloudHash(i + float2(0,1)), CloudHash(i + 1), t.x), t.y);
             }
 
-            float LayerDepth(float2 p)
+            float LayerDensity(float2 p)
             {
                 float2 q = float2(.8 * p.x - .6 * p.y, .6 * p.x + .8 * p.y);
                 float density = .60 * CloudNoise(p) + .28 * CloudNoise(q * 2.37 + 8)
                               + .12 * CloudNoise(p * 5.13 + 3);
-                float width = lerp(.045, .205, _RaySoftness);
-                return smoothstep(-width, width, density + 1.42 * _RayCloud.x - 1.21);
+                return density + 1.42 * _RayCloud.x - 1.21;
+            }
+
+            float2 CloudDepths(float2 density, float softness)
+            {
+                float width = lerp(.045, .205, softness);
+                return smoothstep(-width, width, density);
+            }
+
+            float GroundWeight(float h)
+            {
+                return saturate(1 - h / _LayerHeights.x);
             }
 
             static const float2 HighWind = float2(.68, .11);
             static const float2 LowWind = float2(1.48, -.33);
 
-            float2 CloudDepths(float2 upper, float2 lower)
+            float2 CloudDensities(float2 upper, float2 lower)
             {
                 upper -= _RayCloud.y * HighWind;
                 lower -= _RayCloud.y * LowWind;
                 // Scale after wind displacement to keep velocity in world units.
-                return float2(LayerDepth(upper / (8 * _CloudScale.x) + float2(17.2, 6.4)),
-                              LayerDepth(lower / (4.6 * _CloudScale.x) + float2(3.7, 23.1)));
+                return float2(LayerDensity(upper / (8 * _CloudScale.x) + float2(17.2, 6.4)),
+                              LayerDensity(lower / (4.6 * _CloudScale.x) + float2(3.7, 23.1)));
             }
 
             float CloudTransmission(float2 world, float z)
@@ -294,7 +304,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 // changing the shaft angle causes zero displacement.
                 float2 lower = world + _CloudProjection.zw * (_LayerHeights.x - z);
                 float2 upper = lower + _CloudProjection.xy * 4;
-                float2 depths = CloudDepths(upper, lower);
+                float2 depths = CloudDepths(CloudDensities(upper, lower), lerp(_RaySoftness, _ShaftFootSoftness, GroundWeight(z)));
                 if (z >= _LayerHeights.x + 4) depths.x = 0;
                 if (z >= _LayerHeights.x) depths.y = 0;
                 return exp(-3.6 * (depths.x + depths.y));
@@ -837,24 +847,23 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #pragma fragment cloudShafts
             sampler2D _Openings;
             float4 _OpeningBounds;
-            float _ShaftFootSoftness;
-
-            float OpeningAt(float2 uv)
+            float OpeningAt(float2 uv, float weight)
             {
-                return tex2Dlod(_Openings, float4(uv, 0, 0)).r;
+                float2 profile = tex2Dlod(_Openings, float4(uv, 0, 0)).rg;
+                return lerp(profile.x, profile.y, weight);
             }
 
             // A wide clearing gets soft skylight. Narrow gaps get a directional
             // highlight only where the sky is more open than on either side.
-            float BeamOpening(float2 uv, float2 side, float diffusion)
+            float BeamOpening(float2 uv, float2 side, float weight)
             {
-                float center = OpeningAt(uv);
-                float adjacent = .5 * (OpeningAt(uv - side) + OpeningAt(uv + side));
+                float center = OpeningAt(uv, weight);
+                float adjacent = .5 * (OpeningAt(uv - side, weight) + OpeningAt(uv + side, weight));
                 float focused = .18 * center + 2.4 * max(0, center - adjacent);
                 // Fade the narrow highlight into a dim, broad 1:2:1 filter.
                 // Reuse the side samples so the softened foot costs no extra taps.
                 float diffuse = .09 * (center + adjacent);
-                return lerp(focused, diffuse, diffusion);
+                return lerp(focused, diffuse, lerp(_RaySoftness, _ShaftFootSoftness, weight));
             }
 
             float4 cloudShafts(v2f_img input) : SV_Target
@@ -886,11 +895,11 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     float effectiveLength = extinction < .0001 ? dz : (1 - stepT) / extinction;
                     float scatter = clear + mist * _RayFogGain / _LayerHeights.y;
                     float2 center = (p - _CloudProjection.zw * h - _OpeningBounds.xy) / _OpeningBounds.zw;
-                    float diffusion = _ShaftFootSoftness * (1 - smoothstep(.10, .78, h / _LayerHeights.x));
-                    float aperture = .25 * (BeamOpening(center - 1.5 * quarter, side, diffusion)
-                                          + BeamOpening(center - .5 * quarter, side, diffusion)
-                                          + BeamOpening(center + .5 * quarter, side, diffusion)
-                                          + BeamOpening(center + 1.5 * quarter, side, diffusion));
+                    float weight = GroundWeight(h);
+                    float aperture = .25 * (BeamOpening(center - 1.5 * quarter, side, weight)
+                                          + BeamOpening(center - .5 * quarter, side, weight)
+                                          + BeamOpening(center + .5 * quarter, side, weight)
+                                          + BeamOpening(center + 1.5 * quarter, side, weight));
                     float incoming = aperture * FogTransmission(p, h);
                     if (scatter * incoming > 0)
                     {
@@ -929,7 +938,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float4 cloudFlow(v2f_img input) : SV_Target
             {
                 float2 world = _RayBounds.xy + input.uv * _RayBounds.zw;
-                float2 depth = CloudDepths(world, world);
+                float2 depth = CloudDepths(CloudDensities(world, world), _RaySoftness);
                 if (_FlowDisplay.z == 1) depth.y = 0;
                 if (_FlowDisplay.z == 2) depth.x = 0;
                 float3 high = float3(.08, .72, .95);
@@ -972,7 +981,13 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float4 projectedOpenings(v2f_img input) : SV_Target
             {
                 float2 world = _OpeningBounds.xy + input.uv * _OpeningBounds.zw;
-                return CloudTransmission(world, 0);
+                if (_RayCloud.x <= 0) return 1;
+                if (_RayCloud.x >= 1) return 0;
+                float2 lower = world + _CloudProjection.zw * _LayerHeights.x;
+                float2 density = CloudDensities(lower + _CloudProjection.xy * 4, lower);
+                float2 cloud = CloudDepths(density, _RaySoftness);
+                float2 ground = CloudDepths(density, _ShaftFootSoftness);
+                return float4(exp(-3.6 * float2(cloud.x + cloud.y, ground.x + ground.y)), 0, 1);
             }
             ENDCG
         }

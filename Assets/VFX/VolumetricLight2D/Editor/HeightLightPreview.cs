@@ -67,7 +67,9 @@ namespace TidalResonance.Editor
         private float cloudCover = .46f, cloudSpeed = .32f, cloudTravel, rayStrength = 1.35f;
         private float cloudScale = 2f;
         private float BeamSampleRadius => 1.25f * cloudScale;
-        private float raySoftness = .5f, clearScatter = .12f, fogBoost = 1.45f;
+        [SerializeField] private float raySoftness = .25f, groundRaySoftness = .75f;
+        private float ShaftFootSoftness => Mathf.Max(raySoftness, groundRaySoftness);
+        private float clearScatter = .12f, fogBoost = 1.45f;
         private const float LowerCloudHeight = 8f, FogHeight = 4f;
         private float fogExtinction = .55f;
         private float ambient = .35f, skyFill = .15f;
@@ -304,8 +306,10 @@ namespace TidalResonance.Editor
             cloudScale = EditorGUILayout.Slider(new GUIContent("云团大小（倍）", "1 为原始大小。放大两层云和光束的横向采样范围，使透光缝隙更宽、更疏，云速不变。"),
                 cloudScale, .5f, 4f);
             cloudSpeed = EditorGUILayout.Slider("云速（世界单位/秒）", cloudSpeed, -2, 2);
-            raySoftness = EditorGUILayout.Slider(new GUIContent("光束柔化", "调整两层云的透光边缘，地面光斑和空中光束同步变化。"),
+            raySoftness = EditorGUILayout.Slider(new GUIContent("近云端光束柔化", "低云出口的最小柔化，控制云缝边缘。"),
                 raySoftness, 0, 1);
+            groundRaySoftness = Mathf.Max(raySoftness, EditorGUILayout.Slider(new GUIContent("近地端光束柔化",
+                "地面光斑的最大柔化。光束随高度降低逐渐变柔，两端相同可关闭渐变。"), ShaftFootSoftness, 0, 1));
         }
 
         private void DrawStructureControls()
@@ -950,6 +954,7 @@ namespace TidalResonance.Editor
             material.SetVector("_RayCloud", new Vector4(cloudCover, cloudTravel, sunlight, shafts));
             material.SetVector("_CloudScale", new Vector4(cloudScale, BeamSampleRadius, 0, 0));
             material.SetFloat("_RaySoftness", raySoftness);
+            material.SetFloat("_ShaftFootSoftness", ShaftFootSoftness);
         }
 
         private static RenderTexture HeightLevel(int w, int h)
@@ -992,7 +997,6 @@ namespace TidalResonance.Editor
             Vector2 layerSlope = cycling ? Vector2.zero : sunSlope;
             Vector2 shaftSlope = cycling ? DayShaftSlope : sunSlope;
             material.SetVector("_CloudProjection", new Vector4(layerSlope.x, layerSlope.y, shaftSlope.x, shaftSlope.y));
-            material.SetFloat("_ShaftFootSoftness", ShaftFootSoftness);
             material.SetFloat("_RayFogGain", fogBoost);
             material.SetFloat("_RayClear", clearScatter);
             material.SetVector("_LayerHeights", new Vector4(LowerCloudHeight, FogHeight, 0, 0));
@@ -1120,8 +1124,12 @@ namespace TidalResonance.Editor
                     float texels = Mathf.Clamp(.5f * target.width / bounds.width, 8, 32);
                     origin = new Vector2(Mathf.Floor(origin.x * texels), Mathf.Floor(origin.y * texels)) / texels;
                     Vector2 size = end - origin;
+                    // Store both edge profiles from the same cloud noise samples.
+                    var openingFormat = UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8_UNorm;
+                    if (!SystemInfo.IsFormatSupported(openingFormat, UnityEngine.Experimental.Rendering.FormatUsage.Render))
+                        openingFormat = UnityEngine.Experimental.Rendering.GraphicsFormat.R8G8B8A8_UNorm;
                     openings = RenderTexture.GetTemporary(Mathf.Clamp(Mathf.CeilToInt(size.x * texels), 1, 2048),
-                        Mathf.Clamp(Mathf.CeilToInt(size.y * texels), 1, 2048), 0, RenderTextureFormat.R8, RenderTextureReadWrite.Linear);
+                        Mathf.Clamp(Mathf.CeilToInt(size.y * texels), 1, 2048), 0, openingFormat);
                     openings.filterMode = FilterMode.Bilinear;
                     openings.wrapMode = TextureWrapMode.Clamp;
                     material.SetVector("_OpeningBounds", new Vector4(origin.x, origin.y,
