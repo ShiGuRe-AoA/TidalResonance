@@ -37,10 +37,10 @@ namespace TidalResonance.VFX
 
         internal float Power(float hour)
         {
-            var curve = profile ? profile.brightness : brightness;
-            float factor = FollowClock && curve != null && curve.length > 0
-                ? curve.Evaluate(Mathf.Repeat(hour, 24)) : 1;
-            return Mathf.Max(0, profile ? profile.intensity : intensity) * Mathf.Max(0, factor);
+            if (profile) return profile.Power(hour);
+            float factor = followClock && brightness != null && brightness.length > 0
+                ? brightness.Evaluate(Mathf.Repeat(hour, 24)) : 1;
+            return Mathf.Max(0, intensity) * Mathf.Max(0, factor);
         }
 
         private void OnEnable()

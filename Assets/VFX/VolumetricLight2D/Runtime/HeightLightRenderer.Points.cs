@@ -17,6 +17,16 @@ namespace TidalResonance.VFX
         private RenderTexture pointFog;
         internal float? clockHour;
 
+        // Only the Scene preview renderer supplies a draft. Camera renderers use the scene bindings.
+        internal System.Func<HeightPointLight, HeightPointLightProfile> pointPreview;
+        internal bool debugPointShadows;
+
+        private float PointPower(HeightPointLight lamp)
+        {
+            var draft = pointPreview?.Invoke(lamp);
+            return draft ? draft.Power(clockHour ?? hour) : lamp.Power(clockHour ?? hour);
+        }
+
         private void CollectPoints(Rect visible)
         {
             bool changed = pointRevision != HeightPointLight.Revision;
@@ -38,7 +48,7 @@ namespace TidalResonance.VFX
                 }
                 var go = lamp.gameObject;
                 if (view != 0 || (coverage.cullingMask & (1 << go.layer)) == 0 ||
-                    coverage.hidden?.Invoke(go) == true || lamp.Power(clockHour ?? hour) <= 0 ||
+                    coverage.hidden?.Invoke(go) == true || PointPower(lamp) <= 0 ||
                     (lamp.emitter && !lamp.emitter.gameObject.activeInHierarchy) ||
                     (lamp.Fixture && coverage.Excluded(lamp.Fixture))) continue;
 
@@ -81,12 +91,14 @@ namespace TidalResonance.VFX
             foreach (var lamp in points)
             {
                 Vector2 center = lamp.Center, span = ProjectedSpan(lamp);
-                var profile = lamp.profile;
+                var draft = pointPreview?.Invoke(lamp);
+                var profile = draft ? draft : lamp.profile;
+                pointProperties.SetFloat("_PointDebug", debugPointShadows && draft ? 1 : 0);
                 float strength = profile ? profile.contactStrength : lamp.shadowStrength;
                 bool soft = profile && profile.soften && profile.farSoftness > 0 && strength > 0;
-                var rgb = lamp.LightColor;
+                var rgb = profile ? profile.color : lamp.color;
                 if (QualitySettings.activeColorSpace == ColorSpace.Linear) rgb = rgb.linear;
-                rgb *= lamp.Power(clockHour ?? hour);
+                rgb *= PointPower(lamp);
                 int owner = 0;
                 if (lamp.Fixture) fixtures.TryGetValue(lamp.Fixture, out owner);
                 pointProperties.SetTexture("_PointField", heights);

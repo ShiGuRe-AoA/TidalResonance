@@ -395,6 +395,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float4 _PointShadow; // far strength, transition distance, contact and far softness
             float4 _PointWindow; // lower corner and size in camera UV
             float4 _PointFilter; // mask texel XY, source radius in pixels
+            float _PointDebug;
             sampler2D _TRPointMask, _TRPointHorizontal;
 
             struct PointVertexData
@@ -506,9 +507,12 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float facing = saturate(dot(normal, delta) * rsqrt(max(.000001, distance2)));
                 float2 start = _Viewport.xy + uv * _Viewport.zw - float2(0, receiver.g * _Field.y);
                 float2 local = (uv - _PointWindow.xy) / _PointWindow.zw;
-                float visibility = soft
-                    ? FilterPenumbra(_TRPointHorizontal, local, float2(0,_PointFilter.y), _PointShadow.w).r
-                    : PointVisibility(start, receiver.r, delta, ShadowOwners(receiver.a, surface.a)).x;
+                float2 shadow = soft
+                    ? FilterPenumbra(_TRPointHorizontal, local, float2(0,_PointFilter.y), _PointShadow.w).rg
+                    : PointVisibility(start, receiver.r, delta, ShadowOwners(receiver.a, surface.a));
+                float visibility = shadow.x;
+                if (_PointDebug > 0)
+                    return float4(1 - visibility, 0, soft ? shadow.y / MaxRadius : 0, 0) * step(.00001, range);
                 float falloff = range * range / (1 + 2 * (1 - range));
                 float mist = LocalMist(foot);
                 float along = (mist + 2 * LocalMist(foot + .5 * delta.xy) + LocalMist(_PointLight.xy)) * .25;

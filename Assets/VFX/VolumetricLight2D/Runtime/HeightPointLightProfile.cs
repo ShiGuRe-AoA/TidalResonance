@@ -22,6 +22,13 @@ namespace TidalResonance.VFX
         [Range(0, 1), InspectorName("接地端柔化")] public float contactSoftness = .05f;
         [Range(0, 1), InspectorName("最远端柔化")] public float farSoftness = .6f;
 
+        internal float Power(float hour)
+        {
+            float factor = followClock && brightness != null && brightness.length > 0
+                ? brightness.Evaluate(Mathf.Repeat(hour, 24)) : 1;
+            return Mathf.Max(0, intensity) * Mathf.Max(0, factor);
+        }
+
         private void OnValidate()
         {
             farStrength = Mathf.Min(farStrength, contactStrength);

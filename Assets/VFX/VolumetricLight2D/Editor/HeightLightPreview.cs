@@ -44,6 +44,43 @@ namespace TidalResonance.Editor
             window.Show();
         }
 
+        internal bool PointPreviewReady => enabledPreview && lighting != null && lighting.view == 0;
+        internal float PreviewHour => lighting.hour;
+        internal HeightLightRenderer PreviewRenderer => lighting;
+
+        internal static HeightLightPreview OpenForPoints()
+        {
+            bool existing = HasOpenInstances<HeightLightPreview>();
+            var window = GetWindow<HeightLightPreview>("光影预览", false);
+            if (!existing)
+            {
+                window.settings.cycling = true;
+                window.Seek(0);
+            }
+            window.minSize = new Vector2(380, 535);
+            window.enabledPreview = true;
+            window.lighting.view = 0;
+            window.Repaint();
+            SceneView.RepaintAll();
+            return window;
+        }
+
+        internal void DrawPointClock()
+        {
+            if (!settings.cycling)
+            {
+                if (GUILayout.Button("启用光影预览的昼夜循环"))
+                {
+                    settings.cycling = true;
+                    Seek(lighting.hour);
+                    Repaint();
+                }
+                return;
+            }
+            DrawClock();
+            if (GUI.changed) Repaint();
+        }
+
         private void OnEnable()
         {
             PreviewMapCoverage.Acquire();
