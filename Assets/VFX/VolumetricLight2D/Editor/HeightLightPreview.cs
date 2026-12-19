@@ -64,6 +64,7 @@ namespace TidalResonance.Editor
         private const float DefaultSoftDistance = 2f;
         [SerializeField] private float contactSoftness, softDistance = DefaultSoftDistance;
         private bool cloudRays;
+        [SerializeField] private bool prefilterShafts = true;
         private float cloudCover = .46f, cloudSpeed = .32f, cloudTravel, rayStrength = 1.35f;
         private float cloudScale = 2f;
         private float BeamSampleRadius => 1.25f * cloudScale;
@@ -290,6 +291,8 @@ namespace TidalResonance.Editor
             {
                 DrawCloudControls();
                 rayStrength = EditorGUILayout.Slider("光束强度", rayStrength, 0, 10);
+                prefilterShafts = EditorGUILayout.ToggleLeft(new GUIContent("沿光束方向预过滤",
+                    "按光束采样间距平滑云缝透光图，减少早晚的重复条纹。关闭可对比原效果。"), prefilterShafts);
                 if (cycling) DrawShaftVisibility();
                 clearScatter = EditorGUILayout.Slider("无雾光束底强度", clearScatter, 0, .3f);
                 fogExtinction = EditorGUILayout.Slider("雾层消光", fogExtinction, 0, 2);
@@ -1037,6 +1040,7 @@ namespace TidalResonance.Editor
             }
             var old = RenderTexture.active;
             RenderTexture mask = null, air = null, temp = null, localFog = null, shaftLight = null, openings = null;
+            RenderTexture filteredOpenings = null;
             RenderTexture level4 = null, level16 = null;
             void Filter(RenderTexture source, int pass)
             {
@@ -1138,7 +1142,14 @@ namespace TidalResonance.Editor
                     material.SetVector("_OpeningBounds", new Vector4(origin.x, origin.y,
                         Mathf.Max(size.x, openings.width / texels), Mathf.Max(size.y, openings.height / texels)));
                     Graphics.Blit(Texture2D.blackTexture, openings, material, 13);
-                    material.SetTexture("_Openings", openings);
+                    if (prefilterShafts)
+                    {
+                        filteredOpenings = RenderTexture.GetTemporary(openings.descriptor);
+                        filteredOpenings.filterMode = FilterMode.Bilinear;
+                        filteredOpenings.wrapMode = TextureWrapMode.Clamp;
+                        Graphics.Blit(openings, filteredOpenings, material, 15);
+                    }
+                    material.SetTexture("_Openings", filteredOpenings ? filteredOpenings : openings);
                     gpu.Mark(6);
                     int scale = quality == 0 ? 2 : quality == 1 ? 3 : 4;
                     shaftLight = RenderTexture.GetTemporary((target.width + scale - 1) / scale,
@@ -1171,6 +1182,7 @@ namespace TidalResonance.Editor
                     material.SetTexture("_Openings", null);
                     RenderTexture.ReleaseTemporary(openings);
                 }
+                if (filteredOpenings) RenderTexture.ReleaseTemporary(filteredOpenings);
                 if (shaftLight)
                 {
                     material.SetTexture("_ShaftLight", null);

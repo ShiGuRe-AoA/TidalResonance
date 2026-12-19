@@ -252,6 +252,13 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float4 _RayFogBounds;
             float2 _LayerHeights; // lower cloud, fog ceiling
 
+            // Eight height intervals, each with four evenly spaced aperture samples.
+            static const int ShaftLayers = 8;
+            float2 ShaftStep(float span, float2 size)
+            {
+                return (_CloudProjection.zw + float2(0, 1)) * (span / (4 * ShaftLayers)) / size;
+            }
+
             float CloudHash(float2 p)
             {
                 float3 q = frac(p.xyx * float3(.1031, .1030, .0973));
@@ -878,15 +885,15 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 if (span <= 0) return 0;
                 float2 world = _RayBounds.xy + uv * _RayBounds.zw;
                 float2 fieldUV = _Viewport.xy + uv * _Viewport.zw;
-                float dz = span / 8;
+                float dz = span / ShaftLayers;
                 float2 axis = _CloudProjection.zw + float2(0, 1);
                 float2 side = float2(axis.y, -axis.x) / max(length(axis), .001);
                 side *= _CloudScale.y / _OpeningBounds.zw;
                 // Resolve narrow gaps between the eight more expensive geometry taps.
-                float2 quarter = .25 * dz * axis / _OpeningBounds.zw;
+                float2 quarter = ShaftStep(span, _OpeningBounds.zw);
                 float light = 0, transmittance = 1;
                 [loop]
-                for (int i = 0; i < 8; i++)
+                for (int i = 0; i < ShaftLayers; i++)
                 {
                     float h = _LayerHeights.x - (i + .5) * dz;
                     float dy = receiver.y + h - receiver.x;
@@ -1015,6 +1022,29 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     top = max(top, max(cell.r, cell.b));
                 }
                 return top;
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "PrefilterOpenings"
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment prefilterOpenings
+            float4 _OpeningBounds;
+            float4 prefilterOpenings(v2f_img input) : SV_Target
+            {
+                // Cover a full ground-level sample interval along the ray only.
+                // The same map serves elevated receivers with shorter intervals.
+                float2 stepUV = ShaftStep(_LayerHeights.x, _OpeningBounds.zw);
+                float2 sum = 0;
+                [unroll] for (int i = 0; i < 8; ++i)
+                {
+                    float2 uv = input.uv + ((i + .5) / 8 - .5) * stepUV;
+                    sum += tex2Dlod(_MainTex, float4(uv, 0, 0)).rg;
+                }
+                return float4(sum / 8, 0, 1);
             }
             ENDCG
         }
