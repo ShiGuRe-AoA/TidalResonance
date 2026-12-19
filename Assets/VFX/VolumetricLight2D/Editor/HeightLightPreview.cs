@@ -57,8 +57,10 @@ namespace TidalResonance.Editor
         private int view, width, height;
         private float direction = 310, elevation = 32, strength = .62f, softness = .5f, fog = .48f;
         private bool cloudRays;
-        private float cloudCover = .52f, cloudSpeed = .32f, cloudTravel, rayStrength = 1;
+        private float cloudCover = .46f, cloudSpeed = .32f, cloudTravel, rayStrength = 1;
         private float raySoftness = .5f, clearScatter = .055f, fogBoost = 1.45f;
+        private const float LowerCloudHeight = 8f, FogHeight = 4f;
+        private float fogExtinction = .55f;
         private float ambient = .35f, skyFill = .15f;
         private Color shadowColor = DefaultShadow, lightColor = DefaultLight;
         private Color globalColor = DefaultGlobal;
@@ -241,11 +243,12 @@ namespace TidalResonance.Editor
                 cloudCover = EditorGUILayout.Slider("云量", cloudCover, 0, 1);
                 cloudSpeed = EditorGUILayout.Slider("云速（世界单位/秒）", cloudSpeed, -2, 2);
                 rayStrength = EditorGUILayout.Slider("光束强度", rayStrength, 0, 2);
-                raySoftness = EditorGUILayout.Slider(new GUIContent("光束柔化", "沿光束宽度方向平滑亮暗边缘。0 为原始定向噪声。"),
+                raySoftness = EditorGUILayout.Slider(new GUIContent("光束柔化", "调整两层云的透光边缘，地面光斑和空中光束同步变化。"),
                     raySoftness, 0, 1);
                 clearScatter = EditorGUILayout.Slider("无雾光束底强度", clearScatter, 0, .3f);
+                fogExtinction = EditorGUILayout.Slider("雾层消光", fogExtinction, 0, 2);
                 fogBoost = EditorGUILayout.Slider("局部雾散射增益", fogBoost, 0, 6);
-                EditorGUILayout.HelpBox("云速设为 0 可冻结云层。在雾区预览中选择合成并保持模拟运行，观察光束随雾团明灭。", MessageType.Info);
+                EditorGUILayout.HelpBox("双层云差速移动，云速为 0 时同时冻结。雾区预览选合成，观察消光对地面、散射对空中的影响。", MessageType.Info);
             }
             EditorGUILayout.LabelField("晴天和阴天的光照参数及预设总览在「调色」页。", EditorStyles.miniLabel);
         }
@@ -871,13 +874,16 @@ namespace TidalResonance.Editor
             float density = CurrentDensity;
             float direct = cycling ? sky.direct : 1;
             float sunlight = cloudRays ? (1 - MoonWeight) * direct : 0;
-            bool shafts = sunlight > 0 && rayStrength > 0 && cloudCover > 0 && cloudCover < 1 && (view == 0 || view == 3);
-            bool scatter = shafts || ((density > 0 || (weather.enabled && cloudy.density > 0)) && (view == 0 || view == 3));
+            bool litView = view == 0 || view == 3;
+            bool solar = sunlight > 0 && cloudCover < 1 && (litView || view == 2 || view == 7);
+            bool shafts = solar && litView && rayStrength > 0;
+            bool scatter = litView && (density > 0 || (weather.enabled && cloudy.density > 0));
             material.SetVector("_RayBounds", new Vector4(bounds.x, bounds.y, bounds.width, bounds.height));
             material.SetVector("_RayCloud", new Vector4(cloudCover, cloudTravel, sunlight, shafts ? rayStrength : 0));
             material.SetFloat("_RayFogGain", fogBoost);
             material.SetFloat("_RayClear", clearScatter);
             material.SetFloat("_RaySoftness", raySoftness);
+            material.SetVector("_LayerHeights", new Vector4(LowerCloudHeight, FogHeight, 0, 0));
             material.SetVector("_Control", new Vector4(strength * direct, scatter ? density : 0, view, soften ? maxSoftness : 0));
             material.SetVector("_AirColor", AirColor);
             if (view == 0)
@@ -908,7 +914,7 @@ namespace TidalResonance.Editor
                 return rt;
             }
             var old = RenderTexture.active;
-            RenderTexture mask = null, air = null, temp = null, localFog = null;
+            RenderTexture mask = null, air = null, temp = null, localFog = null, shaftLight = null;
             void Filter(RenderTexture source, int pass)
             {
                 material.SetVector("_BlurAxis", new Vector4(1f / source.width, 0, 0, 0));
@@ -939,21 +945,48 @@ namespace TidalResonance.Editor
                     Filter(air, 5);
                     material.SetTexture("_AirMask", air);
                 }
-                var fogSource = shafts && fogBoost > 0 ? FogPreviewWindow.DensitySource(bounds) : null;
+                // Include both elevated view samples and off-screen fog between them and the sun.
+                Rect fogBounds = bounds;
+                Vector2 reach = new Vector2(Mathf.Sin(a), Mathf.Cos(a)) * (FogHeight / slope);
+                fogBounds.xMin += Mathf.Min(0, reach.x);
+                fogBounds.xMax += Mathf.Max(0, reach.x);
+                fogBounds.yMin += Mathf.Min(0, reach.y) - Mathf.Max(ceiling, FogHeight);
+                fogBounds.yMax += Mathf.Max(0, reach.y);
+                var fogSource = solar && (fogExtinction > 0 || (shafts && fogBoost > 0))
+                    ? FogPreviewWindow.DensitySource(fogBounds) : null;
+                material.SetVector("_RayFogBounds", new Vector4(fogBounds.x, fogBounds.y, fogBounds.width, fogBounds.height));
+                material.SetFloat("_FogExtinction", fogSource != null ? fogExtinction : 0);
                 if (fogSource != null)
                 {
-                    localFog = RenderTexture.GetTemporary((target.width + 1) / 2, (target.height + 1) / 2,
+                    int fw = Mathf.Clamp(Mathf.CeilToInt(.5f * target.width * fogBounds.width / bounds.width), 1, 2048);
+                    int fh = Mathf.Clamp(Mathf.CeilToInt(.5f * target.height * fogBounds.height / bounds.height), 1, 2048);
+                    localFog = RenderTexture.GetTemporary(fw, fh,
                         0, RenderTextureFormat.R8, RenderTextureReadWrite.Linear);
                     localFog.filterMode = FilterMode.Bilinear;
                     localFog.wrapMode = TextureWrapMode.Clamp;
-                    fogSource.DrawDensity(bounds, localFog);
+                    fogSource.DrawDensity(fogBounds, localFog);
                 }
                 material.SetTexture("_RayFog", localFog ? (Texture)localFog : Texture2D.blackTexture);
+                if (shafts)
+                {
+                    int scale = quality == 0 ? 2 : quality == 1 ? 3 : 4;
+                    shaftLight = RenderTexture.GetTemporary((target.width + scale - 1) / scale,
+                        (target.height + scale - 1) / scale, 0, RenderTextureFormat.RHalf, RenderTextureReadWrite.Linear);
+                    shaftLight.filterMode = FilterMode.Bilinear;
+                    shaftLight.wrapMode = TextureWrapMode.Clamp;
+                    Graphics.Blit(heights, shaftLight, material, 10);
+                    material.SetTexture("_ShaftLight", shaftLight);
+                }
                 Graphics.Blit(heights, target, material, 0);
             }
             finally
             {
                 RenderTexture.active = old;
+                if (shaftLight)
+                {
+                    material.SetTexture("_ShaftLight", null);
+                    RenderTexture.ReleaseTemporary(shaftLight);
+                }
                 if (localFog)
                 {
                     material.SetTexture("_RayFog", null);
