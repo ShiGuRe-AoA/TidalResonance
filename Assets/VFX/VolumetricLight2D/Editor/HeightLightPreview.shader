@@ -144,7 +144,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float3 _AirColor;
             sampler2D _RayFog;
             float4 _RayBounds, _RayCloud; // world bounds; cover, travel, daylight, shaft strength
-            float _RayFogGain;
+            float _RayFogGain, _RayClear;
 
             float CloudHash(float2 p)
             {
@@ -166,27 +166,30 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float2 p = world + _Sun.xy * (max(0, 8 - z) / _Sun.z);
                 p.x -= _RayCloud.y;
                 p = p / 6 + float2(17.2, 6.4);
-                float density = .68 * CloudNoise(p) + .32 * CloudNoise(2.37 * p + 8);
+                // Bend the edges of broad clearings without repeating the noise lattice.
+                p += .64 * (float2(CloudNoise(p * .73), CloudNoise(p * .73 + 31)) - .5);
+                float2 q = float2(.8 * p.x - .6 * p.y, .6 * p.x + .8 * p.y);
+                float density = .62 * CloudNoise(p) + .27 * CloudNoise(2.37 * q + 8)
+                              + .11 * CloudNoise(5.13 * p + 3);
                 return smoothstep(-.16, .16, 1.16 - 1.32 * _RayCloud.x - density);
             }
 
-            float ShaftProfile(float2 world)
+            float ShaftProfile(float2 world, float opening)
             {
                 // Use east-west travel and elevation for the visible shaft tilt.
                 // North-south travel still affects the cloud footprint on the map.
                 float2 axis = normalize(float2(_Sun.x, _Sun.z));
                 float2 across = float2(axis.y, -axis.x);
-                float u = dot(world, across) / 2.4;
-                float cell = floor(u);
-                float center = .34 + .32 * CloudHash(float2(cell, 7));
-                float d = frac(u) - center;
-                float2 anchor = world - across * (2.4 * d);
-                float light = .5 * CloudOpening(anchor, 0)
-                            + .25 * CloudOpening(anchor - axis, 0)
-                            + .25 * CloudOpening(anchor + axis, 0);
-                float radius = min(center, 1 - center) * (.23 + .77 * light);
-                float fine = .65 + .55 * CloudNoise(float2(u * 12, 4));
-                return light * fine * (1 - smoothstep(0, radius, abs(d)));
+                // Continuous bands in world space. Cloud motion changes their visible
+                // width, while the slowly varying longitudinal noise breaks up long runs.
+                float2 p = float2(dot(world, across), dot(world, axis));
+                float group = CloudNoise(p * float2(.24, .085) + 17.4);
+                float broad = CloudNoise(p * float2(.83, .12) + 5.2);
+                float detail = CloudNoise(p * float2(2.71, .18) + 11.6);
+                float bundle = smoothstep(.32, .72, group);
+                float strands = .68 * broad + .32 * detail;
+                float edge = lerp(.69, .38, opening);
+                return opening * bundle * smoothstep(edge, edge + .32, strands);
             }
             float3 _RampParams; // highlight tint, protect dark detail, surface contrast
 
@@ -261,9 +264,10 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float air = 0;
                 float density = lerp(_Control.y, _CloudLight.y, overcast);
                 float3 airColor = lerp(_AirColor, _CloudAir, overcast);
-                float transmission = 1;
+                float opening = 1;
                 if (daylight > 0)
-                    transmission = lerp(1, CloudOpening(world - float2(0, receiver.g), z), saturate(daylight));
+                    opening = CloudOpening(world - float2(0, receiver.g), z);
+                float transmission = lerp(1, opening, saturate(daylight));
                 float rays = daylight * _RayCloud.w * smoothstep(0, .25, _RayCloud.x);
                 if ((density > 0 || rays > 0) && (_Control.z == 0 || _Control.z == 3))
                 {
@@ -272,8 +276,10 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     if (rays > 0)
                     {
                         float fog = tex2Dlod(_RayFog, float4(input.uv, 0, 0)).r;
-                        float scatter = (.32 + density) * (1 + fog * _RayFogGain);
-                        air += path * rays * ShaftProfile(world) * scatter;
+                        // The moving fog contributes independently of the clear-air setting.
+                        float scatter = _RayClear + 1.5 * fog * _RayFogGain;
+                        float shaft = path * rays * ShaftProfile(world, opening) * scatter;
+                        air += 1.6 * (1 - exp(-shaft / 1.6));
                     }
                 }
                 if (_Control.z == 3) return float4(airColor * air, 1);

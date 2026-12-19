@@ -57,7 +57,8 @@ namespace TidalResonance.Editor
         private int view, width, height;
         private float direction = 310, elevation = 32, strength = .62f, softness = .5f, fog = .48f;
         private bool cloudRays;
-        private float cloudCover = .52f, cloudSpeed = .32f, cloudTravel, rayStrength = 1, fogBoost = 3;
+        private float cloudCover = .52f, cloudSpeed = .32f, cloudTravel, rayStrength = 1;
+        private float clearScatter = .055f, fogBoost = 1.45f;
         private float ambient = .35f, skyFill = .15f;
         private Color shadowColor = DefaultShadow, lightColor = DefaultLight;
         private Color globalColor = DefaultGlobal;
@@ -240,8 +241,9 @@ namespace TidalResonance.Editor
                 cloudCover = EditorGUILayout.Slider("云量", cloudCover, 0, 1);
                 cloudSpeed = EditorGUILayout.Slider("云速（世界单位/秒）", cloudSpeed, -2, 2);
                 rayStrength = EditorGUILayout.Slider("光束强度", rayStrength, 0, 2);
+                clearScatter = EditorGUILayout.Slider("无雾光束底强度", clearScatter, 0, .3f);
                 fogBoost = EditorGUILayout.Slider("局部雾散射增益", fogBoost, 0, 6);
-                EditorGUILayout.HelpBox("云速设为 0 可冻结云层。雾区预览处于合成模式时，局部雾浓度会增强光束。", MessageType.Info);
+                EditorGUILayout.HelpBox("云速设为 0 可冻结云层。在雾区预览中选择合成并保持模拟运行，观察光束随雾团明灭。", MessageType.Info);
             }
             EditorGUILayout.LabelField("晴天和阴天的光照参数及预设总览在「调色」页。", EditorStyles.miniLabel);
         }
@@ -872,6 +874,7 @@ namespace TidalResonance.Editor
             material.SetVector("_RayBounds", new Vector4(bounds.x, bounds.y, bounds.width, bounds.height));
             material.SetVector("_RayCloud", new Vector4(cloudCover, cloudTravel, sunlight, shafts ? rayStrength : 0));
             material.SetFloat("_RayFogGain", fogBoost);
+            material.SetFloat("_RayClear", clearScatter);
             material.SetVector("_Control", new Vector4(strength * direct, scatter ? density : 0, view, soften ? maxSoftness : 0));
             material.SetVector("_AirColor", AirColor);
             if (view == 0)
