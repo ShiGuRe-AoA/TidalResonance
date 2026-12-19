@@ -101,14 +101,19 @@ namespace TidalResonance.Editor
 
         private void TickDay()
         {
-            if (!cycling || !playing) return;
+            bool advanceDay = cycling && playing;
+            bool drift = cloudRays && cloudSpeed != 0 && (view == 0 || view == 2 || view == 3 || view == 7);
             double now = EditorApplication.timeSinceStartup;
             double elapsed = now - lastTick;
             if (elapsed < 1.0 / 30) return;
             lastTick = now;
-            if (!enabledPreview) return;
-            SetHour(hour + (float)(elapsed * 24 / daySeconds));
-            Repaint();
+            if (!enabledPreview || (!advanceDay && !drift)) return;
+            if (drift) cloudTravel += cloudSpeed * Mathf.Min((float)elapsed, .1f);
+            if (advanceDay)
+            {
+                SetHour(hour + (float)(elapsed * 24 / daySeconds));
+                Repaint();
+            }
             if (view != 4) SceneView.RepaintAll();
         }
 

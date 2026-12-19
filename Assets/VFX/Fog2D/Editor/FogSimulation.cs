@@ -114,6 +114,17 @@ namespace TidalResonance.Editor
             finally { RenderTexture.active = previous; }
         }
 
+        internal bool Covers(Rect viewport) => Ready && viewport.Overlaps(domain);
+
+        // Use the density debug pass so region falloff, history and coverage stay identical.
+        internal void DrawDensity(Rect viewport, RenderTexture target)
+        {
+            material.SetVector("_Viewport", Frame(viewport));
+            material.SetInt("_View", 1);
+            material.SetTexture("_Cloud", current);
+            Graphics.Blit(Texture2D.blackTexture, target, material, 1);
+        }
+
         internal void Composite(RenderTexture target, Rect viewport, int view)
         {
             if (!Ready || !target || (view == 0 && !viewport.Overlaps(domain))) return;

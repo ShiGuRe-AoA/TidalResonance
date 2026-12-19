@@ -8,6 +8,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
         _Owners ("Solid and canopy owners", 2D) = "black" {}
         _ShadowMask ("Filtered visibility", 2D) = "white" {}
         _AirMask ("Sunlit fraction of air", 2D) = "black" {}
+        _RayFog ("Local fog density", 2D) = "black" {}
         _LightRamp ("OKLab color and tone", 2D) = "white" {}
     }
     SubShader
@@ -141,6 +142,52 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float4 _CloudLight; // shade, scatter density, highlight tint, contrast
             float3 _CloudAir;
             float3 _AirColor;
+            sampler2D _RayFog;
+            float4 _RayBounds, _RayCloud; // world bounds; cover, travel, daylight, shaft strength
+            float _RayFogGain;
+
+            float CloudHash(float2 p)
+            {
+                float3 q = frac(p.xyx * float3(.1031, .1030, .0973));
+                q += dot(q, q.yzx + 33.33);
+                return frac((q.x + q.y) * q.z);
+            }
+
+            float CloudNoise(float2 p)
+            {
+                float2 i = floor(p), t = smoothstep(0, 1, frac(p));
+                return lerp(lerp(CloudHash(i), CloudHash(i + float2(1,0)), t.x),
+                            lerp(CloudHash(i + float2(0,1)), CloudHash(i + 1), t.x), t.y);
+            }
+
+            // Project onto an invisible plane above the map. Only the cloud field advects.
+            float CloudOpening(float2 world, float z)
+            {
+                float2 p = world + _Sun.xy * (max(0, 8 - z) / _Sun.z);
+                p.x -= _RayCloud.y;
+                p = p / 6 + float2(17.2, 6.4);
+                float density = .68 * CloudNoise(p) + .32 * CloudNoise(2.37 * p + 8);
+                return smoothstep(-.16, .16, 1.16 - 1.32 * _RayCloud.x - density);
+            }
+
+            float ShaftProfile(float2 world)
+            {
+                // Use east-west travel and elevation for the visible shaft tilt.
+                // North-south travel still affects the cloud footprint on the map.
+                float2 axis = normalize(float2(_Sun.x, _Sun.z));
+                float2 across = float2(axis.y, -axis.x);
+                float u = dot(world, across) / 2.4;
+                float cell = floor(u);
+                float center = .34 + .32 * CloudHash(float2(cell, 7));
+                float d = frac(u) - center;
+                float2 anchor = world - across * (2.4 * d);
+                float light = .5 * CloudOpening(anchor, 0)
+                            + .25 * CloudOpening(anchor - axis, 0)
+                            + .25 * CloudOpening(anchor + axis, 0);
+                float radius = min(center, 1 - center) * (.23 + .77 * light);
+                float fine = .65 + .55 * CloudNoise(float2(u * 12, 4));
+                return light * fine * (1 - smoothstep(0, radius, abs(d)));
+            }
             float3 _RampParams; // highlight tint, protect dark detail, surface contrast
 
             float4 _AirSize; // half-resolution size and inverse size, zero for full resolution
@@ -179,6 +226,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             {
                 float2 uv = _Viewport.xy + _Viewport.zw * input.uv;
                 float overcast = WeatherWeight(input.uv);
+                float2 world = _RayBounds.xy + _RayBounds.zw * input.uv;
+                float daylight = _RayCloud.z * (1 - overcast);
                 if (_Control.z == 8) return float4(ZoneWeight(input.uv).xxx, 1);
                 float4 field = tex2D(_MainTex, uv);
                 if (_Control.z == 1)
@@ -198,6 +247,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 if (_Control.z == 7)
                 {
                     float ground = Shadow(input.uv, uv, 0, 0);
+                    if (daylight > 0) ground *= lerp(1, CloudOpening(world, 0), saturate(daylight));
                     return float4(ground.xxx, 1);
                 }
 
@@ -211,11 +261,24 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float air = 0;
                 float density = lerp(_Control.y, _CloudLight.y, overcast);
                 float3 airColor = lerp(_AirColor, _CloudAir, overcast);
-                if (density > 0 && (_Control.z == 0 || _Control.z == 3))
-                    air = AirFraction(input.uv, receiver, baseUV) * saturate(1 - z / _Field.z) * density;
+                float transmission = 1;
+                if (daylight > 0)
+                    transmission = lerp(1, CloudOpening(world - float2(0, receiver.g), z), saturate(daylight));
+                float rays = daylight * _RayCloud.w * smoothstep(0, .25, _RayCloud.x);
+                if ((density > 0 || rays > 0) && (_Control.z == 0 || _Control.z == 3))
+                {
+                    float path = AirFraction(input.uv, receiver, baseUV) * saturate(1 - z / _Field.z);
+                    air = path * density * transmission;
+                    if (rays > 0)
+                    {
+                        float fog = tex2Dlod(_RayFog, float4(input.uv, 0, 0)).r;
+                        float scatter = (.32 + density) * (1 + fog * _RayFogGain);
+                        air += path * rays * ShaftProfile(world) * scatter;
+                    }
+                }
                 if (_Control.z == 3) return float4(airColor * air, 1);
 
-                float visibility = Shadow(input.uv, baseUV, z, ShadowOwners(receiver.a, surface.a));
+                float visibility = transmission * Shadow(input.uv, baseUV, z, ShadowOwners(receiver.a, surface.a));
                 float facing = 1;
                 float3 L = normalize(float3(_Sun.xy, _Sun.z));
                 // Ground has no stored normal. Preserve its direct visibility

@@ -22,6 +22,7 @@ namespace TidalResonance.Editor
         private double last, lastReport;
         private Camera pending;
         private FogSimulation simulation;
+        private static FogPreviewWindow activePreview;
 
         [MenuItem("Tools/Tidal Resonance/雾区预览")]
         private static void Open()
@@ -34,6 +35,7 @@ namespace TidalResonance.Editor
         private void OnEnable()
         {
             simulation = new FogSimulation();
+            activePreview = this;
             last = EditorApplication.timeSinceStartup;
             SwitchScene();
             EditorApplication.update += Tick;
@@ -45,6 +47,7 @@ namespace TidalResonance.Editor
 
         private void OnDisable()
         {
+            if (activePreview == this) activePreview = null;
             EditorApplication.update -= Tick;
             SceneView.beforeSceneGui -= BeforeScene;
             SceneView.duringSceneGui -= DrawHandles;
@@ -132,6 +135,21 @@ namespace TidalResonance.Editor
         }
 
         private void AfterPipeline(ScriptableRenderContext context, Camera camera) => AfterCamera(camera);
+
+        // Consume the pending camera only once, regardless of window opening order.
+        internal static void CompositeBeforeLight(Camera camera)
+        {
+            if (activePreview) activePreview.AfterCamera(camera);
+        }
+
+        internal static FogSimulation DensitySource(Rect viewport)
+        {
+            var window = activePreview;
+            if (!window || !window.preview || window.view != 0 || window.progress <= 0) return null;
+            var sim = window.simulation;
+            if (!sim.Ready || sim.NeedsSeed) sim.Step(window.region, window.progress, 0);
+            return sim.Covers(viewport) ? sim : null;
+        }
 
         // Match the lighting preview's camera-completion hook. Never attach a component to a scene.
         private void AfterCamera(Camera camera)
