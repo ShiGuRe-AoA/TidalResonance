@@ -161,7 +161,7 @@ namespace TidalResonance.Editor
         private static readonly GUIContent[] KeyColumns =
         {
             new GUIContent("时刻", "点击时间暂停并预览该时刻"),
-            new GUIContent("方位", "方位角按每小时 15° 沿轨道计算"),
+            new GUIContent("方位", "在光照页的昼夜角度节点中调整"),
             new GUIContent("高度", "太阳或月亮的高度角"),
             new GUIContent("直射", "投影强度与亮部染色共同使用的倍率"),
             new GUIContent("对比", "预设光照对比度，仅在跟随昼夜时生效"),
@@ -198,8 +198,8 @@ namespace TidalResonance.Editor
                 }
                 if (i == selected) EditorGUI.DrawRect(row, new Color(.25f, .56f, .9f, .24f));
                 if (GUI.Button(Cell(0), AtmosphereTimes[i + 1], EditorStyles.miniButton)) Seek(key.hour);
-                GUI.Label(Cell(1), $"{Azimuth(key.hour):0.#}°", EditorStyles.centeredGreyMiniLabel);
-                GUI.Label(Cell(2), $"{light.altitude:0.#}°", EditorStyles.centeredGreyMiniLabel);
+                GUI.Label(Cell(1), $"{settings.orbit[i].azimuth:0.#}°", EditorStyles.centeredGreyMiniLabel);
+                GUI.Label(Cell(2), $"{settings.orbit[i].altitude:0.#}°", EditorStyles.centeredGreyMiniLabel);
                 GUI.Label(Cell(3), light.direct.ToString("0.00"), EditorStyles.centeredGreyMiniLabel);
                 GUI.Label(Cell(4), light.contrast.ToString("0.00"), EditorStyles.centeredGreyMiniLabel);
                 GUI.Label(Cell(5), light.density.ToString("0.00"), EditorStyles.centeredGreyMiniLabel);
@@ -280,10 +280,74 @@ namespace TidalResonance.Editor
             EditorGUILayout.LabelField($"当前曝光 {lighting.DayExposure:0.00}×   横轴 0–24 时，1× 保持原亮度", EditorStyles.miniLabel);
         }
 
+        private bool showOrbit = true;
+
+        private static AnimationCurve DrawEase(Rect rect, AnimationCurve curve, Color color, bool linear)
+        {
+            EditorGUI.BeginChangeCheck();
+            curve = EditorGUI.CurveField(rect, curve, color, new Rect(0, 0, 1, 1));
+            if (!EditorGUI.EndChangeCheck()) return curve;
+            if (curve == null || curve.length == 0)
+                return linear ? AnimationCurve.Linear(0, 0, 1, 1) : AnimationCurve.EaseInOut(0, 0, 1, 1);
+            // Endpoints belong to the adjacent angle fields. Preserve artist-authored tangents.
+            for (int i = curve.length - 1; i >= 0; i--)
+                if (curve[i].time < 0 || curve[i].time > 1) curve.RemoveKey(i);
+            if (curve.length == 0) curve.AddKey(0, 0);
+            SetMidnightKey(curve, 0, 0);
+            SetMidnightKey(curve, 1, 1);
+            return curve;
+        }
+
+        private void DrawOrbit()
+        {
+            showOrbit = EditorGUILayout.Foldout(showOrbit, "昼夜角度节点与区间曲线", true);
+            if (!showOrbit) return;
+            EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+            EditorGUILayout.LabelField("点击时刻预览。曲线控制本行到下一行的进度，末行接回午夜。", EditorStyles.wordWrappedMiniLabel);
+            Rect row = EditorGUILayout.GetControlRect();
+            Rect Cell(int column)
+            {
+                float width = (row.width - 50) / 4;
+                return column == 0 ? new Rect(row.x, row.y, 47, row.height)
+                    : new Rect(row.x + 50 + (column - 1) * width, row.y, width - 3, row.height);
+            }
+            GUI.Label(Cell(0), "时刻", EditorStyles.centeredGreyMiniLabel);
+            GUI.Label(Cell(1), "方位角°", EditorStyles.centeredGreyMiniLabel);
+            GUI.Label(Cell(2), "方位曲线", EditorStyles.centeredGreyMiniLabel);
+            GUI.Label(Cell(3), "高度角°", EditorStyles.centeredGreyMiniLabel);
+            GUI.Label(Cell(4), "高度曲线", EditorStyles.centeredGreyMiniLabel);
+            EditorGUI.BeginChangeCheck();
+            for (int i = 0; i < settings.orbit.Length; i++)
+            {
+                var key = settings.orbit[i];
+                row = EditorGUILayout.GetControlRect(false, 22);
+                if (lighting.hour >= settings.dayKeys[i].hour &&
+                    (i + 1 == settings.orbit.Length || lighting.hour < settings.dayKeys[i + 1].hour))
+                    EditorGUI.DrawRect(row, new Color(.25f, .56f, .9f, .24f));
+                if (GUI.Button(Cell(0), AtmosphereTimes[i + 1], EditorStyles.miniButton))
+                    Seek(settings.dayKeys[i].hour);
+                key.azimuth = Mathf.Clamp(EditorGUI.DelayedFloatField(Cell(1), key.azimuth), 0, 360);
+                key.azimuthEase = DrawEase(Cell(2), key.azimuthEase, Color.cyan, true);
+                key.altitude = Mathf.Clamp(EditorGUI.DelayedFloatField(Cell(3), key.altitude), 15, 90);
+                key.altitudeEase = DrawEase(Cell(4), key.altitudeEase, Color.yellow, false);
+            }
+            bool changed = EditorGUI.EndChangeCheck();
+            EditorGUILayout.LabelField("横轴为时段进度，纵轴为角度变化比例（0–1）。方位沿最短弧变化。", EditorStyles.wordWrappedMiniLabel);
+            if (GUILayout.Button("还原全部角度和区间曲线"))
+            {
+                settings.orbit = null;
+                changed = true;
+            }
+            if (changed) Seek(lighting.hour);
+            EditorGUILayout.LabelField("用窗口顶部「更新配置」或「另存运行时配置」保存。", EditorStyles.miniLabel);
+            EditorGUILayout.EndVertical();
+        }
+
         private void DrawDaySettings()
         {
             EditorGUILayout.LabelField("昼夜循环", EditorStyles.boldLabel);
             daySeconds = EditorGUILayout.IntSlider("每昼夜（秒）", daySeconds, 10, 600);
+            DrawOrbit();
             DrawExposure();
             EditorGUILayout.LabelField($"方位角 {lighting.CurrentDirection:0.#}°   高度角 {lighting.CurrentElevation:0.#}°   晴天直射倍率 {lighting.sky.direct:0.00}");
             EditorGUILayout.LabelField($"晴天投影 {settings.strength * lighting.sky.direct:0.00} → {Mathf.Min(settings.strength, settings.farStrength) * lighting.sky.direct:0.00}   亮部染色 {settings.lightTint * lighting.sky.direct:0.00}   预设对比度 {lighting.sky.contrast:0.00}");

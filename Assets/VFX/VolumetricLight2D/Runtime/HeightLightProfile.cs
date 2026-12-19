@@ -113,6 +113,25 @@ namespace TidalResonance.VFX
 
         public DayKey[] dayKeys = (DayKey[])DefaultDayKeys.Clone();
 
+        // Each key owns the easing to the next fixed time, including the midnight wrap.
+        [Serializable]
+        internal sealed class OrbitKey
+        {
+            public float azimuth, altitude;
+            public AnimationCurve azimuthEase = AnimationCurve.Linear(0, 0, 1, 1);
+            public AnimationCurve altitudeEase = AnimationCurve.EaseInOut(0, 0, 1, 1);
+        }
+
+        public OrbitKey[] orbit;
+
+        internal void EnsureOrbit()
+        {
+            if (orbit != null && orbit.Length == dayKeys.Length) return;
+            orbit = new OrbitKey[dayKeys.Length];
+            for (int i = 0; i < orbit.Length; i++)
+                orbit[i] = new OrbitKey { azimuth = dayKeys[i].hour * 15, altitude = dayKeys[i].light.altitude };
+        }
+
         [Serializable]
         internal sealed class Zone
         {

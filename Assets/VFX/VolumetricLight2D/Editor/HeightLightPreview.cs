@@ -136,6 +136,7 @@ namespace TidalResonance.Editor
             {
                 if (GUILayout.Button("读取", GUILayout.Width(44)))
                 {
+                    settings.orbit = null;
                     JsonUtility.FromJsonOverwrite(JsonUtility.ToJson(profile.settings), settings);
                     LightStructure.SetBuildingDetail(settings.buildingDetail);
                     playing = editZone = false;

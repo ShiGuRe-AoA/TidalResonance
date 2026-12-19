@@ -7,10 +7,8 @@ namespace TidalResonance.VFX
     internal sealed partial class HeightLightRenderer
     {
         internal float hour = 8;
-        // One continuous orbit, east at 06:00 and west at 18:00. The low
-        // arc represents moonlight. Keep rays inside the preview's 15° limit.
-        internal static float Azimuth(float time) => time * 15;
-        internal float CurrentDirection => settings.cycling ? Azimuth(hour) : settings.direction;
+        private float dayDirection;
+        internal float CurrentDirection => settings.cycling ? dayDirection : settings.direction;
         internal float CurrentElevation => settings.cycling ? sky.altitude : settings.elevation;
         internal Sky sky;
 
@@ -45,22 +43,31 @@ namespace TidalResonance.VFX
             }
         }
 
-        private int DayInterval(float time, out float t)
+        private int DayInterval(float time, out float t, out float progress)
         {
             int i = 0;
             while (i + 1 < settings.dayKeys.Length && time >= settings.dayKeys[i + 1].hour) i++;
             float end = i + 1 < settings.dayKeys.Length ? settings.dayKeys[i + 1].hour : 24;
-            t = Mathf.SmoothStep(0, 1, (time - settings.dayKeys[i].hour) / (end - settings.dayKeys[i].hour));
+            progress = Mathf.InverseLerp(settings.dayKeys[i].hour, end, time);
+            t = Mathf.SmoothStep(0, 1, progress);
             return i;
         }
 
         internal void SetHour(float time)
         {
             hour = Mathf.Repeat(time, 24);
-            int i = DayInterval(hour, out float t);
+            settings.EnsureOrbit();
+            int i = DayInterval(hour, out float t, out float progress);
             var a = settings.dayKeys[i];
-            var b = settings.dayKeys[(i + 1) % settings.dayKeys.Length];
-            sky = new Sky(Mathf.Lerp(a.light.altitude, b.light.altitude, t),
+            int next = (i + 1) % settings.dayKeys.Length;
+            var b = settings.dayKeys[next];
+            var start = settings.orbit[i];
+            var end = settings.orbit[next];
+            dayDirection = Mathf.Repeat(Mathf.LerpAngle(start.azimuth, end.azimuth,
+                start.azimuthEase.Evaluate(progress)), 360);
+            float altitude = Mathf.Clamp(Mathf.Lerp(start.altitude, end.altitude,
+                start.altitudeEase.Evaluate(progress)), 15, 90);
+            sky = new Sky(altitude,
                 Mathf.Lerp(a.light.direct, b.light.direct, t),
                 Mathf.Lerp(a.light.density, b.light.density, t),
                 Mathf.Lerp(a.light.contrast, b.light.contrast, t), Color.Lerp(a.light.tint, b.light.tint, t));
@@ -137,7 +144,7 @@ namespace TidalResonance.VFX
                 var k = settings.weather.manual;
                 return new Sky(settings.elevation, k.direct, k.density, k.contrast, k.tint);
             }
-            int i = DayInterval(hour, out float t);
+            int i = DayInterval(hour, out float t, out _);
             var a = settings.weather.keys[i];
             var b = settings.weather.keys[(i + 1) % settings.weather.keys.Length];
             float density = Mathf.Lerp(a.density, b.density, t);

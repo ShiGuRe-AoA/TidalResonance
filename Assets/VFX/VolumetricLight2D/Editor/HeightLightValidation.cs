@@ -15,8 +15,38 @@ namespace TidalResonance.Editor
             if (!passed) throw new InvalidOperationException(message);
         }
 
+        [MenuItem("Tools/Tidal Resonance/验证昼夜角度曲线")]
+        private static void CheckOrbit()
+        {
+            var settings = new HeightLightSettings { cycling = true };
+            using var coverage = new MapCoverage();
+            using var preview = new HeightLightRenderer(settings, coverage);
+            preview.SetHour(9);
+            float originalDirect = preview.sky.direct;
+            Check(Mathf.Approximately(preview.CurrentDirection, 135) &&
+                Mathf.Approximately(preview.CurrentElevation, 41.5f), "Legacy orbit changed");
+            preview.SetHour(23);
+            Check(Mathf.Approximately(preview.CurrentDirection, 345) &&
+                Mathf.Approximately(preview.CurrentElevation, 42), "Midnight wrap");
+
+            var morning = settings.orbit[3];
+            morning.azimuth = 100;
+            morning.altitude = 30;
+            morning.azimuthEase = AnimationCurve.EaseInOut(0, 0, 1, 1);
+            morning.altitudeEase = AnimationCurve.Linear(0, 0, 1, 1);
+            var saved = JsonUtility.FromJson<HeightLightSettings>(JsonUtility.ToJson(settings));
+            using var loaded = new HeightLightRenderer(saved, coverage);
+            loaded.SetHour(9);
+            Check(Mathf.Approximately(loaded.CurrentDirection, 112.5f) &&
+                Mathf.Approximately(loaded.CurrentElevation, 43), "Orbit curve round trip");
+            Check(Mathf.Approximately(loaded.sky.direct, originalDirect),
+                "Angle curves changed sky interpolation");
+            Debug.Log("昼夜角度默认值、午夜衔接和曲线序列化检查通过");
+        }
+
         public static void Run()
         {
+            CheckOrbit();
             var renderer = AssetDatabase.LoadAssetAtPath<Renderer2DData>("Assets/Settings/Renderer2D.asset");
             var feature = renderer.rendererFeatures.Find(item => item is HeightLightFeature);
             Check(feature && feature.isActive, "Missing height light feature");
