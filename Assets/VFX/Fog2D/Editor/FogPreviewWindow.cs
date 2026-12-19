@@ -34,6 +34,7 @@ namespace TidalResonance.Editor
 
         private void OnEnable()
         {
+            PreviewMapCoverage.Acquire();
             simulation = new FogSimulation();
             activePreview = this;
             last = EditorApplication.timeSinceStartup;
@@ -47,6 +48,7 @@ namespace TidalResonance.Editor
 
         private void OnDisable()
         {
+            PreviewMapCoverage.Release();
             if (activePreview == this) activePreview = null;
             EditorApplication.update -= Tick;
             SceneView.beforeSceneGui -= BeforeScene;

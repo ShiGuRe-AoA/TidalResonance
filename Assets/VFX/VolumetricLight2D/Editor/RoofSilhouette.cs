@@ -95,7 +95,7 @@ namespace TidalResonance.Editor
 
         internal const string ShaderPath = "Assets/VFX/VolumetricLight2D/Editor/HeightLightPreview.shader";
 
-        private static Matrix4x4 CellMatrix(Tilemap map, Vector3Int cell)
+        internal static Matrix4x4 CellMatrix(Tilemap map, Vector3Int cell)
         {
             Vector3 anchor = map.CellToLocalInterpolated((Vector3)cell + map.tileAnchor);
             return map.transform.localToWorldMatrix * Matrix4x4.Translate(anchor)

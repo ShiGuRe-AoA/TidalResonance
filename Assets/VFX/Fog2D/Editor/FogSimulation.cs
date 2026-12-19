@@ -128,6 +128,7 @@ namespace TidalResonance.Editor
         internal void Composite(RenderTexture target, Rect viewport, int view)
         {
             if (!Ready || !target || (view == 0 && !viewport.Overlaps(domain))) return;
+            if (view == 0) PreviewMapCoverage.Bind(material, viewport);
             material.SetVector("_Viewport", Frame(viewport));
             material.SetInt("_View", view);
             material.SetTexture("_Cloud", current);

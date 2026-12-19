@@ -10,6 +10,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
         _AirMask ("Sunlit fraction of air", 2D) = "black" {}
         _RayFog ("Local fog density", 2D) = "black" {}
         _ShaftLight ("In-scattered sunlight", 2D) = "black" {}
+        _Openings ("Cloud transmission on ground plane", 2D) = "white" {}
+        _MapMask ("Map coverage", 2D) = "white" {}
         _LightRamp ("OKLab color and tone", 2D) = "white" {}
     }
     SubShader
@@ -27,6 +29,14 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float4 _Control;  // shadow strength, fog density, debug mode, penumbra
             float2 _BlurAxis;
             sampler2D _WeatherMap;
+            sampler2D _MapMask;
+            float4 _MapUV;
+            float MapCoverage(float2 uv)
+            {
+                float2 p = _MapUV.xy + uv * _MapUV.zw;
+                if (any(p < 0) || any(p >= 1)) return 0;
+                return tex2Dlod(_MapMask, float4(p, 0, 0)).r;
+            }
             float3 _AmbientGain, _CloudGain;
             float4 _CloudFill; // overcast ambient, sky fill, clear and overcast softness
             float _WeatherDifference;
@@ -193,18 +203,17 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             }
 
             // Integrate the incoming solar path, independently of the viewer's path.
-            float SunTransmission(float2 world, float z)
+            float FogTransmission(float2 world, float z)
             {
-                float incoming = CloudTransmission(world, z);
                 float span = _LayerHeights.y - z;
-                if (span <= 0 || _FogExtinction <= 0 || incoming <= 0) return incoming;
+                if (span <= 0 || _FogExtinction <= 0) return 1;
                 float2 delta = _Sun.xy * (span / _Sun.z);
                 float opticalDepth = 0;
                 [unroll]
                 for (int n = 0; n < 5; n++)
                     opticalDepth += LocalMist(world + delta * ((n + .5) / 5));
                 float distanceInFog = length(float3(delta, span));
-                return incoming * exp(-_FogExtinction * opticalDepth * distanceInFog / 5);
+                return exp(-_FogExtinction * opticalDepth * distanceInFog / 5);
             }
         ENDCG
         Pass
@@ -282,7 +291,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 if (_Control.z == 7)
                 {
                     float ground = Shadow(input.uv, uv, 0, 0);
-                    if (daylight > 0) ground *= lerp(1, SunTransmission(world, 0), saturate(daylight));
+                    if (daylight > 0) ground *= lerp(1, CloudTransmission(world, 0) * FogTransmission(world, 0), saturate(daylight));
                     return float4(ground.xxx, 1);
                 }
 
@@ -296,18 +305,24 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float air = 0;
                 float density = lerp(_Control.y, _CloudLight.y, overcast);
                 float3 airColor = lerp(_AirColor, _CloudAir, overcast);
-                float opening = 1;
+                float transmission = 1;
                 if (daylight > 0)
-                    opening = SunTransmission(world - float2(0, receiver.g), z);
-                float transmission = lerp(1, opening, saturate(daylight));
+                {
+                    float2 foot = world - float2(0, receiver.g);
+                    // Diffuse sky fill keeps the ground from looking like a cloud texture.
+                    float surfaceSun = lerp(1, CloudTransmission(foot, z), .32) * FogTransmission(foot, z);
+                    transmission = lerp(1, surfaceSun, saturate(daylight));
+                }
                 if (density > 0 && (_Control.z == 0 || _Control.z == 3))
                 {
                     float path = AirFraction(input.uv, receiver, baseUV) * saturate(1 - z / _Field.z);
-                    air = path * density * transmission;
+                    // Base haze has no copy of the ground-plane cloud silhouette.
+                    air = path * density * (1 - saturate(daylight) * _RayCloud.x);
                 }
+                float shaft = 0;
                 if (_RayCloud.w > 0)
-                    air += daylight * _RayCloud.w * tex2Dlod(_ShaftLight, float4(input.uv, 0, 0)).r;
-                if (_Control.z == 3) return float4(airColor * air, 1);
+                    shaft = daylight * _RayCloud.w * tex2Dlod(_ShaftLight, float4(input.uv, 0, 0)).r;
+                if (_Control.z == 3) return float4(airColor * (air + shaft), 1);
 
                 float visibility = transmission * Shadow(input.uv, baseUV, z, ShadowOwners(receiver.a, surface.a));
                 float facing = 1;
@@ -323,7 +338,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float lit = visibility * facing;
                 if (_Control.z == 2) return float4(lit.xxx, 1);
 
-                // Straight-alpha Scene view overlay. The original scene color
+                // Premultiplied Scene view overlay. The original scene color
                 // and all renderer materials are untouched.
                 float2 localFill = lerp(_Fill, _CloudFill.xy, overcast);
                 float fill = saturate(localFill.x + localFill.y * saturate(N.z));
@@ -365,7 +380,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float haze = saturate(air * .38);
                 float coverage = lerp(opacity, 1, haze);
                 float3 rgb = lerp(pigment, airColor, haze);
-                return float4(rgb / max(.0001, coverage), coverage);
+                // Add shaft radiance separately so it is not reduced by haze opacity.
+                return float4(rgb + airColor * (1 - exp(-shaft)), coverage);
             }
             ENDCG
         }
@@ -586,6 +602,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #pragma target 3.5
             float4 ambientMultiply(v2f_img input) : SV_Target
             {
+                if (MapCoverage(input.uv) < .5) return 1;
                 return float4(lerp(_AmbientGain, _CloudGain, WeatherWeight(input.uv)), 1);
             }
             ENDCG
@@ -593,14 +610,15 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
         Pass
         {
             Name "Composite"
-            Blend SrcAlpha OneMinusSrcAlpha
+            Blend One OneMinusSrcAlpha
             ColorMask RGB
             CGPROGRAM
             #pragma vertex vert_img
             #pragma fragment composite
+            #pragma target 3.5
             float4 composite(v2f_img input) : SV_Target
             {
-                return tex2D(_MainTex, input.uv);
+                return tex2D(_MainTex, input.uv) * MapCoverage(input.uv);
             }
             ENDCG
         }
@@ -702,15 +720,39 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #pragma target 3.5
             #pragma vertex vert_img
             #pragma fragment cloudShafts
+            sampler2D _Openings;
+            float4 _OpeningBounds;
+
+            float OpeningAt(float2 uv)
+            {
+                return tex2Dlod(_Openings, float4(uv, 0, 0)).r;
+            }
+
+            // A wide clearing gets soft skylight. Narrow gaps get a directional
+            // highlight only where the sky is more open than on either side.
+            float BeamOpening(float2 uv, float2 side)
+            {
+                float center = OpeningAt(uv);
+                float adjacent = .5 * (OpeningAt(uv - side) + OpeningAt(uv + side));
+                return .18 * center + 2.4 * max(0, center - adjacent);
+            }
+
             float4 cloudShafts(v2f_img input) : SV_Target
             {
                 float2 uv = input.uv;
+                if (_Control.z == 0 && MapCoverage(uv) < .5) return 0;
                 float2 receiver = tex2D(_Receivers, uv).rg;
                 float span = _LayerHeights.x - receiver.x;
                 if (span <= 0) return 0;
                 float2 world = _RayBounds.xy + uv * _RayBounds.zw;
                 float2 fieldUV = _Viewport.xy + uv * _Viewport.zw;
                 float dz = span / 8;
+                float2 sun = _Sun.xy / _Sun.z;
+                float2 axis = sun + float2(0, 1);
+                float2 side = float2(axis.y, -axis.x) / max(length(axis), .001);
+                side *= 1.25 / _OpeningBounds.zw;
+                // Resolve narrow gaps between the eight more expensive geometry taps.
+                float2 quarter = .25 * dz * axis / _OpeningBounds.zw;
                 float light = 0, transmittance = 1;
                 [loop]
                 for (int i = 0; i < 8; i++)
@@ -724,7 +766,12 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     float stepT = exp(-extinction * dz);
                     float effectiveLength = extinction < .0001 ? dz : (1 - stepT) / extinction;
                     float scatter = clear + mist * _RayFogGain / _LayerHeights.y;
-                    float incoming = SunTransmission(p, h);
+                    float2 center = (p - sun * h - _OpeningBounds.xy) / _OpeningBounds.zw;
+                    float aperture = .25 * (BeamOpening(center - 1.5 * quarter, side)
+                                          + BeamOpening(center - .5 * quarter, side)
+                                          + BeamOpening(center + .5 * quarter, side)
+                                          + BeamOpening(center + 1.5 * quarter, side));
+                    float incoming = aperture * FogTransmission(p, h);
                     if (scatter * incoming > 0)
                     {
                         float visible = AirVisibility(fieldUV - float2(0, dy * _Field.y), h, 32);
@@ -776,6 +823,36 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     if (_FlowDisplay.z != 1) color = WindArrow(color, pixel + 56, LowWind, low);
                 }
                 return float4(color, 1);
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "MapSilhouette"
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment mapSilhouette
+            sampler2D _MaskSprite;
+            float4 mapSilhouette(v2f_img input) : SV_Target
+            {
+                clip(tex2D(_MaskSprite, input.uv).a - .05);
+                return 1;
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "ProjectedOpenings"
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment projectedOpenings
+            float4 _OpeningBounds;
+            float4 projectedOpenings(v2f_img input) : SV_Target
+            {
+                float2 world = _OpeningBounds.xy + input.uv * _OpeningBounds.zw;
+                return CloudTransmission(world, 0);
             }
             ENDCG
         }

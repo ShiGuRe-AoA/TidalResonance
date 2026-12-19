@@ -61,8 +61,8 @@ namespace TidalResonance.Editor
         private bool cloudArrows = true;
         private float direction = 310, elevation = 32, strength = .62f, softness = .5f, fog = .48f;
         private bool cloudRays;
-        private float cloudCover = .46f, cloudSpeed = .32f, cloudTravel, rayStrength = 1;
-        private float raySoftness = .5f, clearScatter = .055f, fogBoost = 1.45f;
+        private float cloudCover = .46f, cloudSpeed = .32f, cloudTravel, rayStrength = 1.35f;
+        private float raySoftness = .5f, clearScatter = .12f, fogBoost = 1.45f;
         private const float LowerCloudHeight = 8f, FogHeight = 4f;
         private float fogExtinction = .55f;
         private float ambient = .35f, skyFill = .15f;
@@ -109,6 +109,7 @@ namespace TidalResonance.Editor
 
         private void OnEnable()
         {
+            PreviewMapCoverage.Acquire();
             SetHour(hour);
             lastTick = EditorApplication.timeSinceStartup;
             EditorApplication.update += TickDay;
@@ -126,6 +127,7 @@ namespace TidalResonance.Editor
 
         private void OnDisable()
         {
+            PreviewMapCoverage.Release();
             EditorApplication.update -= TickDay;
             SceneView.beforeSceneGui -= BeginScene;
             SceneView.duringSceneGui -= DrawDebug;
@@ -909,6 +911,7 @@ namespace TidalResonance.Editor
 
         private void RenderOverlay(RenderTexture target, Rect bounds)
         {
+            if (view == 0) PreviewMapCoverage.Bind(material, bounds);
             float a = CurrentDirection * Mathf.Deg2Rad;
             float slope = Mathf.Tan(Mathf.Min(CurrentElevation, 89.99f) * Mathf.Deg2Rad);
             material.SetVector("_Sun", new Vector4(Mathf.Sin(a), Mathf.Cos(a), slope, CurrentElevation / 90));
@@ -963,7 +966,7 @@ namespace TidalResonance.Editor
                 return rt;
             }
             var old = RenderTexture.active;
-            RenderTexture mask = null, air = null, temp = null, localFog = null, shaftLight = null;
+            RenderTexture mask = null, air = null, temp = null, localFog = null, shaftLight = null, openings = null;
             void Filter(RenderTexture source, int pass)
             {
                 material.SetVector("_BlurAxis", new Vector4(1f / source.width, 0, 0, 0));
@@ -1018,6 +1021,23 @@ namespace TidalResonance.Editor
                 material.SetTexture("_RayFog", localFog ? (Texture)localFog : Texture2D.blackTexture);
                 if (shafts)
                 {
+                    // Project both cloud layers once. Elevated samples look up the
+                    // ground end of the same ray, including points outside the camera.
+                    Vector2 shift = -LowerCloudHeight * (Vector2.up + new Vector2(Mathf.Sin(a), Mathf.Cos(a)) / slope);
+                    float pad = Mathf.Max(2, ceiling);
+                    Vector2 origin = bounds.min + Vector2.Min(shift, Vector2.zero) - Vector2.one * pad;
+                    Vector2 end = bounds.max + Vector2.Max(shift, Vector2.zero) + Vector2.one * pad;
+                    float texels = Mathf.Clamp(.5f * target.width / bounds.width, 8, 32);
+                    origin = new Vector2(Mathf.Floor(origin.x * texels), Mathf.Floor(origin.y * texels)) / texels;
+                    Vector2 size = end - origin;
+                    openings = RenderTexture.GetTemporary(Mathf.Clamp(Mathf.CeilToInt(size.x * texels), 1, 2048),
+                        Mathf.Clamp(Mathf.CeilToInt(size.y * texels), 1, 2048), 0, RenderTextureFormat.R8, RenderTextureReadWrite.Linear);
+                    openings.filterMode = FilterMode.Bilinear;
+                    openings.wrapMode = TextureWrapMode.Clamp;
+                    material.SetVector("_OpeningBounds", new Vector4(origin.x, origin.y,
+                        Mathf.Max(size.x, openings.width / texels), Mathf.Max(size.y, openings.height / texels)));
+                    Graphics.Blit(Texture2D.blackTexture, openings, material, 13);
+                    material.SetTexture("_Openings", openings);
                     int scale = quality == 0 ? 2 : quality == 1 ? 3 : 4;
                     shaftLight = RenderTexture.GetTemporary((target.width + scale - 1) / scale,
                         (target.height + scale - 1) / scale, 0, RenderTextureFormat.RHalf, RenderTextureReadWrite.Linear);
@@ -1031,6 +1051,11 @@ namespace TidalResonance.Editor
             finally
             {
                 RenderTexture.active = old;
+                if (openings)
+                {
+                    material.SetTexture("_Openings", null);
+                    RenderTexture.ReleaseTemporary(openings);
+                }
                 if (shaftLight)
                 {
                     material.SetTexture("_ShaftLight", null);

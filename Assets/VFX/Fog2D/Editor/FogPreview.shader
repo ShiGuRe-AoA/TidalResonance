@@ -6,6 +6,7 @@ Shader "Hidden/TidalResonance/FogPreview"
         _Flow ("Periodic field", 2D) = "gray" {}
         _MistNoise ("Dual-speed mist", 2D) = "gray" {}
         _Cloud ("World history", 2D) = "black" {}
+        _MapMask ("Map coverage", 2D) = "white" {}
     }
     SubShader
     {
@@ -14,6 +15,8 @@ Shader "Hidden/TidalResonance/FogPreview"
         #include "UnityCG.cginc"
 
         sampler2D _MainTex, _Flow, _MistNoise, _Cloud;
+        sampler2D _MapMask;
+        float4 _MapUV;
         float4 _Domain, _Viewport;   // World XY origin and dimensions
         float4 _Parts[8];           // Centers and half sizes, same limit as FogRegion.MaxParts
         int _PartCount, _View;
@@ -107,12 +110,19 @@ Shader "Hidden/TidalResonance/FogPreview"
             return float4(layers.x, amount, layers.y, 1);
         }
 
+        bool OnMap(float2 uv)
+        {
+            float2 p = _MapUV.xy + uv * _MapUV.zw;
+            return all(p >= 0) && all(p < 1) && tex2Dlod(_MapMask, float4(p, 0, 0)).r > .5;
+        }
+
         float4 Composite(v2f_img input) : SV_Target
         {
             float2 uv = input.uv;
             float2 world = _Viewport.xy + uv * _Viewport.zw;
             float mask = regionMask(world);
             if (_View == 3) return float4(mask.xxx, 1);
+            if (_View == 0 && !OnMap(uv)) return tex2D(_MainTex, uv);
             if (mask <= 0) return _View == 0 ? tex2D(_MainTex, uv) : float4(0,0,0,1);
 
             float3 cloud = tex2D(_Cloud, (world - _Domain.xy) / _Domain.zw).rgb;
@@ -123,7 +133,8 @@ Shader "Hidden/TidalResonance/FogPreview"
             float2 flow = vortex(world);
             if (_View == 2) return float4(mask * float3(.5+flow, .2+length(flow)), 1);
             float2 offset = flow * (_Appearance.w * fog) / _Viewport.zw;
-            float4 background = tex2D(_MainTex, saturate(uv + offset));
+            float2 distorted = saturate(uv + offset);
+            float4 background = tex2D(_MainTex, OnMap(distorted) ? distorted : uv);
             return float4(lerp(background.rgb, _FogTint.rgb, fog), background.a);
         }
         ENDCG
