@@ -289,7 +289,7 @@ namespace TidalResonance.Editor
             if (cloudRays)
             {
                 DrawCloudControls();
-                rayStrength = EditorGUILayout.Slider("光束强度", rayStrength, 0, 2);
+                rayStrength = EditorGUILayout.Slider("光束强度", rayStrength, 0, 10);
                 if (cycling) DrawShaftVisibility();
                 clearScatter = EditorGUILayout.Slider("无雾光束底强度", clearScatter, 0, .3f);
                 fogExtinction = EditorGUILayout.Slider("雾层消光", fogExtinction, 0, 2);
