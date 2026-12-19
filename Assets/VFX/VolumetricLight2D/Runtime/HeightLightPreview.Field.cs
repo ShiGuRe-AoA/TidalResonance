@@ -2,9 +2,9 @@ using System.Collections.Generic;
 using UnityEngine;
 using Clock = System.Diagnostics.Stopwatch;
 
-namespace TidalResonance.Editor
+namespace TidalResonance.VFX
 {
-    internal sealed partial class HeightLightPreview
+    internal sealed partial class HeightLightRenderer
     {
         // World-aligned cells keep the same caster samples during sub-pixel pans.
         private const int TileSize = 64;
@@ -13,8 +13,8 @@ namespace TidalResonance.Editor
             internal Texture2D height, owner;
             internal void Release()
             {
-                DestroyImmediate(height);
-                DestroyImmediate(owner);
+                VfxResources.Release(height);
+                VfxResources.Release(owner);
             }
         }
 
@@ -24,8 +24,8 @@ namespace TidalResonance.Editor
         private readonly Vector2[] casterIds = new Vector2[TileSize * TileSize];
         private RectInt resident;
         private float tileSpan, cachedHeight, cachedSelection;
-        private int builtTiles;
-        private RenderTexture heights, owners;
+        internal int builtTiles;
+        internal RenderTexture heights, owners;
 
         private void ClearField()
         {
@@ -35,7 +35,7 @@ namespace TidalResonance.Editor
         }
 
         private float Gain(Proxy obj) =>
-            heightScale * (obj.selected ? selectionScale : 1);
+            settings.heightScale * (obj.selected ? selectionScale : 1);
 
         private static Rect Footprint(Proxy obj)
         {
@@ -127,22 +127,22 @@ namespace TidalResonance.Editor
         private float Peak(Proxy obj) =>
             obj.volume.Peak * (obj.bounds.size.y / obj.volume.Image.H) * Gain(obj) + obj.lift;
 
-        private void UpdateField(Rect visible)
+        internal void UpdateField(Rect visible)
         {
             builtTiles = 0;
             float span = Mathf.Max(visible.width, visible.height);
             Rect needed = LightBounds(visible);
-            float budget = quality == 2 ? 640 : 960;
+            float budget = settings.quality == 2 ? 640 : 960;
             float step = Mathf.Max(span * 2.16f, Mathf.Max(needed.width, needed.height)) / budget;
             // Eight zoom levels per octave. Reuse cells across small zoom steps.
-            if (quality != 0)
+            if (settings.quality != 0)
                 step = .1f * Mathf.Pow(2, Mathf.Ceil(Mathf.Log(step * 10, 2) * 8 - .0001f) / 8);
             float size = step * TileSize;
-            if (tileSpan != size || cachedHeight != heightScale || cachedSelection != selectionScale)
+            if (tileSpan != size || cachedHeight != settings.heightScale || cachedSelection != selectionScale)
             {
                 ClearField();
                 tileSpan = size;
-                cachedHeight = heightScale;
+                cachedHeight = settings.heightScale;
                 cachedSelection = selectionScale;
             }
             // Extra border keeps edge clamping outside the last shadow sample.
@@ -160,8 +160,8 @@ namespace TidalResonance.Editor
             if (!heights || heights.width != width || heights.height != height || !heights.IsCreated() ||
                 !owners || !owners.IsCreated())
             {
-                DestroyImmediate(heights);
-                DestroyImmediate(owners);
+                VfxResources.Release(heights);
+                VfxResources.Release(owners);
                 heights = Target(width, height, RenderTextureFormat.ARGBHalf);
                 owners = Target(width, height, RenderTextureFormat.RGFloat);
             }

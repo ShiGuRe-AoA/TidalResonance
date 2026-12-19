@@ -1,3 +1,4 @@
+using TidalResonance.VFX;
 using TidalResonance.Characters;
 using UnityEditor;
 using UnityEngine;
@@ -8,7 +9,7 @@ namespace TidalResonance.Editor
 {
     internal sealed class FogPreviewWindow : EditorWindow
     {
-        private const string Profiles = "Assets/VFX/Fog2D/Editor/Profiles";
+        private const string Profiles = "Assets/VFX/Fog2D/Profiles";
         private static readonly string[] Views = { "合成", "雾密度", "流场", "区域过渡", "原图" };
         [SerializeField] private FogRegion region = new FogRegion();
         [SerializeField] private string sceneId;
@@ -22,6 +23,7 @@ namespace TidalResonance.Editor
         private double last, lastReport;
         private Camera pending;
         private FogSimulation simulation;
+        private static FogPreviewWindow activePreview;
 
         [MenuItem("Tools/Tidal Resonance/雾区预览")]
         private static void Open()
@@ -33,7 +35,9 @@ namespace TidalResonance.Editor
 
         private void OnEnable()
         {
-            simulation = new FogSimulation();
+            PreviewMapCoverage.Acquire();
+            simulation = new FogSimulation(AssetDatabase.LoadAssetAtPath<Shader>(FogSimulation.ShaderPath), PreviewMapCoverage.Shared);
+            activePreview = this;
             last = EditorApplication.timeSinceStartup;
             SwitchScene();
             EditorApplication.update += Tick;
@@ -45,6 +49,8 @@ namespace TidalResonance.Editor
 
         private void OnDisable()
         {
+            PreviewMapCoverage.Release();
+            if (activePreview == this) activePreview = null;
             EditorApplication.update -= Tick;
             SceneView.beforeSceneGui -= BeforeScene;
             SceneView.duringSceneGui -= DrawHandles;
@@ -74,6 +80,8 @@ namespace TidalResonance.Editor
         private void LoadProfile()
         {
             var asset = string.IsNullOrEmpty(sceneId) ? null : AssetDatabase.LoadAssetAtPath<FogRegionProfile>(ProfilePath);
+            if (!asset && !string.IsNullOrEmpty(sceneId))
+                asset = AssetDatabase.LoadAssetAtPath<FogRegionProfile>("Assets/VFX/Fog2D/Editor/Profiles/fog_" + sceneId + ".asset");
             if (asset && asset.region.parts.Count > 0 && asset.region.parts.Count <= FogRegion.MaxParts)
                 region = JsonUtility.FromJson<FogRegion>(JsonUtility.ToJson(asset.region));
             else
@@ -91,16 +99,18 @@ namespace TidalResonance.Editor
 
         private void SaveProfile()
         {
-            if (!AssetDatabase.IsValidFolder(Profiles)) AssetDatabase.CreateFolder("Assets/VFX/Fog2D/Editor", "Profiles");
+            if (!AssetDatabase.IsValidFolder(Profiles)) AssetDatabase.CreateFolder("Assets/VFX/Fog2D", "Profiles");
             var asset = AssetDatabase.LoadAssetAtPath<FogRegionProfile>(ProfilePath);
             bool create = !asset;
             if (create) asset = CreateInstance<FogRegionProfile>();
             else Undo.RecordObject(asset, "保存雾区");
             asset.region = JsonUtility.FromJson<FogRegion>(JsonUtility.ToJson(region));
+            asset.region.Bend = region.Bend;
             if (create) AssetDatabase.CreateAsset(asset, ProfilePath);
             EditorUtility.SetDirty(asset);
             AssetDatabase.SaveAssetIfDirty(asset);
-            ShowNotification(new GUIContent("已保存本场景的雾区配置"));
+            EditorGUIUtility.PingObject(asset);
+            ShowNotification(new GUIContent("已保存雾区，可拖入相机组件"));
         }
 
         private void Tick()
@@ -131,6 +141,21 @@ namespace TidalResonance.Editor
         }
 
         private void AfterPipeline(ScriptableRenderContext context, Camera camera) => AfterCamera(camera);
+
+        // Consume the pending camera only once, regardless of window opening order.
+        internal static void CompositeBeforeLight(Camera camera)
+        {
+            if (activePreview) activePreview.AfterCamera(camera);
+        }
+
+        internal static FogSimulation DensitySource(Rect viewport)
+        {
+            var window = activePreview;
+            if (!window || !window.preview || window.view != 0 || window.progress <= 0) return null;
+            var sim = window.simulation;
+            if (!sim.Ready || sim.NeedsSeed) sim.Step(window.region, window.progress, 0);
+            return sim.Covers(viewport) ? sim : null;
+        }
 
         // Match the lighting preview's camera-completion hook. Never attach a component to a scene.
         private void AfterCamera(Camera camera)
@@ -271,6 +296,7 @@ namespace TidalResonance.Editor
             region.softness = Percent("雾团柔和度", region.softness, 20, 50);
             EditorGUI.BeginChangeCheck();
             region.size = EditorGUILayout.Slider("雾团尺度", region.size, .3f, 3.5f);
+            region.horizontalStretch = EditorGUILayout.Slider("雾团横向拉伸 (×)", region.horizontalStretch, 1, 8);
             region.retention = Percent("雾纹细节保留", region.retention);
             region.patchSize = EditorGUILayout.Slider("浓淡分区大小", region.patchSize, 1, 24);
             region.variation = Percent("局部浓淡差异", region.variation);
@@ -284,7 +310,7 @@ namespace TidalResonance.Editor
         {
             region.speed = EditorGUILayout.Slider("雾移动速度", region.speed, .5f, 1.5f);
             region.angle = EditorGUILayout.Slider("雾移动方向 (°)", region.angle, 0, 360);
-            region.bend = Percent("雾受涡流影响", region.bend);
+            region.Bend = Percent("雾受涡流影响", region.Bend, 0, FogRegion.MaxBendPercent);
             region.eddy = EditorGUILayout.Slider("涡流尺度", region.eddy, .4f, 2.5f);
             region.stretch = EditorGUILayout.Slider("沿流向拉伸", region.stretch, 1, 2.5f);
             region.power = Percent("湍流强度", region.power);

@@ -1,4 +1,18 @@
-# 2D 光影的临时素材与替换记录
+# 2D 光影与天气
+
+## 在游戏相机上启用
+
+1. 在使用项目 `Assets/Settings/Renderer2D.asset` 的正交相机上手动添加 `Tidal Resonance/Height Light Camera`。使用朝向 XY 地图、未旋转的 2D 相机。运行时仅对挂载且启用了组件的 Game 相机合成。Scene 视图仍由预览窗口控制。
+2. `Lighting Profile` 留空时，默认启用投影、散射、云隙光和昼夜循环。时刻来自 `GameClock.Seconds`，没有时钟时使用 08:00。云和雾按游戏帧时间移动，暂停时钟也会暂停流动。
+3. 需要自定义效果时，打开 `Tools/Tidal Resonance/光影预览`，设置光照、天气区域、调色和精度，点「另存运行时配置」，把生成的 `HeightLightProfile` 赋给相机。保存「手动调光」会固定太阳方向，保存「昼夜循环」才会跟随时钟。窗口中的选中对象覆盖、调试图、播放进度和 GPU 计时不会写入配置。
+4. 将已有配置拖入预览窗口顶部，点「读取」后可继续编辑，点「更新配置」写回。天气页的「保存到本机」仍只保存本机预览偏好。运行中的相机重新启用组件后读取最新光影配置。
+5. 需要局部雾时，在「雾区预览」保存后把 `FogRegionProfile` 赋给 `Fog Profile`。参考 [雾区说明](../Fog2D/README.md)。无需保持任一预览窗口打开。
+
+`HeightLightFeature` 在透明物体之后、后处理之前合成，先绘制雾，再绘制环境色和光影。每个相机独立持有高度场、雾场和地图遮罩。场景加载、卸载及瓦片变化会触发重新扫描。已有角色移动和换帧会更新体积，动态新增遮挡物或改变地图可见性后可调用 `HeightLightCamera.RefreshScene()`。使用 `SetProfiles(light, region)` 可同时切换配置并重置雾场。
+
+首次使用需要生成地图轮廓、读取精灵并计算建筑体积，首次进入雾区还会生成噪声纹理。大地图应在目标设备上核对首次开销和帧耗时。可通过配置中的「预览精度」调整采样开销。
+
+## 临时素材与替换记录
 
 当前建筑 Tilemap 用于演示。正式建筑可能换用全新的 Sprite。换图时保留结构线编辑器和光影计算，按新素材重新估算、校正结构线。旧图的控制点只对原图案有效。
 
@@ -33,6 +47,6 @@ git log --oneline -- Assets/VFX/VolumetricLight2D Assets/Editor/HeightLightPrevi
 两个预览窗口共用自动分面算法。旧版棱线识别和建筑配置读取已移除，预览不再依赖 `Editor/Profiles`。
 
 1. 在 `Tools/Tidal Resonance/光影结构线` 选择新 Sprite 或单个建筑 Tilemap。将形状设为「建筑」，检查分面、表面高度、世界法线和接地线。
-2. 核对 `Editor/HeightLightPreview.cs` 的 `Classify` 与 `Editor/LightStructure.cs` 的 `IsDemoBuilding`。新素材需要匹配场景分类规则，也可以选中对象后指定形状。用新图复测自动分面的屋檐、屋谷和烟囱。
+2. 核对 `Runtime/HeightLightRenderer.cs` 的 `Classify` 与 `Runtime/LightStructure.cs` 的 `IsDemoBuilding`。运行时通过 `Renderer2D.asset` 中的 `buildingSprites` 匹配现有四个建筑精灵，换图时同步更新列表。选中对象后指定形状只影响预览。用新图复测自动分面的屋檐、屋谷和烟囱。
 3. 若后续停用建筑 Tilemap，再复查 `RoofSilhouette.MapBounds`、`CellMatrix`、`Capture` 的拼图分支，以及两个窗口里的 Tilemap 选择和扫描。地形、水面等其他 Tilemap 不在本次替换范围内。
 4. 在光影预览里对照世界法线、表面受光和仅投影。左右换光应交换坡面明暗，墙面应单独受光，缩放实例后投影应保持接地。

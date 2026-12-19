@@ -1,15 +1,25 @@
-using UnityEditor;
+using UnityEngine.Rendering;
 using UnityEngine;
 
-namespace TidalResonance.Editor
+namespace TidalResonance.VFX
 {
     // The simulation lives in a padded world rectangle. No camera state enters Step.
     internal sealed class FogSimulation : System.IDisposable
     {
-        internal const string ShaderPath = "Assets/VFX/Fog2D/Editor/FogPreview.shader";
+        internal const string ShaderPath = "Assets/VFX/Fog2D/Runtime/Shaders/FogPreview.shader";
+        private readonly Shader shader;
+        private readonly MapCoverage coverage;
+        private static readonly int FogCopy = Shader.PropertyToID("_TidalFogBackground");
+
+        internal FogSimulation(Shader shader, MapCoverage coverage)
+        {
+            this.shader = shader;
+            this.coverage = coverage;
+        }
+
         private const float Padding = 2;
         private readonly Vector4[] boxes = new Vector4[FogRegion.MaxParts];
-        private Texture2D flow;
+        private Texture2D flow, mist;
         private Material material;
         private RenderTexture current, next;
         private Rect domain;
@@ -31,8 +41,7 @@ namespace TidalResonance.Editor
         {
             if (!material)
             {
-                Shader shader = AssetDatabase.LoadAssetAtPath<Shader>(ShaderPath);
-                if (!shader || !shader.isSupported || ShaderUtil.ShaderHasError(shader))
+                if (!shader || !shader.isSupported)
                 {
                     Error = "雾效着色器不可用，请检查 Console 和 " + ShaderPath;
                     return false;
@@ -40,6 +49,8 @@ namespace TidalResonance.Editor
                 material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
                 flow = FogFlow.Create();
                 material.SetTexture("_Flow", flow);
+                mist = FogFlow.CreateMist();
+                material.SetTexture("_MistNoise", mist);
             }
 
             if (domain != area || !current || !next || !current.IsCreated() || !next.IsCreated())
@@ -51,8 +62,8 @@ namespace TidalResonance.Editor
                 int h = Mathf.Max(32, Mathf.CeilToInt(domain.height * scale));
                 if (!current || !next || current.width != w || current.height != h)
                 {
-                    Object.DestroyImmediate(current);
-                    Object.DestroyImmediate(next);
+                    VfxResources.Release(current);
+                    VfxResources.Release(next);
                     current = Buffer(w, h);
                     next = Buffer(w, h);
                 }
@@ -68,9 +79,7 @@ namespace TidalResonance.Editor
 
         private static RenderTexture Buffer(int width, int height)
         {
-            var format = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf)
-                ? RenderTextureFormat.RGHalf : RenderTextureFormat.ARGBHalf;
-            return new RenderTexture(width, height, 0, format, RenderTextureReadWrite.Linear)
+            return new RenderTexture(width, height, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
             {
                 filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp,
                 hideFlags = HideFlags.HideAndDontSave, name = "Fog world history"
@@ -96,7 +105,8 @@ namespace TidalResonance.Editor
             material.SetVector("_Shape", new Vector4(p.eddy * 10, p.stretch, p.power, p.detail));
             material.SetVector("_Motion", new Vector4(axis.x, axis.y, wind, phase));
             material.SetVector("_Wind", new Vector4(velocity.x, velocity.y, travel.x, travel.y));
-            material.SetVector("_Mist", new Vector4(p.size, p.retention, p.bend, p.incoming));
+            material.SetVector("_Mist", new Vector4(p.size, p.retention, p.Bend, p.incoming));
+            material.SetFloat("_HorizontalStretch", Mathf.Clamp(p.horizontalStretch, 1, 8));
             material.SetVector("_Weather", new Vector4(progress, p.patchSize, p.variation, p.border));
             material.SetVector("_Appearance", new Vector4(p.density, p.coverage, p.softness, p.refraction * 1.6f));
             material.SetColor("_FogTint", p.tint);
@@ -113,12 +123,42 @@ namespace TidalResonance.Editor
             finally { RenderTexture.active = previous; }
         }
 
-        internal void Composite(RenderTexture target, Rect viewport, int view)
+        internal bool Covers(Rect viewport) => Ready && viewport.Overlaps(domain);
+
+        // Use the density debug pass so region falloff, history and coverage stay identical.
+        internal void DrawDensity(Rect viewport, RenderTexture target)
         {
-            if (!Ready || !target || (view == 0 && !viewport.Overlaps(domain))) return;
+            material.SetVector("_Viewport", Frame(viewport));
+            material.SetInt("_View", 1);
+            material.SetTexture("_Cloud", current);
+            Graphics.Blit(Texture2D.blackTexture, target, material, 1);
+        }
+
+        private void BindComposite(Rect viewport, int view)
+        {
+            if (view == 0) coverage.Bind(material, viewport);
             material.SetVector("_Viewport", Frame(viewport));
             material.SetInt("_View", view);
             material.SetTexture("_Cloud", current);
+        }
+
+        internal void Composite(CommandBuffer cmd, RenderTargetIdentifier target, RenderTextureDescriptor desc, Rect viewport)
+        {
+            if (!Covers(viewport)) return;
+            BindComposite(viewport, 0);
+            desc.depthBufferBits = 0;
+            desc.msaaSamples = 1;
+            desc.bindMS = false;
+            cmd.GetTemporaryRT(FogCopy, desc, FilterMode.Bilinear);
+            cmd.Blit(target, FogCopy);
+            cmd.Blit(FogCopy, target, material, 1);
+            cmd.ReleaseTemporaryRT(FogCopy);
+        }
+
+        internal void Composite(RenderTexture target, Rect viewport, int view)
+        {
+            if (!Ready || !target || (view == 0 && !viewport.Overlaps(domain))) return;
+            BindComposite(viewport, view);
             var desc = target.descriptor;
             desc.depthBufferBits = 0;
             desc.msaaSamples = 1;
@@ -139,10 +179,11 @@ namespace TidalResonance.Editor
 
         public void Dispose()
         {
-            Object.DestroyImmediate(current);
-            Object.DestroyImmediate(next);
-            Object.DestroyImmediate(material);
-            Object.DestroyImmediate(flow);
+            VfxResources.Release(current);
+            VfxResources.Release(next);
+            VfxResources.Release(material);
+            VfxResources.Release(flow);
+            VfxResources.Release(mist);
         }
     }
 }

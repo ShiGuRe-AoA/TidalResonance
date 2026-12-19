@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using static System.Math;
 
-namespace TidalResonance.Editor
+namespace TidalResonance.VFX
 {
     internal sealed partial class RoofTrace
     {

@@ -2,12 +2,59 @@ using System;
 using UnityEngine;
 using Complex = System.Numerics.Complex;
 
-namespace TidalResonance.Editor
+namespace TidalResonance.VFX
 {
-    // Same periodic spectrum as the HTML preview. RG = curl, B = cloud pattern.
+    // RG = curl, B = stationary damp patches.
     internal static class FogFlow
     {
         private const int N = 256;
+
+        // Same five octaves as the dual-speed HTML preview. Keep the large tile
+        // independent of the FFT so changing the mist cannot change the vortex.
+        internal static Texture2D CreateMist()
+        {
+            const int size = 1024;
+            var values = new float[size * size];
+            uint seed = 127;
+            for (int cells = 16, weight = 16; cells <= 256; cells *= 2, weight /= 2)
+            {
+                var grid = new float[cells * cells];
+                for (int i = 0; i < grid.Length; i++)
+                {
+                    seed = unchecked(seed * 1664525u + 1013904223u);
+                    grid[i] = seed / 4294967296f;
+                }
+                int span = size / cells;
+                var blend = new float[span];
+                for (int i = 0; i < span; i++)
+                    blend[i] = Mathf.SmoothStep(0, 1, (float)i / span);
+                for (int y = 0; y < size; y++)
+                {
+                    int row = y / span * cells;
+                    int next = (row + cells) % grid.Length;
+                    float t = blend[y % span];
+                    for (int x = 0; x < size; x++)
+                    {
+                        int a = x / span, b = (a + 1) % cells;
+                        float u = blend[x % span];
+                        float top = Mathf.LerpUnclamped(grid[row + a], grid[row + b], u);
+                        float bottom = Mathf.LerpUnclamped(grid[next + a], grid[next + b], u);
+                        values[y * size + x] += weight * Mathf.LerpUnclamped(top, bottom, t);
+                    }
+                }
+            }
+            var pixels = new byte[values.Length];
+            for (int i = 0; i < pixels.Length; i++)
+                pixels[i] = (byte)Mathf.RoundToInt(values[i] * (255f / 31));
+            var texture = new Texture2D(size, size, TextureFormat.R8, true, true)
+            {
+                name = "Fog dual-speed mist", wrapMode = TextureWrapMode.Repeat,
+                filterMode = FilterMode.Bilinear, hideFlags = HideFlags.HideAndDontSave
+            };
+            texture.SetPixelData(pixels, 0);
+            texture.Apply(true, true);
+            return texture;
+        }
 
         internal static Texture2D Create()
         {

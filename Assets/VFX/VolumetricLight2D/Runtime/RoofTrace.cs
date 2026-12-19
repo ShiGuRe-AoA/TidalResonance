@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using static UnityEngine.Mathf;
 
-namespace TidalResonance.Editor
+namespace TidalResonance.VFX
 {
     // Pixel-space solver shared by whole Tilemaps and Sprites. The input is an
     // upright silhouette, with y increasing towards the viewer. All auxiliary

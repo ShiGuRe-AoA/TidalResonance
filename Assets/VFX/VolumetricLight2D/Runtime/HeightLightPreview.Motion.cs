@@ -2,22 +2,22 @@ using System.Collections.Generic;
 using UnityEngine;
 using Clock = System.Diagnostics.Stopwatch;
 
-namespace TidalResonance.Editor
+namespace TidalResonance.VFX
 {
-    internal sealed partial class HeightLightPreview
+    internal sealed partial class HeightLightRenderer
     {
-        private readonly HashSet<SpriteRenderer> tracked = new HashSet<SpriteRenderer>();
+        internal readonly HashSet<SpriteRenderer> tracked = new HashSet<SpriteRenderer>();
         private readonly HashSet<Vector2Int> changedTiles = new HashSet<Vector2Int>();
-        private RenderTexture movingHeight, movingOwner;
+        internal RenderTexture movingHeight, movingOwner;
         private Texture2D heightPatch, ownerPatch;
-        private bool rebuildMoving, movingVisible;
+        internal bool rebuildMoving, movingVisible;
 
         private void ReleaseMovingField()
         {
-            DestroyImmediate(movingHeight);
-            DestroyImmediate(movingOwner);
-            DestroyImmediate(heightPatch);
-            DestroyImmediate(ownerPatch);
+            VfxResources.Release(movingHeight);
+            VfxResources.Release(movingOwner);
+            VfxResources.Release(heightPatch);
+            VfxResources.Release(ownerPatch);
         }
 
         // Only touch resident cells, even if a character teleports across the world.
@@ -48,7 +48,7 @@ namespace TidalResonance.Editor
             if (expired.Count != 0) resident = default;
         }
 
-        private void TrackMotion()
+        internal void TrackMotion()
         {
             bool moved = false;
             for (int i = 0; i < proxies.Count; i++)
@@ -108,7 +108,7 @@ namespace TidalResonance.Editor
         // A second interval field preserves gaps between moving and static
         // blockers. Only dirty tiles are cleared and recomposed, including
         // every other moving object that intersects the same tile.
-        private void UpdateMovingField()
+        internal void UpdateMovingField()
         {
             movingVisible = false;
             foreach (var obj in proxies)

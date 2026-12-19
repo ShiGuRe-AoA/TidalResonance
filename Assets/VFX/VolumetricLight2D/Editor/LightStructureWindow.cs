@@ -1,3 +1,5 @@
+using LightShape = TidalResonance.VFX.LightShape;
+using TidalResonance.VFX;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Tilemaps;
@@ -90,7 +92,7 @@ namespace TidalResonance.Editor
             source = resolved;
             image = next;
             var renderer = sprite && value is GameObject obj ? obj.GetComponentInChildren<SpriteRenderer>() : null;
-            var shape = map ? LightShape.Roof : HeightLightPreview.Classify(renderer, id);
+            var shape = map ? LightShape.Roof : HeightLightRenderer.Classify(renderer, id);
             if (shape == LightShape.Ignore) shape = LightShape.Rock;
             warning = null;
             DestroyImmediate(art);
