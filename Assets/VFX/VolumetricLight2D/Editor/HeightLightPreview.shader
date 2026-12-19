@@ -71,6 +71,24 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 return float3(id, attached ? -id : id, abs(id) + .5);
             }
 
+            #if defined(TR_HEIGHT_SKIP)
+            sampler2D _Top4, _Top16;
+            float4 _GridSize; // source dimensions and inverse dimensions
+
+            // Batch lengths limit the span to less than one tile per axis.
+            // The four corners cover all touched tiles, even on diagonals.
+            bool ClearBatch(sampler2D tops, float block, float2 first, float2 last, float ray)
+            {
+                float2 size = _GridSize.xy / block;
+                float2 a = (floor(first * size) + .5) / size;
+                float2 b = (floor(last * size) + .5) / size;
+                float h = max(tex2Dlod(tops, float4(a, 0, 0)).r, tex2Dlod(tops, float4(b, 0, 0)).r);
+                h = max(h, tex2Dlod(tops, float4(a.x, b.y, 0, 0)).r);
+                h = max(h, tex2Dlod(tops, float4(b.x, a.y, 0, 0)).r);
+                return h <= ray;
+            }
+            #endif
+
             // Solids keep the nearest strongest blocker. Foliage attenuates
             // along the ray, using its mean distance for the penumbra.
             float2 Visibility(float2 start, float z, int budget, float3 ignored)
@@ -87,8 +105,38 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float stride = reach / steps;
                 float2 hit = float2(1, 0);
                 float2 foliage = 0; // total coverage, coverage-weighted distance
-                [loop]
-                for (int s = 0; s < steps; ++s)
+                int s = 0;
+                #if defined(TR_HEIGHT_SKIP)
+                // At grazing angles the step budget can stretch the stride.
+                // Count original sample intervals, keeping a one-texel margin.
+                float cellsPerStep = max(abs(_Sun.x), abs(_Sun.y)) * stride / _Field.w;
+                int coarse = 1 + (int)(15 / max(1.0, cellsPerStep));
+                int fine = 1 + (int)(3 / max(1.0, cellsPerStep));
+                [loop] while (s < steps)
+                {
+                    if (budget == 384)
+                    {
+                        float d = (s + .5) * stride;
+                        float2 first = start + delta * d;
+                        float lower = z + _Sun.z * d + bias;
+                        if (coarse >= 4 && s + coarse <= steps && ClearBatch(_Top16, 16, first,
+                            start + delta * ((s + coarse - .5) * stride), lower))
+                        {
+                            s += coarse;
+                            continue;
+                        }
+                        if (fine >= 2 && s + fine <= steps && ClearBatch(_Top4, 4, first,
+                            start + delta * ((s + fine - .5) * stride), lower))
+                        {
+                            s += fine;
+                            continue;
+                        }
+                    }
+                    int end = budget == 384 ? min(s + 4, steps) : steps;
+                #else
+                    int end = steps;
+                #endif
+                [loop] for (; s < end; ++s)
                 {
                     float dist = (s + .5) * stride;
                     float2 uv = start + delta * dist;
@@ -109,6 +157,9 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     // Static and moving masks cover the same step. Count it once.
                     foliage += blocked.y * float2(1, dist);
                 }
+                #if defined(TR_HEIGHT_SKIP)
+                }
+                #endif
                 if (foliage.x > 0)
                 {
                     // Stride is horizontal. Include the vertical travel so the
@@ -226,6 +277,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #pragma target 3.5
             #pragma vertex vert_img
             #pragma fragment frag
+            #pragma multi_compile_local_fragment _ TR_HEIGHT_SKIP
 
             sampler2D _ShadowMask, _AirMask;
             float2 _Fill;       // ambient floor, additional upward-facing fill
@@ -420,6 +472,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #pragma target 3.5
             #pragma vertex vert_img
             #pragma fragment shadowMask
+            #pragma multi_compile_local_fragment _ TR_HEIGHT_SKIP
 
             float4 _Receivers_TexelSize;
 
@@ -862,6 +915,30 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             {
                 float2 world = _OpeningBounds.xy + input.uv * _OpeningBounds.zw;
                 return CloudTransmission(world, 0);
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "ReduceHeight"
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment reduceHeight
+            float4 _MainTex_TexelSize;
+            float _ReduceCasters;
+            float reduceHeight(v2f_img input) : SV_Target
+            {
+                float top = 0;
+                [unroll] for (int i = 0; i < 16; ++i)
+                {
+                    float2 uv = input.uv + (float2(i % 4, i / 4) - 1.5) * abs(_MainTex_TexelSize.xy);
+                    float4 cell = tex2Dlod(_MainTex, float4(uv, 0, 0));
+                    if (_ReduceCasters > 0 && _Moving > 0)
+                        cell = max(cell, tex2Dlod(_MovingHeight, float4(uv, 0, 0)));
+                    top = max(top, max(cell.r, cell.b));
+                }
+                return top;
             }
             ENDCG
         }

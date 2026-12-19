@@ -96,6 +96,8 @@ namespace TidalResonance.Editor
         private static readonly GUIContent QualityLabel = new GUIContent("预览精度",
             "精细使用原始精度。均衡在大视口半分辨率采样散射。性能进一步降低地面精度。表面和法线保持全分辨率。");
         private int quality = 1;
+        [SerializeField] private bool hierarchicalShadows;
+        private const string HeightSkipKeyword = "TR_HEIGHT_SKIP";
         private float lastDirection, lastElevation;
         private bool showTimings;
         private double scanMs, bakeMs, fieldMs, surfaceMs, uploadMs, submitMs;
@@ -293,6 +295,8 @@ namespace TidalResonance.Editor
         private void DrawStructureControls()
         {
             EditorGUILayout.LabelField("高度场与建筑", EditorStyles.boldLabel);
+            hierarchicalShadows = EditorGUILayout.ToggleLeft(new GUIContent("分层加速地表阴影",
+                "用 4×4 和 16×16 最大高度跳过空区。仅影响地表投影，密集场景可能更慢。"), hierarchicalShadows);
             EditorGUI.BeginChangeCheck();
             quality = EditorGUILayout.Popup(QualityLabel, quality, QualityLabels);
             heightScale = EditorGUILayout.Slider("全局高度倍率", heightScale, .4f, 1.6f);
@@ -915,6 +919,14 @@ namespace TidalResonance.Editor
             material.SetFloat("_RaySoftness", raySoftness);
         }
 
+        private static RenderTexture HeightLevel(int w, int h)
+        {
+            var rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.RHalf, RenderTextureReadWrite.Linear);
+            rt.filterMode = FilterMode.Point;
+            rt.wrapMode = TextureWrapMode.Clamp;
+            return rt;
+        }
+
         private void RenderOverlay(RenderTexture target, Rect bounds)
         {
             if (view == 0) PreviewMapCoverage.Bind(material, bounds);
@@ -982,6 +994,7 @@ namespace TidalResonance.Editor
             }
             var old = RenderTexture.active;
             RenderTexture mask = null, air = null, temp = null, localFog = null, shaftLight = null, openings = null;
+            RenderTexture level4 = null, level16 = null;
             void Filter(RenderTexture source, int pass)
             {
                 material.SetVector("_BlurAxis", new Vector4(1f / source.width, 0, 0, 0));
@@ -991,6 +1004,22 @@ namespace TidalResonance.Editor
             }
             try
             {
+                // Field tiles are 64 texels wide. Both reductions cover whole blocks,
+                // including any moving casters, without padding or temporal caching.
+                if (hierarchicalShadows && (view == 0 || view == 2 || view == 7))
+                {
+                    level4 = HeightLevel(width / 4, height / 4);
+                    level16 = HeightLevel(width / 16, height / 16);
+                    int reduce = material.FindPass("ReduceHeight");
+                    material.SetFloat("_ReduceCasters", 1);
+                    Graphics.Blit(heights, level4, material, reduce);
+                    material.SetFloat("_ReduceCasters", 0);
+                    Graphics.Blit(level4, level16, material, reduce);
+                    material.SetVector("_GridSize", new Vector4(width, height, 1f / width, 1f / height));
+                    material.SetTexture("_Top4", level4);
+                    material.SetTexture("_Top16", level16);
+                    material.EnableKeyword(HeightSkipKeyword);
+                }
                 if (soften)
                 {
                     temp = Buffer(target.width, target.height);
@@ -1066,6 +1095,14 @@ namespace TidalResonance.Editor
             finally
             {
                 RenderTexture.active = old;
+                if (level4)
+                {
+                    material.DisableKeyword(HeightSkipKeyword);
+                    material.SetTexture("_Top4", null);
+                    material.SetTexture("_Top16", null);
+                    RenderTexture.ReleaseTemporary(level4);
+                }
+                if (level16) RenderTexture.ReleaseTemporary(level16);
                 if (openings)
                 {
                     material.SetTexture("_Openings", null);
