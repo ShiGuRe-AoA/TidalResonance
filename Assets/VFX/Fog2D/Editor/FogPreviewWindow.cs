@@ -13,6 +13,7 @@ namespace TidalResonance.Editor
         private static readonly string[] Views = { "合成", "雾密度", "流场", "区域过渡", "原图" };
         [SerializeField] private FogRegion region = new FogRegion();
         [SerializeField] private string sceneId;
+        [SerializeField] private FogRegionProfile profile, loadedProfile;
         [SerializeField] private Vector2 probe;
         [SerializeField] private int selected;
         [SerializeField] private float progress;
@@ -74,22 +75,34 @@ namespace TidalResonance.Editor
                 return;
             }
             sceneId = key;
-            LoadProfile();
+            LoadSceneProfile();
         }
 
-        private void LoadProfile()
+        private void LoadSceneProfile()
         {
             var asset = string.IsNullOrEmpty(sceneId) ? null : AssetDatabase.LoadAssetAtPath<FogRegionProfile>(ProfilePath);
             if (!asset && !string.IsNullOrEmpty(sceneId))
                 asset = AssetDatabase.LoadAssetAtPath<FogRegionProfile>("Assets/VFX/Fog2D/Editor/Profiles/fog_" + sceneId + ".asset");
-            if (asset && asset.region.parts.Count > 0 && asset.region.parts.Count <= FogRegion.MaxParts)
+            LoadProfile(asset, true);
+        }
+
+        private void LoadProfile(FogRegionProfile asset, bool sceneFallback = false)
+        {
+            if (asset && asset.region?.parts != null && asset.region.parts.Count > 0 && asset.region.parts.Count <= FogRegion.MaxParts)
                 region = JsonUtility.FromJson<FogRegion>(JsonUtility.ToJson(asset.region));
-            else
+            else if (sceneFallback)
             {
+                asset = null;
                 region = new FogRegion();
                 var scene = SceneView.lastActiveSceneView;
                 if (scene) region.parts[0] = new Rect((Vector2)scene.pivot - new Vector2(8, 5), new Vector2(16, 10));
             }
+            else
+            {
+                ShowNotification(new GUIContent("雾区范围无效，已保留当前预览"));
+                return;
+            }
+            profile = loadedProfile = asset;
             selected = 0;
             probe = region.parts[0].center;
             progress = 0;
@@ -97,20 +110,46 @@ namespace TidalResonance.Editor
             Repaint();
         }
 
-        private void SaveProfile()
+        private void SaveProfile(string path, bool createOnly = false)
         {
-            if (!AssetDatabase.IsValidFolder(Profiles)) AssetDatabase.CreateFolder("Assets/VFX/Fog2D", "Profiles");
-            var asset = AssetDatabase.LoadAssetAtPath<FogRegionProfile>(ProfilePath);
+            if (string.IsNullOrEmpty(path)) return;
+            var asset = AssetDatabase.LoadMainAssetAtPath(path) as FogRegionProfile;
+            if ((createOnly || !asset) && System.IO.File.Exists(path))
+            {
+                ShowNotification(new GUIContent("文件已存在，请使用新名称另存"));
+                return;
+            }
             bool create = !asset;
             if (create) asset = CreateInstance<FogRegionProfile>();
             else Undo.RecordObject(asset, "保存雾区");
             asset.region = JsonUtility.FromJson<FogRegion>(JsonUtility.ToJson(region));
             asset.region.Bend = region.Bend;
-            if (create) AssetDatabase.CreateAsset(asset, ProfilePath);
+            if (create) AssetDatabase.CreateAsset(asset, path);
             EditorUtility.SetDirty(asset);
             AssetDatabase.SaveAssetIfDirty(asset);
+            profile = loadedProfile = asset;
             EditorGUIUtility.PingObject(asset);
             ShowNotification(new GUIContent("已保存雾区，可拖入相机组件"));
+        }
+
+        private void DrawProfile()
+        {
+            using (new EditorGUI.DisabledScope(Application.isPlaying))
+            {
+                profile = (FogRegionProfile)EditorGUILayout.ObjectField("雾区配置", profile, typeof(FogRegionProfile), false);
+                using (new EditorGUILayout.HorizontalScope())
+                {
+                    using (new EditorGUI.DisabledScope(!profile))
+                        if (GUILayout.Button("读取")) { LoadProfile(profile); Refresh(); }
+                    using (new EditorGUI.DisabledScope(!profile || profile != loadedProfile || !AssetDatabase.IsMainAsset(profile)))
+                        if (GUILayout.Button("更新配置")) SaveProfile(AssetDatabase.GetAssetPath(profile));
+                    if (GUILayout.Button("另存运行时配置"))
+                        SaveProfile(EditorUtility.SaveFilePanelInProject("另存运行时雾区配置", "FogRegion", "asset",
+                            "选择新的雾区配置文件", Profiles), true);
+                }
+                if (profile && profile != loadedProfile)
+                    EditorGUILayout.HelpBox("点击「读取」载入所选配置，会替换当前预览。", MessageType.Info);
+            }
         }
 
         private void Tick()
@@ -221,6 +260,7 @@ namespace TidalResonance.Editor
                 }
             }
             scroll = EditorGUILayout.BeginScrollView(scroll);
+            DrawProfile();
             shapeOpen = EditorGUILayout.Foldout(shapeOpen, "地图范围与起散", true);
             if (shapeOpen) DrawRegion();
             fogOpen = EditorGUILayout.Foldout(fogOpen, "混合起雾与外观", true);
@@ -231,10 +271,14 @@ namespace TidalResonance.Editor
             using (new EditorGUI.DisabledScope(string.IsNullOrEmpty(sceneId) || Application.isPlaying))
             using (new EditorGUILayout.HorizontalScope())
             {
-                if (GUILayout.Button("保存本场景雾区")) SaveProfile();
-                if (GUILayout.Button("重新读取")) { LoadProfile(); Refresh(); }
+                if (GUILayout.Button("保存本场景雾区"))
+                {
+                    if (!AssetDatabase.IsValidFolder(Profiles)) AssetDatabase.CreateFolder("Assets/VFX/Fog2D", "Profiles");
+                    SaveProfile(ProfilePath);
+                }
+                if (GUILayout.Button("读取本场景雾区")) { LoadSceneProfile(); Refresh(); }
             }
-            EditorGUILayout.HelpBox("仅保存到独立配置。切换场景前请保存。当前版本按位置触发，暂不限制时段。", MessageType.None);
+            EditorGUILayout.HelpBox("本场景按钮按场景 GUID 读写。切换场景会重新加载，请先保存。", MessageType.None);
             if (EditorGUI.EndChangeCheck()) Refresh();
         }
 
