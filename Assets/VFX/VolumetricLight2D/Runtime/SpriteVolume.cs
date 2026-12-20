@@ -69,7 +69,7 @@ namespace TidalResonance.VFX
         }
 
         // Shading only. Keep detail out of the volume sampled by the shadow caster.
-        private Vector2[] buildingSlopes;
+        private volatile Vector2[] buildingSlopes;
 
         internal Vector2[] BuildingSlopes()
         {

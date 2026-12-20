@@ -1,4 +1,5 @@
 using TidalResonance.Characters;
+using Unity.Profiling;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
@@ -21,6 +22,8 @@ namespace TidalResonance.VFX
         private FogMap fogMap;
         private int lastFrame = -1;
         private bool reload;
+        private static readonly ProfilerMarker AdvanceMarker = new ProfilerMarker("HeightLight.ClockAndFog");
+        private static readonly ProfilerMarker CompositeMarker = new ProfilerMarker("HeightLight.Composite");
 
         private void OnEnable()
         {
@@ -136,12 +139,15 @@ namespace TidalResonance.VFX
                 coverage.cullingMask = camera.cullingMask;
                 RefreshScene();
             }
-            Advance();
+            using (AdvanceMarker.Auto()) Advance();
             var bounds = HeightLightRenderer.VisibleBounds(camera);
             if (!lighting.Render(bounds, desc.width, desc.height)) return;
             // RenderOverlay reads the fog density first. Record the visible fog before the light blend.
-            fog?.Composite(cmd, target, desc, bounds);
-            lighting.Composite(cmd, target);
+            using (CompositeMarker.Auto())
+            {
+                fog?.Composite(cmd, target, desc, bounds);
+                lighting.Composite(cmd, target);
+            }
         }
     }
 }
