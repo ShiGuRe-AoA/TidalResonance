@@ -1,0 +1,20 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: ea19e342ea664a0428821cffa0bb8ee2, type: 3}
+  m_Name: DialogSettings
+  m_EditorClassIdentifier: 
+  windowPrefab: {fileID: 5777938029332389975, guid: 096dff30f406f0642843e1d3c416c6de, type: 3}
+  characters:
+  - {fileID: 11400000, guid: 5421cd28e6d348019c195d4ee2070352, type: 2}
+  - {fileID: 11400000, guid: 2dd5156793b744a28bc19e06fedcc370, type: 2}
+  - {fileID: 11400000, guid: 775bd3d8326d4659974ed97d274af6e5, type: 2}
+  - {fileID: 11400000, guid: 1993b0f09bab30f4bb6ce3d1d1e52b72, type: 2}

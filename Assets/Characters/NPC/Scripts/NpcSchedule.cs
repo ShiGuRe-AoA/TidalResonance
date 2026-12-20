@@ -45,6 +45,8 @@ namespace TidalResonance.Characters
         public event Action<string, bool> Finished;
         public event Action<string, NpcAction, bool> ActionResolved;
         public static event Action<NpcCharacterCore, string> WorldEvent;
+        internal static void PublishWorldEvent(NpcCharacterCore actor, string id) =>
+            WorldEvent?.Invoke(actor, id);
 
         private static readonly List<NpcSchedule> Active = new List<NpcSchedule>();
         private static readonly List<NpcSchedule> Batch = new List<NpcSchedule>();
@@ -318,7 +320,7 @@ namespace TidalResonance.Characters
                     ok = Core.TryInteract(action);
                 else
                 {
-                    WorldEvent?.Invoke(Core, action.targetId);
+                    PublishWorldEvent(Core, action.targetId);
                     ok = true;
                 }
             }
