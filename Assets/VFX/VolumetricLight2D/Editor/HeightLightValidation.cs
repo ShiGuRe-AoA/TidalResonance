@@ -152,6 +152,10 @@ namespace TidalResonance.Editor
             }
             Check(cell.g < 0 && cell.a > cell.b && -1 - cell.g > 0 && owners.x == 7 && owners.y == 7,
                 "Fixture lost the gap between arm and housing");
+            Check(cell.a > volume.FixtureFootBand && -1 - cell.g > volume.FixtureFootBand,
+                "Suspended arm or housing classified as lamp support");
+            Check(volume.Data[image.Last[2] * width + 2].z <= volume.FixtureFootBand,
+                "Lamp post excluded from self shadows");
         }
 
         // Use the actual lamp and its animation frame. Keep the environment at midnight

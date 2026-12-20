@@ -7,6 +7,7 @@ namespace TidalResonance.VFX
     internal sealed partial class HeightLightRenderer
     {
         private readonly List<HeightPointLight> points = new List<HeightPointLight>();
+        // Values index the sorted proxies so animated frames use their current ground reference.
         private readonly Dictionary<Renderer, int> fixtures = new Dictionary<Renderer, int>();
         private readonly MaterialPropertyBlock pointProperties = new MaterialPropertyBlock();
         private static readonly int PointSource = Shader.PropertyToID("_TRPointSource");
@@ -58,7 +59,7 @@ namespace TidalResonance.VFX
                 if (changed)
                 {
                     lamp.RefreshFixture();
-                    if (lamp.Fixture) fixtures[lamp.Fixture] = 0;
+                    if (lamp.Fixture) fixtures[lamp.Fixture] = -1;
                 }
                 var go = lamp.gameObject;
                 if (view != 0 || (coverage.cullingMask & (1 << go.layer)) == 0 ||
@@ -110,7 +111,6 @@ namespace TidalResonance.VFX
                 var profile = draft ? draft : lamp.profile;
                 pointProperties.SetFloat("_PointDebug", debugPointShadows && draft ? 1 : 0);
                 var mode = draft ? previewOcclusion : PointOcclusion.Normal;
-                pointProperties.SetFloat("_PointIgnoreFixture", mode == PointOcclusion.IgnoreFixture ? 1 : 0);
                 float strength = profile ? profile.contactStrength : lamp.shadowStrength;
                 if (mode == PointOcclusion.Off) strength = 0;
                 bool soft = profile && profile.soften && profile.farSoftness > 0 && strength > 0;
@@ -118,7 +118,19 @@ namespace TidalResonance.VFX
                 if (QualitySettings.activeColorSpace == ColorSpace.Linear) rgb = rgb.linear;
                 rgb *= PointPower(lamp);
                 int owner = 0;
-                if (lamp.Fixture) fixtures.TryGetValue(lamp.Fixture, out owner);
+                float supportLimit = -1;
+                if (lamp.Fixture && fixtures.TryGetValue(lamp.Fixture, out int index) &&
+                    (uint)index < proxies.Count && proxies[index].source == lamp.Fixture)
+                {
+                    var proxy = proxies[index];
+                    owner = proxy.id;
+                    if (mode == PointOcclusion.Normal)
+                    {
+                        float pixel = proxy.bounds.size.y / proxy.volume.Image.H * Gain(proxy);
+                        supportLimit = proxy.lift + proxy.volume.FixtureFootBand * pixel;
+                    }
+                }
+                pointProperties.SetFloat("_PointSupportLimit", supportLimit);
                 pointProperties.SetTexture("_PointField", heights);
                 pointProperties.SetVector("_PointRect", new Vector4(center.x, center.y, span.x, span.y));
                 pointProperties.SetVector("_PointLight", new Vector4(center.x, center.y - lamp.height,

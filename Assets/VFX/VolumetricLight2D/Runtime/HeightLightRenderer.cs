@@ -222,10 +222,15 @@ namespace TidalResonance.VFX
             skippedMaps = 0;
             foreach (var map in Object.FindObjectsByType<TilemapRenderer>(FindObjectsSortMode.None)) Register(map, previous);
             foreach (var sprite in Object.FindObjectsByType<SpriteRenderer>(FindObjectsSortMode.None)) Register(sprite, previous);
-            proxies.Sort((a, b) => b.bounds.min.y.CompareTo(a.bounds.min.y));
-            foreach (var proxy in proxies)
-                if (proxy.fixture) fixtures[proxy.source] = proxy.id;
+            SortProxies();
             scanMs = Elapsed(started);
+        }
+
+        private void SortProxies()
+        {
+            proxies.Sort((a, b) => b.bounds.min.y.CompareTo(a.bounds.min.y));
+            for (int i = 0; i < proxies.Count; i++)
+                if (proxies[i].fixture) fixtures[proxies[i].source] = i;
         }
 
         // World Y increases north, source rows increase south. Keep the

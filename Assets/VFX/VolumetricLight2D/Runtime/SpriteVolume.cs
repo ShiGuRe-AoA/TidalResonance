@@ -235,6 +235,10 @@ namespace TidalResonance.VFX
 
         internal bool IsFoliage(int index) => trunkRadii != null && TrunkRadius(index) == 0;
 
+        // Source pixels above the root. Allow for uneven feet and the rounded
+        // edges of the base without using the light radius or screen resolution.
+        internal float FixtureFootBand => Max(1f, Image.Span * .04f);
+
         // A hanging fixture shares one ground reference across its entire
         // silhouette. Thickness changes the cross section, never the arm height.
         private void Fixture(float depth)

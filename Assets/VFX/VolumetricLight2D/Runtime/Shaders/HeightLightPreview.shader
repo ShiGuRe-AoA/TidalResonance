@@ -402,7 +402,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float4 _PointShadow; // far strength, transition distance, contact and far softness
             float4 _PointWindow; // lower corner and size in camera UV
             float4 _PointFilter; // mask texel XY, source radius in pixels
-            float _PointDebug, _PointMistLod, _PointIgnoreFixture;
+            float _PointDebug, _PointMistLod, _PointSupportLimit;
             sampler2D _TRPointMask, _TRPointHorizontal;
 
             struct PointVertexData
@@ -429,17 +429,19 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             PointVertexData maskVertex(uint id : SV_VertexID) { return PointQuad(id, true); }
 
             float2 PointBlock(sampler2D field, sampler2D owners, float2 uv, float z,
-                              float3 ignore, float rise, float2 neighbour, bool aperture)
+                              float3 ignore, float rise, float2 neighbour)
             {
                 float4 body = tex2Dlod(field, float4(uv, 0, 0));
                 if (max(body.r, body.b) + rise <= z) return 0;
                 float2 ids = tex2Dlod(owners, float4(uv, 0, 0)).rg;
-                // Only this emitter sees through its luminous window. Preserve
-                // the housing for other lights and keep the pole opaque.
-                if (_PointCore.w > 0 && (_PointIgnoreFixture > 0 || aperture))
+                // Only ground-connected runs cast back onto their own light.
+                // G < 0 encodes a second solid; leave ordinary foliage intact.
+                if (_PointCore.w > 0)
                 {
-                    if (ids.x == _PointCore.w) body.r = body.a = 0;
-                    if (body.g < 0 && ids.y == _PointCore.w) body.g = body.b = 0;
+                    if (ids.x == _PointCore.w && body.a > _PointSupportLimit)
+                        body.r = body.a = 0;
+                    if (body.g < 0 && ids.y == _PointCore.w && -1 - body.g > _PointSupportLimit)
+                        body.g = body.b = 0;
                 }
                 return Occlusion(body, z, _Field.w, ids, ignore, rise, field, uv, neighbour);
             }
@@ -458,14 +460,9 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     float t = (i + .5) / count;
                     float2 uv = start + delta.xy * (t * _Field.xy);
                     float sampleZ = z + delta.z * t + _Field.w;
-                    // The lamp glass is a window in the vertical X/Z plane.
-                    // Its transparency spans the fixture depth, independent of ray angle.
-                    float2 offset = (1 - t) * delta.xz;
-                    float window = max(_PointCore.x, 1.5 * _Field.w);
-                    bool aperture = dot(offset, offset) <= window * window;
-                    float2 hit = PointBlock(_PointField, _Owners, uv, sampleZ, ignore, rise, neighbour, aperture);
+                    float2 hit = PointBlock(_PointField, _Owners, uv, sampleZ, ignore, rise, neighbour);
                     if (_Moving > 0 && hit.x < 1)
-                        hit = max(hit, PointBlock(_MovingHeight, _MovingOwner, uv, sampleZ, ignore, rise, neighbour, aperture));
+                        hit = max(hit, PointBlock(_MovingHeight, _MovingOwner, uv, sampleZ, ignore, rise, neighbour));
                     if (hit.x + hit.y > 0) first = min(first, t);
                     solid = max(solid, hit.x);
                     leaves += hit.y;

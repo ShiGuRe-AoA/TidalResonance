@@ -277,9 +277,11 @@ namespace TidalResonance.Editor
             EditorGUILayout.LabelField("Scene 调试", EditorStyles.boldLabel);
             EditorGUI.BeginChangeCheck();
             occlusion = (PointOcclusion)EditorGUILayout.Popup("遮挡模式", (int)occlusion, OcclusionLabels);
+            if (occlusion == PointOcclusion.Normal)
+                EditorGUILayout.LabelField("自身只投射灯杆和灯座，其他灯具完整投影。", EditorStyles.miniLabel);
             if (occlusion != PointOcclusion.Normal)
                 EditorGUILayout.HelpBox(occlusion == PointOcclusion.IgnoreFixture
-                    ? "仅跳过当前预览灯自身的灯杆、灯罩等遮挡。其他物体仍可投影。"
+                    ? "同时跳过自身灯杆和灯座的投影。其他物体仍可投影。"
                     : "仅关闭预览点光的投影。保留表面朝向、雾和日光。", MessageType.Info);
             guides = EditorGUILayout.ToggleLeft("灯芯、地面范围与当前亮度", guides);
             shadows = EditorGUILayout.ToggleLeft("遮挡强度（红）与半影宽度（蓝）", shadows);
