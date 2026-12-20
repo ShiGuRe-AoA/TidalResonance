@@ -9,6 +9,7 @@ GameObject:
   serializedVersion: 6
   m_Component:
   - component: {fileID: 3653221822549834121}
+  - component: {fileID: 2950184670341301941}
   m_Layer: 3
   m_Name: Lantern_Shrine
   m_TagString: Untagged
@@ -59,7 +60,7 @@ Transform:
   m_GameObject: {fileID: 2723053308705773563}
   serializedVersion: 2
   m_LocalRotation: {x: -0, y: -0, z: -0, w: 1}
-  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalPosition: {x: 0, y: 0.56, z: 0}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
@@ -181,7 +182,7 @@ BoxCollider2D:
   m_IsTrigger: 0
   m_UsedByEffector: 0
   m_UsedByComposite: 0
-  m_Offset: {x: 0, y: -0.4969175}
+  m_Offset: {x: 0, y: 0.0630825}
   m_SpriteTilingProperty:
     border: {x: 0, y: 0, z: 0, w: 0}
     pivot: {x: 0, y: 0}
@@ -194,3 +195,15 @@ BoxCollider2D:
   serializedVersion: 2
   m_Size: {x: 0.28897223, y: 0.13633966}
   m_EdgeRadius: 0
+--- !u!210 &2950184670341301941
+SortingGroup:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1647512805005108183}
+  m_Enabled: 1
+  m_SortingLayerID: 2145637933
+  m_SortingLayer: 1
+  m_SortingOrder: 4
+  m_SortAtRoot: 0
