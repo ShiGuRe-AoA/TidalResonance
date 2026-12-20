@@ -48,7 +48,7 @@ namespace TidalResonance.Phone
 
         private void Update()
         {
-            if (IsOpen && Input.GetKeyDown(KeyCode.Escape)) Back();
+            if (IsOpen && !Dialog.IsOpen && Input.GetKeyDown(KeyCode.Escape)) Back();
         }
 
         private void Show(MonoBehaviour target)

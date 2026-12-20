@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace TidalResonance.Characters
@@ -10,6 +11,10 @@ namespace TidalResonance.Characters
         private NpcSchedule schedule;
         private NpcMotor motor;
         private string registeredId;
+        private readonly HashSet<WorldItem> inventory = new HashSet<WorldItem>();
+        public IReadOnlyCollection<WorldItem> Inventory => inventory;
+        internal void AddItem(WorldItem item) => inventory.Add(item);
+        internal void RemoveItem(WorldItem item) => inventory.Remove(item);
 
         public Character_SO Configuration => configuration;
         public string CharacterId => configuration != null ? configuration.CharacterId : string.Empty;

@@ -82,6 +82,8 @@ namespace TidalResonance
             seconds = minTime;
             ended = false;
             Paused = false;
+            Characters.PlayerInteraction.CancelPending();
+            Characters.NpcInteractionTarget.RestartDay();
             DayRestarted?.Invoke();
         }
 
@@ -91,6 +93,7 @@ namespace TidalResonance
             double previous = seconds;
             float dt = Paused || ended || Rate <= 0 ? 0 : Time.fixedDeltaTime;
             if (dt > 0) seconds = Math.Min(maxTime, seconds + Math.Round((double)dt, 8) * Rate);
+            if (dt > 0) Characters.PlayerInteraction.ResolvePending(this);
             Stepped?.Invoke(this, previous, dt);
             if (!ended && dt > 0 && seconds >= maxTime)
             {

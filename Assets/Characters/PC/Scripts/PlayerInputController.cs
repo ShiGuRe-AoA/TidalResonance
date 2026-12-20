@@ -20,7 +20,7 @@ namespace TidalResonance.Characters
             if (character == null || !character.IsPlayerControlled)
                 return;
 
-            if (Time.timeScale == 0f)
+            if (PlayerInputBlock.IsBlocked || Time.timeScale == 0f)
             {
                 character.ReadPlayerMovement(Vector2.zero);
                 return;

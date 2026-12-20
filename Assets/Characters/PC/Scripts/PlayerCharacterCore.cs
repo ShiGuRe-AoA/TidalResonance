@@ -22,6 +22,7 @@ namespace TidalResonance.Characters
         {
             base.Awake();
             if (!playerInput) playerInput = GetComponent<PlayerInputController>();
+            if (!GetComponent<PlayerInteraction>()) gameObject.AddComponent<PlayerInteraction>();
             if (!npcDriver) npcDriver = Schedule;
         }
 
