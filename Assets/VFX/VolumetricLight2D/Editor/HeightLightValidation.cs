@@ -127,11 +127,39 @@ namespace TidalResonance.Editor
             Debug.Log("多边形雾区和配置验证通过");
         }
 
+        private static void CheckFixtureStructure()
+        {
+            // One post, a horizontal arm and a suspended housing with an open gap.
+            const int width = 16, height = 24;
+            var pixels = new Color32[width * height];
+            for (int y = 2; y < height; y++)
+            for (int x = 1; x <= 14; x++)
+                if (x <= 3 || y <= 4 || (x == 10 && y <= 13) || (x >= 8 && y >= 10 && y <= 15))
+                    pixels[y * width + x] = new Color32(255, 255, 255, 255);
+            var image = new RoofSilhouette(width, height, pixels);
+            var volume = new SpriteVolume(image, TidalResonance.VFX.LightShape.Fixture, .85f, .3f);
+            Check(volume.Data[3 * width + 2].z == volume.Data[3 * width + 12].z, "Uneven lamp arm");
+            Check(volume.Data[15 * width + 12].z > 0 && volume.Data[23 * width + 2].z == 0,
+                "Fixture ground reference");
+            Color cell = default;
+            Vector2 owners = default;
+            for (int row = 0; row < height; row++)
+            {
+                int i = row * width + 12;
+                if (!image.Has(i)) continue;
+                float z = volume.Data[i].z;
+                SpriteVolume.AddFixtureSample(ref cell, ref owners, 7, z - .5f, z + .5f, 1);
+            }
+            Check(cell.g < 0 && cell.a > cell.b && -1 - cell.g > 0 && owners.x == 7 && owners.y == 7,
+                "Fixture lost the gap between arm and housing");
+        }
+
         // Use the actual lamp and its animation frame. Keep the environment at midnight
         // while changing only the input to the lamp clock, so daylight cannot mask failure.
         [MenuItem("Tools/Tidal Resonance/验证高度场路灯")]
         private static void CheckStreetLights()
         {
+            CheckFixtureStructure();
             var shader = AssetDatabase.LoadAssetAtPath<Shader>(RoofSilhouette.ShaderPath);
             Check(shader && shader.isSupported, "Height light shader unavailable");
             var previous = RenderTexture.active;

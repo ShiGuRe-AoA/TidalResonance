@@ -80,13 +80,19 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     }
                     solid = saturate((depth + span) / softness);
                 }
-                float leaves = saturate(min(ray - segment.g, segment.b - ray) / softness);
+                float leaves = segment.g < 0 ? 0 : saturate(min(ray - segment.g, segment.b - ray) / softness);
                 // A wall meets the underside of both signed roof bodies.
                 // Their filled ground intervals must not darken that facade.
                 if (ignored.x != 0)
                 {
                     if (any(ids.xxx == ignored)) solid = 0;
                     if (ids.y == ignored.x) leaves = 0;
+                }
+                if (segment.g < 0 && (ignored.x == 0 || ids.y != ignored.x))
+                {
+                    float baseZ = -1 - segment.g;
+                    float gap = baseZ > 0 ? min(ray - baseZ, segment.b - ray) : segment.b - ray;
+                    solid = max(solid, saturate((gap + halfRise) / softness));
                 }
                 return float2(solid, leaves);
             }
@@ -193,7 +199,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                         float4 moving = tex2Dlod(_MovingHeight, float4(uv, 0, 0));
                         float2 other = ignored.x != 0 ? tex2Dlod(_MovingOwner, float4(uv, 0, 0)).rg : 0;
                         float2 dynamicBlock = Occlusion(moving, ray, softness, other, ignored, halfRise, _MovingHeight, uv, neighbour);
-                        bottom.x = dynamicBlock.x > blocked.x ? moving.a : bottom.x;
+                        float movingBase = moving.g < 0 && ray < moving.a ? -1 - moving.g : moving.a;
+                        bottom.x = dynamicBlock.x > blocked.x ? movingBase : bottom.x;
                         bottom.y = dynamicBlock.y > blocked.y ? moving.g : bottom.y;
                         blocked = max(blocked, dynamicBlock);
                     }
@@ -422,16 +429,18 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             PointVertexData maskVertex(uint id : SV_VertexID) { return PointQuad(id, true); }
 
             float2 PointBlock(sampler2D field, sampler2D owners, float2 uv, float z,
-                              float3 ignore, float rise, float2 neighbour, float endDistance)
+                              float3 ignore, float rise, float2 neighbour, bool aperture)
             {
                 float4 body = tex2Dlod(field, float4(uv, 0, 0));
                 if (max(body.r, body.b) + rise <= z) return 0;
                 float2 ids = tex2Dlod(owners, float4(uv, 0, 0)).rg;
-                // Normally exempt only the housing. Preview can exempt the entire fixture
-                // while retaining unrelated foliage in the same height-field cell.
-                if (_PointCore.w > 0 && ids.x == _PointCore.w &&
-                    (_PointIgnoreFixture > 0 || endDistance < max(2 * _PointCore.x, 3 * _Field.w)))
-                    body.r = body.a = 0;
+                // Only this emitter sees through its luminous window. Preserve
+                // the housing for other lights and keep the pole opaque.
+                if (_PointCore.w > 0 && (_PointIgnoreFixture > 0 || aperture))
+                {
+                    if (ids.x == _PointCore.w) body.r = body.a = 0;
+                    if (body.g < 0 && ids.y == _PointCore.w) body.g = body.b = 0;
+                }
                 return Occlusion(body, z, _Field.w, ids, ignore, rise, field, uv, neighbour);
             }
 
@@ -449,10 +458,14 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     float t = (i + .5) / count;
                     float2 uv = start + delta.xy * (t * _Field.xy);
                     float sampleZ = z + delta.z * t + _Field.w;
-                    float endDistance = (1 - t) * length(delta);
-                    float2 hit = PointBlock(_PointField, _Owners, uv, sampleZ, ignore, rise, neighbour, endDistance);
+                    // The lamp glass is a window in the vertical X/Z plane.
+                    // Its transparency spans the fixture depth, independent of ray angle.
+                    float2 offset = (1 - t) * delta.xz;
+                    float window = max(_PointCore.x, 1.5 * _Field.w);
+                    bool aperture = dot(offset, offset) <= window * window;
+                    float2 hit = PointBlock(_PointField, _Owners, uv, sampleZ, ignore, rise, neighbour, aperture);
                     if (_Moving > 0 && hit.x < 1)
-                        hit = max(hit, PointBlock(_MovingHeight, _MovingOwner, uv, sampleZ, ignore, rise, neighbour, endDistance));
+                        hit = max(hit, PointBlock(_MovingHeight, _MovingOwner, uv, sampleZ, ignore, rise, neighbour, aperture));
                     if (hit.x + hit.y > 0) first = min(first, t);
                     solid = max(solid, hit.x);
                     leaves += hit.y;

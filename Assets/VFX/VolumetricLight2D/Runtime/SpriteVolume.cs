@@ -44,6 +44,11 @@ namespace TidalResonance.VFX
                 RoofEdges = trace.Edges;
                 Transverse = trace.Transverse;
             }
+            else if (shape == LightShape.Fixture)
+            {
+                Fixture(depth);
+                Normals();
+            }
             else
             {
                 if (shape == LightShape.Tree) trunkRadii = TraceTrunk(image);
@@ -229,6 +234,52 @@ namespace TidalResonance.VFX
         }
 
         internal bool IsFoliage(int index) => trunkRadii != null && TrunkRadius(index) == 0;
+
+        // A hanging fixture shares one ground reference across its entire
+        // silhouette. Thickness changes the cross section, never the arm height.
+        private void Fixture(float depth)
+        {
+            var distance = Distance();
+            for (int i = 0; i < Data.Length; i++)
+            {
+                if (!Image.Has(i)) continue;
+                float radius = Max(.5f, (distance[i] - .5f) * depth);
+                Data[i].z = Max(0, Root - i / Image.W);
+                Data[i].front = radius;
+                Data[i].back = -radius;
+            }
+        }
+
+        // A second solid run uses the spare canopy interval in a moving cell.
+        // Negative G tags a solid and encodes its underside, including zero.
+        internal static void AddFixtureSample(ref Color cell, ref Vector2 owners, int id,
+            float low, float high, float pixel)
+        {
+            if (cell.r == 0)
+            {
+                cell.r = high;
+                cell.a = low;
+                owners.x = id;
+                return;
+            }
+            if (owners.x == id && high + .25f * pixel < cell.a &&
+                (cell.b == 0 || (cell.g < 0 && owners.y == id)))
+            {
+                // If there are more than two runs, keep the widest gap.
+                if (cell.b == 0 || -1 - cell.g - high > cell.a - cell.b)
+                {
+                    if (cell.b > 0) cell.a = -1 - cell.g;
+                    cell.b = high;
+                    owners.y = id;
+                }
+                cell.g = -1 - low;
+                return;
+            }
+            cell.a = Mathf.Min(cell.a, low);
+            if (high <= cell.r) return;
+            cell.r = high;
+            owners.x = id;
+        }
 
         private float[] Rounded(float depth)
         {
