@@ -130,7 +130,8 @@ namespace TidalResonance.Editor
 
         private void PrepareDraft()
         {
-            draft.hideFlags = HideFlags.HideAndDontSave;
+            // HideAndDontSave also sets NotEditable, disabling serialized property fields.
+            draft.hideFlags = HideFlags.HideInHierarchy | HideFlags.DontSave;
             fields = new SerializedObject(draft);
             SceneView.RepaintAll();
         }
