@@ -45,5 +45,5 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   minTime: 28800
-  maxTime: 36000
+  maxTime: 86400
   gameSecondsPerSecond: 60

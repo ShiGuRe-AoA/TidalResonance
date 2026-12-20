@@ -52,6 +52,7 @@ namespace TidalResonance.VFX
             return false;
         }
         internal float? clockHour;
+        internal bool lampsOff, lampsOn;
 
         // Only the Scene preview renderer supplies a draft. Camera renderers use the scene bindings.
         internal System.Func<HeightPointLight, HeightPointLightProfile> pointPreview;
@@ -62,7 +63,14 @@ namespace TidalResonance.VFX
         private float PointPower(HeightPointLight lamp)
         {
             var draft = pointPreview?.Invoke(lamp);
-            return draft ? draft.Power(clockHour ?? hour) : lamp.Power(clockHour ?? hour);
+            if (draft) return draft.Power(clockHour ?? hour);
+            // Keep manual lights and the fixture geometry intact during grid events.
+            if (lamp.FollowClock)
+            {
+                if (lampsOff) return 0;
+                if (lampsOn) return Mathf.Max(0, lamp.profile ? lamp.profile.intensity : lamp.intensity);
+            }
+            return lamp.Power(clockHour ?? hour);
         }
 
         private void RefreshPointFixtures()

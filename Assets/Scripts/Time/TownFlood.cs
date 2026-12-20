@@ -1,0 +1,229 @@
+using System;
+using Cinemachine;
+using TidalResonance.Characters;
+using TidalResonance.Phone;
+using UnityEngine;
+using UnityEngine.Tilemaps;
+using UnityEngine.UI;
+
+namespace TidalResonance
+{
+    // Runs before PlayerCameraFollow. The simulation can stop at midnight during a large skip.
+    [DefaultExecutionOrder(-100), DisallowMultipleComponent]
+    public sealed class TownFlood : MonoBehaviour
+    {
+        private enum Stage { Idle, Approach, Follow, Cover, Reveal }
+        private Stage stage;
+        private GameClock clock;
+        private CinemachineVirtualCamera rig;
+        private Material sea;
+        private VFX.HeightLightCamera lighting;
+        private Image curtain;
+        private IDisposable input;
+        private PhoneManager phone;
+        private float front, age, timer, farBank, startSize, endSize;
+        private Vector3 origin;
+        private bool restarting;
+        internal Transform CameraTarget { get; private set; }
+
+        private void Start() => Bind();
+        private void OnEnable() => Bind();
+        private void Bind()
+        {
+            if (clock || !GameClock.Instance) return;
+            clock = GameClock.Instance;
+            rig = GetComponent<CinemachineVirtualCamera>();
+            clock.Events.Resolved += Trigger;
+            clock.DayRestarted += Cancel;
+        }
+
+        private void OnDisable()
+        {
+            if (clock)
+            {
+                clock.Events.Resolved -= Trigger;
+                clock.DayRestarted -= Cancel;
+                if (stage == Stage.Reveal) clock.Paused = false;
+            }
+            Cleanup();
+            clock = null;
+        }
+
+        private void Cancel()
+        {
+            if (!restarting) Cleanup();
+        }
+
+        private void Trigger(WorldRecord record)
+        {
+            if (record.Id != "World.Tsunami" || record.Result != WorldResult.Executed || stage != Stage.Idle) return;
+            var player = PlayerCharacterCore.ActivePlayer;
+            if (!player) return;
+            var camera = Camera.main;
+            if (!camera || !camera.TryGetComponent(out lighting) || !lighting.isActiveAndEnabled)
+            {
+                Debug.LogError("The town camera needs HeightLightCamera for the tide.", this);
+                return;
+            }
+            var shader = Resources.Load<Shader>("TownSurge");
+            if (!shader || !shader.isSupported)
+            {
+                Debug.LogError("Missing or unsupported TownSurge shader", this);
+                return;
+            }
+
+            // Bounds come from the painted island, not the camera viewport.
+            var ground = GameObject.Find("Grid/NaturalGround")?.GetComponent<Tilemap>();
+            var water = GameObject.Find("Grid/Water")?.GetComponent<Tilemap>();
+            float coast = water ? water.CellToWorld(water.cellBounds.min).y : -12.48f;
+            front = Mathf.Min(coast, player.Position.y - 3f);
+            farBank = ground ? ground.CellToWorld(ground.cellBounds.max).y : 52.16f;
+            farBank = Mathf.Max(farBank, player.Position.y + 1);
+            startSize = rig.m_Lens.OrthographicSize;
+            endSize = Mathf.Max(startSize, 8.6f);
+            age = timer = 0;
+            stage = Stage.Approach;
+            sea = new Material(shader);
+            lighting.Surge = sea;
+            Draw();
+        }
+
+        private void Draw() => sea.SetVector("_Surge", new Vector4(front, age, 0, 0));
+
+        // Same swell as the shader. Only the shallow spray may cross the player early.
+        private float Crest(float x) => front + .31f*Mathf.Sin(1.34f*x + 2.3f*age)
+            + .14f*Mathf.Sin(3.17f*x - 3.9f*age) + .055f*Mathf.Sin(8.2f*x + age*5);
+
+        private void Submerge(Vector2 position)
+        {
+            input = PlayerInputBlock.Acquire();
+            Dialog.Close();
+            phone = FindFirstObjectByType<PhoneManager>();
+            if (phone)
+            {
+                if (phone.flashlight) phone.flashlight.SetPower(false);
+                phone.gameObject.SetActive(false);
+            }
+            var canvas = new GameObject("Day transition", typeof(Canvas), typeof(GraphicRaycaster)).GetComponent<Canvas>();
+            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            canvas.sortingOrder = 32760;
+            curtain = new GameObject("Black", typeof(RectTransform), typeof(Image)).GetComponent<Image>();
+            var rect = curtain.rectTransform;
+            rect.SetParent(canvas.transform, false);
+            rect.anchorMin = Vector2.zero;
+            rect.anchorMax = Vector2.one;
+            rect.offsetMin = rect.offsetMax = Vector2.zero;
+            curtain.color = Color.clear;
+            origin = new Vector3(position.x, position.y, 0);
+            CameraTarget = new GameObject("Wave front").transform;
+            CameraTarget.position = origin;
+            timer = 0;
+            stage = Stage.Follow;
+        }
+
+        private void Update()
+        {
+            if (stage == Stage.Idle || (clock.Paused && stage != Stage.Reveal)) return;
+            float dt = Mathf.Min(Time.deltaTime, .075f);
+            age += dt;
+            timer += dt;
+            if (stage == Stage.Approach)
+            {
+                var player = PlayerCharacterCore.ActivePlayer;
+                Vector2 p = player ? player.Position : (Vector2)rig.transform.position;
+                // Fast across distant terrain, readable as it enters the player's view.
+                float gap = p.y - front;
+                front += dt * Mathf.Clamp(gap * 1.25f, 3.6f, 28f);
+                Draw();
+                if (Crest(p.x) >= p.y + .36f) Submerge(p);
+            }
+            else if (stage == Stage.Follow)
+            {
+                float zoom = Mathf.SmoothStep(0, 1, timer / 1.9f);
+                float speed = Mathf.Lerp(2.4f, 6.6f, zoom);
+                front += speed * dt;
+                Draw();
+                // The painted north bank narrows around the shrine. Frame its grounds
+                // without exposing the empty corners beyond the tilemap.
+                float north = Mathf.SmoothStep(0, 1, (front - 29) / 10);
+                float shrineSize = Mathf.Clamp(10.2f / lighting.GetComponent<Camera>().aspect, startSize, endSize);
+                float size = Mathf.Lerp(startSize, Mathf.Lerp(endSize, shrineSize, north), zoom);
+                rig.m_Lens.OrthographicSize = size;
+                float focusX = Mathf.Lerp(0, -19.5f, Mathf.SmoothStep(0, 1, (front - 13) / 26));
+                float focusY = Mathf.Min(front + .12f * size, farBank - size - 1);
+                CameraTarget.position = Vector3.Lerp(origin, new Vector3(focusX, focusY, 0),
+                    Mathf.SmoothStep(0, 1, timer / 2.6f));
+                if (front > farBank + 2.5f && timer >= 3.1f)
+                {
+                    stage = Stage.Cover;
+                    timer = 0;
+                }
+            }
+            else if (stage == Stage.Cover)
+            {
+                Draw();
+                curtain.color = new Color(0, 0, 0, Mathf.SmoothStep(0, 1, timer / .82f));
+                if (timer >= 1.05f) NextMorning();
+            }
+            else
+            {
+                curtain.color = new Color(0, 0, 0, 1 - Mathf.SmoothStep(0, 1, (timer - .24f) / .9f));
+                if (timer >= 1.14f)
+                {
+                    clock.Paused = false;
+                    Cleanup();
+                }
+            }
+        }
+
+        private void NextMorning()
+        {
+            // Cycle the three protagonists in scene hierarchy order, starting at the current one.
+            var cast = FindObjectsByType<PlayerCharacterCore>(FindObjectsSortMode.None);
+            Array.Sort(cast, (a,b) => a.transform.GetSiblingIndex().CompareTo(b.transform.GetSiblingIndex()));
+            int index = Array.IndexOf(cast, PlayerCharacterCore.ActivePlayer);
+            for (int n = 1; n <= cast.Length; n++)
+            {
+                var next = cast[(index + n) % cast.Length];
+                if (!next.isActiveAndEnabled) continue;
+                next.SetPlayerControlled(true);
+                break;
+            }
+            ReleaseWave();
+            stage = Stage.Reveal;
+            timer = 0;
+            restarting = true;
+            try { clock.RestartDay(); }
+            finally { restarting = false; }
+            clock.Paused = true;
+        }
+
+        private void ReleaseWave()
+        {
+            if (CameraTarget)
+            {
+                Destroy(CameraTarget.gameObject);
+                CameraTarget = null;
+                if (rig)
+                {
+                    rig.m_Lens.OrthographicSize = startSize;
+                    rig.PreviousStateIsValid = false;
+                }
+            }
+            if (lighting && lighting.Surge == sea) lighting.Surge = null;
+            if (sea) { Destroy(sea); sea = null; }
+        }
+
+        private void Cleanup()
+        {
+            ReleaseWave();
+            if (curtain && curtain.transform.parent) Destroy(curtain.transform.parent.gameObject);
+            curtain = null;
+            if (phone) phone.gameObject.SetActive(true);
+            phone = null;
+            input?.Dispose();
+            input = null;
+            stage = Stage.Idle;
+        }
+    }
+}

@@ -16,10 +16,12 @@ namespace TidalResonance.VFX
         [Tooltip("留空时不生成局部雾。受控角色进入雾区后起雾。")]
         [SerializeField] private FogRegionProfile fogProfile;
 
+        internal Material Surge { get; set; }
         private HeightLightRenderer lighting;
         private MapCoverage coverage;
         private FogWorld fog;
         private FogMap fogMap;
+        private int dayRevision = -1;
         private int lastFrame = -1;
         private bool reload;
         private static readonly ProfilerMarker AdvanceMarker = new ProfilerMarker("HeightLight.ClockAndFog");
@@ -120,9 +122,18 @@ namespace TidalResonance.VFX
             if (lastFrame == Time.frameCount) return;
             lastFrame = Time.frameCount;
             var clock = GameClock.Instance;
-            lighting.clockHour = clock ? (float)(clock.Seconds / 3600.0) : 8f;
+            if (clock && dayRevision != clock.DayRevision)
+            {
+                dayRevision = clock.DayRevision;
+                lighting.cloudTravel = 0;
+                fog?.Step(null, 0, force: 0);
+            }
+            lighting.clockHour = clock ? clock.LightingHour : 8f;
+            var world = clock ? clock.Events : null;
+            lighting.lampsOff = world?.HasFlag("Lighting.Blackout") == true;
+            lighting.lampsOn = world?.HasFlag("Lighting.LampsOn") == true;
             if (lighting.settings.cycling) lighting.SetHour(lighting.clockHour.Value);
-            float dt = clock && clock.Paused ? 0 : Mathf.Min(Time.deltaTime, .1f);
+            float dt = clock && !clock.IsRunning ? 0 : Mathf.Min(Time.deltaTime, .1f);
             lighting.cloudTravel += lighting.settings.cloudSpeed * dt;
             if (fog == null || !fogProfile) return;
             var player = PlayerCharacterCore.ActivePlayer;
@@ -141,12 +152,21 @@ namespace TidalResonance.VFX
             }
             using (AdvanceMarker.Auto()) Advance();
             var bounds = HeightLightRenderer.VisibleBounds(camera);
-            if (!lighting.Render(bounds, desc.width, desc.height)) return;
+            bool ready = lighting.Render(bounds, desc.width, desc.height);
             // RenderOverlay reads the fog density first. Record the visible fog before the light blend.
             using (CompositeMarker.Auto())
             {
-                fog?.Composite(cmd, target, desc, bounds);
-                lighting.Composite(cmd, target);
+                if (ready)
+                {
+                    fog?.Composite(cmd, target, desc, bounds);
+                    lighting.Composite(cmd, target);
+                }
+                // Draw the surge last so submerged buildings cannot cast shadows onto the sea.
+                if (Surge)
+                {
+                    Surge.SetVector("_Visible", new Vector4(bounds.x, bounds.y, bounds.width, bounds.height));
+                    cmd.Blit(Texture2D.whiteTexture, target, Surge, 0);
+                }
             }
         }
     }

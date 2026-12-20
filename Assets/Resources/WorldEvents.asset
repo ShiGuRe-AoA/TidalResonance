@@ -1,0 +1,224 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 7efdfea776ab43ceaa3c746dd52be211, type: 3}
+  m_Name: WorldEvents
+  m_EditorClassIdentifier:
+  rules:
+  - id: Day.Midnight
+    trigger: 0
+    second: 0
+    initializeFlags: 1
+    key:
+    actorId:
+    oncePerDay: 1
+    requireAll: []
+    requireNone: []
+    setFlags:
+    - World.Night
+    clearFlags: []
+    npcId:
+    schedule: {fileID: 0}
+    emit: Day.Midnight
+  - id: Day.Dawn
+    trigger: 0
+    second: 18000
+    initializeFlags: 1
+    key:
+    actorId:
+    oncePerDay: 1
+    requireAll: []
+    requireNone: []
+    setFlags:
+    - World.Dawn
+    clearFlags:
+    - World.Night
+    npcId:
+    schedule: {fileID: 0}
+    emit: Day.Dawn
+  - id: Day.Daylight
+    trigger: 0
+    second: 25200
+    initializeFlags: 1
+    key:
+    actorId:
+    oncePerDay: 1
+    requireAll: []
+    requireNone: []
+    setFlags:
+    - World.Daylight
+    clearFlags:
+    - World.Dawn
+    npcId:
+    schedule: {fileID: 0}
+    emit: Day.Daylight
+  - id: World.Earthquake
+    trigger: 0
+    second: 57600
+    initializeFlags: 1
+    key:
+    actorId:
+    oncePerDay: 1
+    requireAll: []
+    requireNone: []
+    setFlags:
+    - Shrine.EmaFallen
+    clearFlags: []
+    npcId:
+    schedule: {fileID: 0}
+    emit: World.Earthquake
+  - id: Day.Evening
+    trigger: 0
+    second: 64800
+    initializeFlags: 1
+    key:
+    actorId:
+    oncePerDay: 1
+    requireAll: []
+    requireNone: []
+    setFlags:
+    - World.Evening
+    - World.Dusk
+    clearFlags:
+    - World.Daylight
+    npcId:
+    schedule: {fileID: 0}
+    emit: Day.Evening
+  - id: Day.Night
+    trigger: 0
+    second: 70200
+    initializeFlags: 1
+    key:
+    actorId:
+    oncePerDay: 1
+    requireAll: []
+    requireNone: []
+    setFlags:
+    - World.Night
+    clearFlags:
+    - World.Dusk
+    npcId:
+    schedule: {fileID: 0}
+    emit: Day.Night
+  - id: World.Tsunami
+    trigger: 0
+    second: 79200
+    initializeFlags: 0
+    key:
+    actorId:
+    oncePerDay: 1
+    requireAll: []
+    requireNone: []
+    setFlags:
+    - World.Flooding
+    clearFlags: []
+    npcId:
+    schedule: {fileID: 0}
+    emit: World.Tsunami
+  - id: Dock.ConsoleActivated
+    trigger: 1
+    second: 0
+    key: Dock.ConsoleActivated
+    actorId:
+    oncePerDay: 1
+    requireAll: []
+    requireNone: []
+    setFlags:
+    - Dock.ConsoleOn
+    clearFlags: []
+    npcId:
+    schedule: {fileID: 0}
+    emit:
+  - id: Dock.BeaconActivated
+    trigger: 1
+    second: 0
+    key: Dock.BeaconActivated
+    actorId:
+    oncePerDay: 1
+    requireAll: []
+    requireNone: []
+    setFlags:
+    - Dock.BeaconOn
+    clearFlags: []
+    npcId:
+    schedule: {fileID: 0}
+    emit:
+  - id: Patrol.Begin
+    trigger: 1
+    second: 0
+    key: Patrol.Begin
+    actorId:
+    oncePerDay: 1
+    requireAll: []
+    requireNone: []
+    setFlags:
+    - Patrol.Started
+    clearFlags: []
+    npcId:
+    schedule: {fileID: 0}
+    emit:
+  - id: Patrol.Inspect
+    trigger: 1
+    second: 0
+    key: Patrol.Inspect
+    actorId:
+    oncePerDay: 1
+    requireAll: []
+    requireNone: []
+    setFlags:
+    - Patrol.Inspected
+    clearFlags: []
+    npcId:
+    schedule: {fileID: 0}
+    emit:
+  - id: Patrol.Return
+    trigger: 1
+    second: 0
+    key: Patrol.Return
+    actorId:
+    oncePerDay: 1
+    requireAll: []
+    requireNone: []
+    setFlags:
+    - Patrol.Returned
+    clearFlags: []
+    npcId:
+    schedule: {fileID: 0}
+    emit:
+  - id: Meeting.Begin
+    trigger: 1
+    second: 0
+    key: Meeting.Begin
+    actorId:
+    oncePerDay: 1
+    requireAll: []
+    requireNone: []
+    setFlags:
+    - Meeting.Active
+    clearFlags: []
+    npcId:
+    schedule: {fileID: 0}
+    emit:
+  - id: Meeting.End
+    trigger: 1
+    second: 0
+    key: Meeting.End
+    actorId:
+    oncePerDay: 1
+    requireAll: []
+    requireNone: []
+    setFlags:
+    - Meeting.Finished
+    clearFlags:
+    - Meeting.Active
+    npcId:
+    schedule: {fileID: 0}
+    emit:

@@ -14,6 +14,7 @@ namespace TidalResonance.Characters
         private Rigidbody2D body;
         private NpcCharacterCore core;
         private Vector2 desiredVelocity;
+        private Vector2 initialPosition;
         private NavMeshPath query;
         private Vector3[] route;
         private int corner;
@@ -32,6 +33,7 @@ namespace TidalResonance.Characters
 
         private void Awake()
         {
+            initialPosition = Body.position;
             query = new NavMeshPath();
             if (animator && Core)
             {
@@ -101,6 +103,15 @@ namespace TidalResonance.Characters
         public void Stop()
         {
             if (!Core || !Core.IsPlayerControlled) Halt();
+        }
+
+        internal void ReturnToSpawn()
+        {
+            Halt();
+            Body.position = initialPosition;
+            Body.angularVelocity = 0;
+            Facing = Vector2.down;
+            if (animator && animator.runtimeAnimatorController) animator.SetInteger("Direction", 0);
         }
 
         internal void Halt()

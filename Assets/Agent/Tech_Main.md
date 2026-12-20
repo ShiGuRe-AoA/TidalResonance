@@ -65,6 +65,50 @@ if (core != null)
 - `Interact` 支持 Sit、PickUp、Operate。给场景交互点挂 `NpcInteractionTarget`，配置唯一 targetId、交互类型、是否仅限一次以及 onUsed 回调。距离按角色根节点和交互点的 XY 距离计算。默认选择范围内最近且 CanUse 返回 true 的目标，等距按 ID 字典序。若行为指定了 ID，仅尝试该对象。可派生目标组件重写 CanUse 和 Use 实现具体条件及反馈。物品入库、坐姿、剧情状态由各对象实现。
 - `ActionResolved` 回报事件 ID、行为和是否成功。`Finished` 回报整项日程是否按时完成。单次交互失败不会中断后续动作。打开 Trace 查看正常结算日志，失败日志默认记录。
 
+### 世界事件管理器
+
+运行时由 GameClock 创建 WorldEventManager，场景无需额外挂载。编辑 Assets/Resources/WorldEvents.asset 后重新进入 Play。选中 TimeManager 可以检查当天标记和最近十条记录。规则 ID 大小写敏感且全表唯一。
+
+- Time 按零点起的秒数触发。18 点填 64800。每个有效物理步在玩家交互、NPC 日程之后，按时间升序处理所有已到期规则，同秒按表内顺序。开日时刻在首次推进触发，结束时刻在 DayEnded 之前触发。范围外忽略，条件未通过不会自动补发。
+- Signal 的 Key 填信号 ID。NPC 和物品通过 NpcSchedule.WorldEvent 自动转入，也可以调用 Publish。Actor Id 留空接受任意来源。FlagChanged 的 Key 填标记名，设置和清除都会触发，通过 Require All 或 Require None 限定方向。
+- Require All 要求全部存在，Require None 要求全部不存在。Once Per Day 仅在成功后计次，取消勾选允许重复响应。时间点每天只经过一次。
+- Schedule 可选，Npc Id 指定目标，留空使用来源角色。日程使用原有绝对游戏时间，建议安排在未来。注入遭拒时不改变标记、不发后续信号。入队成功后 NPC 仍可能因距离或优先级错过任务。
+- 成功后先 Clear Flags 再 Set Flags，Emit 可在管理器内部继续发送信号。后续信号保留来源角色，按队列执行。避免循环配置，单次连锁超过 1024 步将中止。
+- Resolved 返回 Executed、ConditionFailed 或 ScheduleRejected。当日记录使用实际结算时间。RestartDay 清空标记、记录和待处理信号，并发出 Reset。运行时状态跟随时钟跨场景保留，不写入存档。
+- 场景响应可在常驻激活的对象上挂 WorldFlagBinding，Flag 填 World.Evening，On Value 选择灯光组件的动态布尔 enabled 或另一对象的 SetActive。绑定时和重开日时会同步当前值。Invert 可反向显示。
+
+~~~csharp
+var world = TidalResonance.WorldEventManager.Instance;
+world.SetFlag("Gate.Unlocked");
+world.Publish("Gate.RequestOpen");
+bool active = world.HasFlag("Meeting.Active");
+bool done = world.HasExecuted("Day.Evening");
+~~~
+
+默认规则记录巡查开始、检查、返回、会议开始与结束、码头两个机关和傍晚。Patrol.Checked 在开关操作失败后也可能发出，所以未用它判定开关成功。默认规则只更新标记，不改动场景对象。
+
+### 昼夜光照与世界事件
+
+Main 的 HeightLightCamera 与跟随时钟的 HeightPointLight 读取 GameClock.LightingHour，默认等于从零点算起的游戏小时。保留 Lighting_Default 和灯具各自的平滑曲线。旧版 TimeOfDayLight2D 在 Main 中保持关闭。云影和雾沿用实时速度，暂停、倍率为零或当天结束时冻结，RestartDay 将云影和局部雾进度复位。
+
+WorldEvents.asset 的 Time 规则在进入时段时发出同名信号。默认时段如下。
+
+| 开始 | 信号 | 当前时段标记 |
+| --- | --- | --- |
+| 00:00 | Day.Midnight | World.Night |
+| 05:00 | Day.Dawn | World.Dawn |
+| 07:00 | Day.Daylight | World.Daylight |
+| 18:00 | Day.Evening | World.Dusk |
+| 19:30 | Day.Night | World.Night |
+
+兼容标记 World.Evening 从 18 点起持续到本日结束。勾选 Initialize Flags 的无条件 Time 规则会在开日和重开时依次应用截至 MinTime 的标记，不补发早于 MinTime 的信号或 NPC 日程。恰好等于 MinTime 的规则在第一次推进时正常执行。Main 从 08:00 开始，初始即有 World.Daylight。
+
+在规则的 Set Flags 或 Clear Flags 中填写下列标记即可控制视觉。也可以调用 GameClock.Instance.Events.SetFlag("Lighting.Blackout", true)，传 false 恢复。重开时自动清除临时覆盖。
+
+- Lighting.ForceNight 取午夜光照，Lighting.ForceDay 取正午光照，两者同时存在时夜景优先。仅影响视觉，不改变时间、时段标记或 NPC 日程。
+- Lighting.Blackout 熄灭跟随时钟的点光源，Lighting.LampsOn 按配置强度常亮，停电优先。手动灯具不受影响。正常亮度恢复后继续按当前光照时刻采样。
+- 在 Play 模式下选中 TimeManager，检查昼夜光照时刻、当天标记和规则记录。
+
 ## NPC代理
 
 - `NpcSchedule` 管理当前任务、下一任务和候选队列，公开 CurrentId、NextId、Departure、PendingCount。当前任务从出发持续到结束。提前到达时原地等待，首个达到开始时刻的物理步结算起点行为。结束后按实际位置重新规划。
@@ -112,10 +156,16 @@ if (core != null)
 
 **【D05｜游戏时钟与光照】**
 
-- 全局唯一入口为 `TidalResonance.GameClock.Instance`。首次加载场景后，若没有时钟实例则自动加载 `Assets/Resources/GameClock.prefab`。作为根对象的时钟跨场景保留。默认 MinTime 为 28800（08:00），MaxTime 为 36000（10:00），Game Seconds Per Second 为 60。可直接调整预制体中的三个数值。
+- 全局唯一入口为 `TidalResonance.GameClock.Instance`。首次加载场景后，若没有时钟实例则自动加载 `Assets/Resources/GameClock.prefab`。作为根对象的时钟跨场景保留。默认 MinTime 为 28800（08:00），MaxTime 为 86400（24:00），Game Seconds Per Second 为 60。可直接调整预制体中的三个数值。
 - 统一以当天 00:00 为原点，范围 0 至 86400，末端显示 24:00:00。运行时读取 Seconds、Hour、Minute、Second 或 CurrentTime。每物理步推进的游戏秒数为模拟步长乘 Rate，默认 timeScale 为 1 时现实 1 秒对应 60 游戏秒。Paused 或 Rate 为零时暂停时钟和 NPC。游戏整体暂停使用 Unity 的 timeScale 为零。
-- 到达 MaxTime 时先结算当前物理步的 NPC 行为，再触发一次 DayEnded 并停表。调用 RestartDay 回到 MinTime，清除本轮任务和动态注入，重载默认事件。出生位置、物品使用状态、世界状态由周目系统另行重置。交互点提供 ResetUsage。
+- 到达 MaxTime 时先结算当前物理步的 NPC 行为，再触发一次 DayEnded 并停表。调用 RestartDay 回到 MinTime，清除本轮任务和动态注入，重载默认事件。同时恢复当前场景角色的开日位置、物品使用状态、角色库存和世界标记。交互点提供 ResetUsage。
 - TimeOfDayLight2D 的 Time 为运行时只读值。灯光按 GameClock.NormalizedTime 采样原有强度曲线与渐变色，MinTime 对应 0，MaxTime 对应 1。起止相同时按 0 采样。移除各灯独立时间范围和时间滑块。
+
+### 22 点海啸与主角轮换
+
+- Main 的游戏日从 08:00 到 24:00，倍率保留 360。WorldEvents.asset 中的 World.Tsunami 在 79200 秒触发，与时钟上限分开。当前默认每天触发，若希望某条路线避开海啸，可为该规则配置 Require None 并在相应路线设置标记。
+- 震屏从事件触发开始。TownFlood 读取 Grid/Water 南端与 Grid/NaturalGround 北端，先推进到玩家所在位置。浪头越过角色时关闭对话和手机，取得 PlayerInputBlock 租约，再让 Cinemachine 跟随水线越过镇中心和北侧神社。演出按游戏帧时间推进，游戏时钟到达上限仍可完成演出。
+- 画面全黑时按主角在场景层级中的排列从当前角色切到下一位，小禾、四叶、溜溜梅循环。调用 GameClock.RestartDay，恢复开日状态。新画面淡入后释放输入并重新走表。手动重开当天会中止演出，不额外换人。
 
 **【待决策 D06｜提前死亡、提前结局与结果提交】** 建议仅受控主角死亡、受控轮满足结局条件或发生终末事件时结束当前轮。非受控主角死亡只停止其本轮行动。受控主角提前死亡时，提交截至终止时刻的记录；后续回放仅重做已录的操作，死亡须由本轮世界状态独立产生。A/B 若提前达成结局，当轮结束并继续切换；C 轮计算并展示本周目结局。若同一时刻既满足结局条件又到达终末，建议先结算该时刻的动作和结局条件，再执行终末判定。提交结局和切轮各执行一次。
 

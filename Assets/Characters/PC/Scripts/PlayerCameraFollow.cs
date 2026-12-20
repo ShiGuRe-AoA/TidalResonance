@@ -9,12 +9,19 @@ namespace TidalResonance.Characters
     {
         private CinemachineVirtualCamera virtualCamera;
 
-        private void Awake() => virtualCamera = GetComponent<CinemachineVirtualCamera>();
+        private TownFlood flood;
+
+        private void Awake()
+        {
+            virtualCamera = GetComponent<CinemachineVirtualCamera>();
+            if (!TryGetComponent(out flood)) flood = gameObject.AddComponent<TownFlood>();
+            if (!TryGetComponent<QuakeShake>(out _)) gameObject.AddComponent<QuakeShake>();
+        }
 
         private void Update()
         {
             var player = PlayerCharacterCore.ActivePlayer;
-            Transform target = player != null ? player.transform : null;
+            Transform target = flood.CameraTarget ? flood.CameraTarget : player ? player.transform : null;
             if (virtualCamera.Follow == target)
                 return;
 

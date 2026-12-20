@@ -15,6 +15,8 @@ namespace TidalResonance
         [SerializeField] private GameObject namePanel;
         [SerializeField] private TMP_Text speakerName;
 
+        [SerializeField] private Image illustration;
+
         [Header("Line")]
         [SerializeField] private TMP_Text body;
         [SerializeField] private ScrollRect scroll;
@@ -38,7 +40,7 @@ namespace TidalResonance
             if (!IsOpen) gameObject.SetActive(false);
         }
 
-        internal bool Open(Character_SO speaker, Emotion emotion, string text)
+        internal bool Open(Character_SO speaker, Emotion emotion, string text, Sprite picture)
         {
             if (IsOpen || !enabled) return false;
             inputLease = PlayerInputBlock.Acquire();
@@ -48,7 +50,7 @@ namespace TidalResonance
                 gameObject.SetActive(true);
                 if (EventSystem.current && !EventSystem.current.alreadySelecting)
                     EventSystem.current.SetSelectedGameObject(null);
-                PresentLine(speaker, emotion, text);
+                PresentLine(speaker, emotion, text, picture);
                 return true;
             }
             catch
@@ -59,7 +61,7 @@ namespace TidalResonance
         }
 
         // Replacing a line never changes the lifetime of the modal or its input lease.
-        private void PresentLine(Character_SO speaker, Emotion emotion, string text)
+        private void PresentLine(Character_SO speaker, Emotion emotion, string text, Sprite picture)
         {
             Sprite sprite = null;
             if (speaker && !speaker.TryGetPortraitSprite(emotion, out sprite) && emotion != Emotion.Neutral)
@@ -70,6 +72,12 @@ namespace TidalResonance
             portrait.sprite = sprite;
             hasPortrait = sprite != null;
             portrait.gameObject.SetActive(hasPortrait);
+
+            if (illustration)
+            {
+                illustration.sprite = picture;
+                illustration.gameObject.SetActive(picture != null);
+            }
 
             openedFrame = Time.frameCount;
             revealed = 0;
@@ -151,6 +159,11 @@ namespace TidalResonance
 
         private void OnDisable()
         {
+            if (illustration)
+            {
+                illustration.sprite = null;
+                illustration.gameObject.SetActive(false);
+            }
             inputLease?.Dispose();
             inputLease = null;
             if (gameObject.activeSelf && !enabled) gameObject.SetActive(false);
