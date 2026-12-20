@@ -25,6 +25,7 @@ namespace TidalResonance.VFX
         private readonly Color[] field = new Color[TileSize * TileSize];
         private readonly Vector2[] casterIds = new Vector2[TileSize * TileSize];
         private RectInt resident;
+        private int cachedQuality;
         private float tileSpan, cachedHeight, cachedSelection;
         internal int builtTiles;
         internal RenderTexture heights, owners;
@@ -33,6 +34,7 @@ namespace TidalResonance.VFX
         {
             foreach (var tile in tiles.Values) tile?.Release();
             tiles.Clear();
+            tileSpan = 0;
             resident = default;
         }
 
@@ -93,14 +95,23 @@ namespace TidalResonance.VFX
 
         // Include the ground beneath visible faces, even if their roots are
         // outside the viewport. Air samples also travel south by up to ceiling.
-        private Rect LightBounds(Rect visible)
+        private Rect LightBounds(Rect visible, out float southMargin)
         {
             Rect starts = visible;
+            float nearbyFoot = visible.yMin;
             ceiling = .01f;
             foreach (var obj in proxies)
             {
                 Bounds b = obj.bounds;
-                if (!visible.Overlaps(new Rect(b.min.x, b.min.y, b.size.x, b.size.y))) continue;
+                if (!visible.Overlaps(new Rect(b.min.x, b.min.y, b.size.x, b.size.y)))
+                {
+                    // Seeing the first roof pixel also exposes its entire foot
+                    // to lighting. Predict that jump without enlarging the RT.
+                    if (!obj.moving && obj.volume.Shape == LightShape.Roof &&
+                        ViewGap(visible, b) < visible.height * .5f)
+                        nearbyFoot = Mathf.Min(nearbyFoot, Footprint(obj).yMin);
+                    continue;
+                }
                 Rect ground = Footprint(obj);
                 starts.yMin = Mathf.Min(starts.yMin, ground.yMin);
                 starts.yMax = Mathf.Max(starts.yMax, ground.yMax);
@@ -121,6 +132,7 @@ namespace TidalResonance.VFX
                     footprint.yMin <= starts.yMax + reach && footprint.yMax >= starts.yMin - reach - peak)
                     ceiling = peak;
             }
+            southMargin = Mathf.Max(0, starts.yMin - nearbyFoot);
             starts.yMin -= ceiling;
             Vector2 offset = sun * (ceiling * cot);
             Rect bounds = Rect.MinMaxRect(starts.xMin + Mathf.Min(0, offset.x), starts.yMin + Mathf.Min(0, offset.y),
@@ -138,11 +150,11 @@ namespace TidalResonance.VFX
 
         // Warm at most one occupied tile ahead of the camera. Required tiles
         // still build synchronously on teleports and direction changes.
-        private bool WarmEdge(bool horizontal, float delta)
+        private bool WarmEdge(bool horizontal, float delta, int depth = 1)
         {
             if (delta == 0) return false;
             int x = delta > 0 ? resident.xMax : resident.xMin - 1;
-            int y = delta > 0 ? resident.yMax : resident.yMin - 1;
+            int y = delta > 0 ? resident.yMax : resident.yMin - depth;
             int count = horizontal ? resident.height : resident.width;
             for (int i = 0; i < count; i++)
             {
@@ -156,29 +168,39 @@ namespace TidalResonance.VFX
             return false;
         }
 
-        internal static float FieldStep(float span, Rect needed, int quality)
+        internal static float FieldStep(float span, Rect needed, int quality, float previous = 0)
         {
             float budget = quality == 2 ? 640 : 960;
-            // A long, narrow dawn shadow should extend the grid, not invalidate
-            // every cached tile. Keep the same area budget and cap the long axis.
-            float side = Mathf.Max(needed.width, needed.height);
-            float footprint = Mathf.Max(side / 1.5f, Mathf.Sqrt(needed.width * needed.height));
-            float step = Mathf.Max(span * 2.16f, footprint) / budget;
-            // Eight zoom levels per octave. Reuse cells across small zoom steps.
-            return quality == 0 ? step :
+            // Anchor the grid to the camera. A tall facade entering at sunrise
+            // can extend BOTH axes in one frame without changing the zoom.
+            float Quantize(float step) => quality == 0 ? step :
                 .1f * Mathf.Pow(2, Mathf.Ceil(Mathf.Log(step * 10, 2) * 8 - .0001f) / 8);
+            float baseStep = Quantize(span * 2.16f / budget);
+            float side = Mathf.Max(needed.width, needed.height);
+            float areaSide = Mathf.Sqrt(needed.width * needed.height);
+            // Allow 25% linear headroom, keeping the 1.5x long-axis limit.
+            // After overflow, wait for the footprint to shrink before refining.
+            float required = Mathf.Max(side / 1.5f, areaSide / 1.25f) / budget;
+            if (previous > baseStep && required <= previous && required > previous * .65f)
+                return previous;
+            if (required <= baseStep) return baseStep;
+            return Quantize(Mathf.Max(side / 1.25f, areaSide) / budget);
         }
 
         internal void UpdateField(Rect visible)
         {
             builtTiles = 0;
-            Rect needed = LightBounds(visible);
-            float step = FieldStep(Mathf.Max(visible.width, visible.height), needed, settings.quality);
+            Rect needed = LightBounds(visible, out float southMargin);
+            float previousStep = visible.size == lastBounds.size && cachedQuality == settings.quality
+                ? tileSpan / TileSize : 0;
+            float step = FieldStep(Mathf.Max(visible.width, visible.height), needed, settings.quality, previousStep);
             float size = step * TileSize;
+            int southRows = Mathf.Min(6, 1 + Mathf.CeilToInt(southMargin / size));
             if (tileSpan != size || cachedHeight != settings.heightScale || cachedSelection != selectionScale)
             {
                 ClearField();
                 tileSpan = size;
+                cachedQuality = settings.quality;
                 cachedHeight = settings.heightScale;
                 cachedSelection = selectionScale;
             }
@@ -194,8 +216,11 @@ namespace TidalResonance.VFX
             {
                 Vector2 delta = visible.center - lastBounds.center;
                 bool horizontal = Mathf.Abs(delta.x) >= Mathf.Abs(delta.y);
-                if (!WarmEdge(horizontal, horizontal ? delta.x : delta.y))
-                    WarmEdge(!horizontal, horizontal ? delta.y : delta.x);
+                if (WarmEdge(horizontal, horizontal ? delta.x : delta.y) ||
+                    WarmEdge(!horizontal, horizontal ? delta.y : delta.x)) return;
+                if (southRows > 1)
+                    for (int row = 1; row <= southRows; row++)
+                        if (WarmEdge(false, -1, row)) break;
                 return;
             }
 
@@ -210,10 +235,10 @@ namespace TidalResonance.VFX
                 owners = Target(width, height, RenderTextureFormat.RGFloat);
             }
 
-            // Keep a one-tile halo for reverse travel. Empty tiles cost no textures.
+            // Keep the reverse-travel halo and any rows prefetched for nearby roofs.
             expired.Clear();
             foreach (var key in tiles.Keys)
-                if (key.x < next.xMin - 1 || key.x > next.xMax || key.y < next.yMin - 1 || key.y > next.yMax)
+                if (key.x < next.xMin - 1 || key.x > next.xMax || key.y < next.yMin - southRows || key.y > next.yMax)
                     expired.Add(key);
             foreach (var key in expired)
             {

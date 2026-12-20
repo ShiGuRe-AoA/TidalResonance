@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Unity.Profiling;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -350,8 +351,15 @@ namespace TidalResonance.VFX
             };
         }
 
+        private SpriteVolume preparing;
+        private Task<(Color[] pixels, Color[] vectors)> preparation;
+
         private void ClearSurfaceMaps()
         {
+            // Workers only hold managed source data. Never publish a result
+            // belonging to a previous scan into the current texture cache.
+            preparing = null;
+            preparation = null;
             foreach (var pair in surfaceMaps.Values)
             {
                 VfxResources.Release(pair.data);
@@ -360,17 +368,51 @@ namespace TidalResonance.VFX
             surfaceMaps.Clear();
         }
 
-        // Upload local data once per distinct volume. Instances apply their own scale,
-        // mirror and world position in the receiver pass.
-        private (Texture2D data, Texture2D normal) SurfaceMap(SpriteVolume volume)
+        private static float ViewGap(Rect visible, Bounds b)
         {
-            if (surfaceMaps.TryGetValue(volume, out var pair)) return pair;
-            using var sampleScope = UploadMarker.Auto();
-            long start = Clock.GetTimestamp();
+            float dx = Mathf.Max(b.min.x - visible.xMax, visible.xMin - b.max.x);
+            float dy = Mathf.Max(b.min.y - visible.yMax, visible.yMin - b.max.y);
+            return Mathf.Max(dx, dy);
+        }
+
+        private void PrepareNearbyRoof(Rect visible)
+        {
+#if !UNITY_WEBGL || UNITY_EDITOR
+            if (preparation != null)
+            {
+                if (!preparation.IsCompleted) return;
+                SurfaceMap(preparing);
+            }
+            // One pending roof per camera. Upload on the render thread, even
+            // if a teleport makes the pending roof visible before completion.
+            SpriteVolume closest = null;
+            float distance = visible.height * .5f;
+            foreach (var obj in proxies)
+            {
+                var volume = obj.volume;
+                if (obj.moving || volume.Shape != LightShape.Roof || surfaceMaps.ContainsKey(volume)) continue;
+                float gap = ViewGap(visible, obj.bounds);
+                if (gap < 0 || gap >= distance) continue;
+                closest = volume;
+                distance = gap;
+            }
+            if (closest == null) return;
+            StartPreparation(closest);
+#endif
+        }
+
+        private void StartPreparation(SpriteVolume volume)
+        {
+            preparing = volume;
+            // Initialize the project colour lookup on the main thread.
+            LightRamp.Luminance(default);
+            preparation = Task.Run(() => SurfacePixels(volume));
+        }
+
+        private static (Color[] pixels, Color[] vectors) SurfacePixels(SpriteVolume volume)
+        {
             var image = volume.Image;
-            var data = DataTexture(image.W, image.H, TextureFormat.RGBAFloat);
-            var normal = DataTexture(image.W, image.H);
-            var pixels = data.GetPixelData<Color>(0);
+            var pixels = new Color[volume.Data.Length];
             var vectors = new Color[pixels.Length];
             var slopes = volume.BuildingSlopes();
             bool building = volume.CasterLimits != null;
@@ -384,7 +426,6 @@ namespace TidalResonance.VFX
                 if (!image.Has(i))
                 {
                     if (building) wallRows[i % image.W] = -1;
-                    pixels[i] = Color.clear;
                     continue;
                 }
                 var sample = volume.Data[i];
@@ -413,6 +454,26 @@ namespace TidalResonance.VFX
                 pixels[i] = new Color(sample.z, sample.front, light, sign * (1 + slope.x));
                 vectors[i] = new Color(n.x, n.y, n.z, slope.y);
             }
+            return (pixels, vectors);
+        }
+
+        // Upload once per distinct volume. Instances apply their own transform.
+        private (Texture2D data, Texture2D normal) SurfaceMap(SpriteVolume volume)
+        {
+            if (surfaceMaps.TryGetValue(volume, out var pair)) return pair;
+            using var sampleScope = UploadMarker.Auto();
+            long start = Clock.GetTimestamp();
+            var pending = volume == preparing ? preparation : null;
+            if (pending != null)
+            {
+                preparing = null;
+                preparation = null;
+            }
+            var (pixels, vectors) = pending != null ? pending.GetAwaiter().GetResult() : SurfacePixels(volume);
+            var image = volume.Image;
+            var data = DataTexture(image.W, image.H, TextureFormat.RGBAFloat);
+            var normal = DataTexture(image.W, image.H);
+            data.SetPixelData(pixels, 0);
             data.Apply(false, true);
             normal.SetPixels(vectors);
             normal.Apply(false, true);
@@ -422,6 +483,7 @@ namespace TidalResonance.VFX
 
         internal void DrawSurfaces(Rect visible, int rw, int rh)
         {
+            PrepareNearbyRoof(visible);
             var format = proxies.Count <= 2048 ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.ARGBFloat;
             if (!surfaces || surfaces.width != rw || surfaces.height != rh || surfaces.format != format ||
                 !surfaces.IsCreated() || !normals || !normals.IsCreated())

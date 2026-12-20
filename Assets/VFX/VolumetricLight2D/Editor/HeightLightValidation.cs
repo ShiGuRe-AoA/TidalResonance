@@ -253,14 +253,18 @@ namespace TidalResonance.Editor
             {
                 // Same camera at night and sunrise. A longer shadow fits the
                 // texture budget without throwing out every static caster.
-                float Step(float w, float h) =>
-                    HeightLightRenderer.FieldStep(6.08f, new Rect(0, 0, w, h), quality);
+                float Step(float w, float h, float previous = 0) =>
+                    HeightLightRenderer.FieldStep(6.08f, new Rect(0, 0, w, h), quality, previous);
                 float night = Step(8, 9);
-                Check(Step(17, 9) == night && Step(9, 17) == night,
+                Check(Step(17, 9) == night && Step(9, 17) == night &&
+                    Step(19, 14) == night && Step(14, 19) == night,
                     "Long shadows invalidated the static field");
                 float budget = quality == 2 ? 640 : 960;
                 Check(30 / Step(30, 4) <= 1.5f * budget + .01f &&
                     20 / Step(20, 20) <= budget + .01f, "Height field exceeded its texture budget");
+                float large = Step(20, 20, night);
+                Check(large > night && Step(19.9f, 19.9f, large) == large &&
+                    Step(8, 9, large) == night, "Field scale oscillated or failed to recover");
             }
         }
 
