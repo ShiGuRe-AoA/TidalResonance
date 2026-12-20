@@ -395,7 +395,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float4 _PointShadow; // far strength, transition distance, contact and far softness
             float4 _PointWindow; // lower corner and size in camera UV
             float4 _PointFilter; // mask texel XY, source radius in pixels
-            float _PointDebug, _PointMistLod;
+            float _PointDebug, _PointMistLod, _PointIgnoreFixture;
             sampler2D _TRPointMask, _TRPointHorizontal;
 
             struct PointVertexData
@@ -427,8 +427,10 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float4 body = tex2Dlod(field, float4(uv, 0, 0));
                 if (max(body.r, body.b) + rise <= z) return 0;
                 float2 ids = tex2Dlod(owners, float4(uv, 0, 0)).rg;
-                // Ignore the housing near the emitter, not the rest of its pole.
-                if (_PointCore.w > 0 && ids.x == _PointCore.w && endDistance < max(2 * _PointCore.x, 3 * _Field.w))
+                // Normally exempt only the housing. Preview can exempt the entire fixture
+                // while retaining unrelated foliage in the same height-field cell.
+                if (_PointCore.w > 0 && ids.x == _PointCore.w &&
+                    (_PointIgnoreFixture > 0 || endDistance < max(2 * _PointCore.x, 3 * _Field.w)))
                     body.r = body.a = 0;
                 return Occlusion(body, z, _Field.w, ids, ignore, rise, field, uv, neighbour);
             }

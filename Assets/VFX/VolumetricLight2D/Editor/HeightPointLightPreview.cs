@@ -1,4 +1,5 @@
 using TidalResonance.VFX;
+using PointOcclusion = TidalResonance.VFX.HeightLightRenderer.PointOcclusion;
 using UnityEditor;
 using UnityEngine;
 
@@ -17,6 +18,8 @@ namespace TidalResonance.Editor
         private Vector2 scroll;
         private float displayedHour = -1;
         private bool guides = true, shadows;
+        private static readonly string[] OcclusionLabels = { "正常遮挡", "忽略自身灯具遮挡", "关闭全部遮挡" };
+        [System.NonSerialized] private PointOcclusion occlusion;
 
         [MenuItem("Tools/Tidal Resonance/点光源预览")]
         private static void Open()
@@ -73,6 +76,7 @@ namespace TidalResonance.Editor
             {
                 renderer.pointPreview = null;
                 renderer.debugPointShadows = false;
+                renderer.previewOcclusion = PointOcclusion.Normal;
             }
             renderer = null;
         }
@@ -87,7 +91,11 @@ namespace TidalResonance.Editor
                 if (renderer != null) renderer.pointPreview = Resolve;
                 SceneView.RepaintAll();
             }
-            if (renderer != null) renderer.debugPointShadows = shadows;
+            if (renderer != null)
+            {
+                renderer.debugPointShadows = shadows;
+                renderer.previewOcclusion = occlusion;
+            }
         }
 
         private HeightPointLightProfile Resolve(HeightPointLight light)
@@ -268,6 +276,11 @@ namespace TidalResonance.Editor
 
             EditorGUILayout.LabelField("Scene 调试", EditorStyles.boldLabel);
             EditorGUI.BeginChangeCheck();
+            occlusion = (PointOcclusion)EditorGUILayout.Popup("遮挡模式", (int)occlusion, OcclusionLabels);
+            if (occlusion != PointOcclusion.Normal)
+                EditorGUILayout.HelpBox(occlusion == PointOcclusion.IgnoreFixture
+                    ? "仅跳过当前预览灯自身的灯杆、灯罩等遮挡。其他物体仍可投影。"
+                    : "仅关闭预览点光的投影。保留表面朝向、雾和日光。", MessageType.Info);
             guides = EditorGUILayout.ToggleLeft("灯芯、地面范围与当前亮度", guides);
             shadows = EditorGUILayout.ToggleLeft("遮挡强度（红）与半影宽度（蓝）", shadows);
             if (EditorGUI.EndChangeCheck())

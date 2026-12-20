@@ -32,6 +32,8 @@ namespace TidalResonance.VFX
         // Only the Scene preview renderer supplies a draft. Camera renderers use the scene bindings.
         internal System.Func<HeightPointLight, HeightPointLightProfile> pointPreview;
         internal bool debugPointShadows;
+        internal enum PointOcclusion { Normal, IgnoreFixture, Off }
+        internal PointOcclusion previewOcclusion;
 
         private float PointPower(HeightPointLight lamp)
         {
@@ -107,7 +109,10 @@ namespace TidalResonance.VFX
                 var draft = pointPreview?.Invoke(lamp);
                 var profile = draft ? draft : lamp.profile;
                 pointProperties.SetFloat("_PointDebug", debugPointShadows && draft ? 1 : 0);
+                var mode = draft ? previewOcclusion : PointOcclusion.Normal;
+                pointProperties.SetFloat("_PointIgnoreFixture", mode == PointOcclusion.IgnoreFixture ? 1 : 0);
                 float strength = profile ? profile.contactStrength : lamp.shadowStrength;
+                if (mode == PointOcclusion.Off) strength = 0;
                 bool soft = profile && profile.soften && profile.farSoftness > 0 && strength > 0;
                 var rgb = profile ? profile.color : lamp.color;
                 if (QualitySettings.activeColorSpace == ColorSpace.Linear) rgb = rgb.linear;
