@@ -44,6 +44,11 @@ namespace TidalResonance.VFX
                 RoofEdges = trace.Edges;
                 Transverse = trace.Transverse;
             }
+            else if (shape == LightShape.Fixture)
+            {
+                Fixture(depth);
+                Normals();
+            }
             else
             {
                 if (shape == LightShape.Tree) trunkRadii = TraceTrunk(image);
@@ -230,6 +235,71 @@ namespace TidalResonance.VFX
 
         internal bool IsFoliage(int index) => trunkRadii != null && TrunkRadius(index) == 0;
 
+        // The root is a texel centre, not the bottom edge of the sprite bounds.
+        internal float GroundY(Bounds bounds) =>
+            bounds.max.y - (Root + .5f) * (bounds.size.y / Image.H);
+
+        internal bool TryFixtureHeight(Bounds bounds, float emitterY, float gain, float lift,
+            out float groundY, out float height)
+        {
+            // Fixture() stores z = Root - row. Evaluate that continuous height
+            // even inside a transparent bulb. Scaling Z must not move the foot.
+            float root = GroundY(bounds);
+            groundY = root - lift;
+            height = (emitterY - root) * gain + lift;
+            return Shape == LightShape.Fixture && Root > Image.Top && height > 0;
+        }
+
+        // Source pixels above the root. Allow for uneven feet and the rounded
+        // edges of the base without using the light radius or screen resolution.
+        internal float FixtureFootBand => Max(1f, Image.Span * .04f);
+
+        // A hanging fixture shares one ground reference across its entire
+        // silhouette. Thickness changes the cross section, never the arm height.
+        private void Fixture(float depth)
+        {
+            var distance = Distance();
+            for (int i = 0; i < Data.Length; i++)
+            {
+                if (!Image.Has(i)) continue;
+                float radius = Max(.5f, (distance[i] - .5f) * depth);
+                Data[i].z = Max(0, Root - i / Image.W);
+                Data[i].front = radius;
+                Data[i].back = -radius;
+            }
+        }
+
+        // A second solid run uses the spare canopy interval in a moving cell.
+        // Negative G tags a solid and encodes its underside, including zero.
+        internal static void AddFixtureSample(ref Color cell, ref Vector2 owners, int id,
+            float low, float high, float pixel)
+        {
+            if (cell.r == 0)
+            {
+                cell.r = high;
+                cell.a = low;
+                owners.x = id;
+                return;
+            }
+            if (owners.x == id && high + .25f * pixel < cell.a &&
+                (cell.b == 0 || (cell.g < 0 && owners.y == id)))
+            {
+                // If there are more than two runs, keep the widest gap.
+                if (cell.b == 0 || -1 - cell.g - high > cell.a - cell.b)
+                {
+                    if (cell.b > 0) cell.a = -1 - cell.g;
+                    cell.b = high;
+                    owners.y = id;
+                }
+                cell.g = -1 - low;
+                return;
+            }
+            cell.a = Mathf.Min(cell.a, low);
+            if (high <= cell.r) return;
+            cell.r = high;
+            owners.x = id;
+        }
+
         private float[] Rounded(float depth)
         {
             var a = Image;
@@ -301,6 +371,12 @@ namespace TidalResonance.VFX
             return d;
         }
 
+        private static bool SameLeafColour(Color32 a, Color32 b)
+        {
+            int r = a.r - b.r, g = a.g - b.g, blue = a.b - b.b;
+            return r * r + g * g + blue * blue < 48 * 48;
+        }
+
         // Colour changes can separate touching leaf clusters. Use contrast
         // only: the direction of painted light must not set the new normals.
         private bool LeafBoundary(int i)
@@ -310,9 +386,7 @@ namespace TidalResonance.VFX
             bool Edge(int j)
             {
                 if (!a.Has(j)) return false;
-                Color32 p = a.Pixels[j];
-                int r = p.r - c.r, g = p.g - c.g, b = p.b - c.b;
-                return r * r + g * g + b * b >= 48 * 48;
+                return !SameLeafColour(c, a.Pixels[j]);
             }
             int x = i % a.W;
             return (x > 0 && Edge(i - 1)) || (x + 1 < a.W && Edge(i + 1)) ||
@@ -417,13 +491,19 @@ namespace TidalResonance.VFX
             bool clustered = radius >= 2 && depth > 0 && TryLeafRelief(distance, temp, radius);
             Smooth(distance, temp, clustered ? Max(2, radius - 1) : radius);
 
+            // Reuse the blur scratch buffer for leaf membership. Tiny sprites
+            // keep their smooth normals instead of acquiring single-pixel noise.
+            bool facets = radius >= 2 && depth > 0;
+            if (facets) Array.Clear(temp, 0, temp.Length);
+            int[] patch = facets ? new int[12] : null;
+
             // A flat sprite faces south. Tilt towards the sky as the crown gains depth.
             float tilt = .6f * Clamp01(depth / .85f);
             float facing = Sqrt(1 - tilt * tilt);
             for (int i = 0; i < Data.Length; i++)
             {
                 if (!a.Has(i)) continue;
-                int x = i % w, y = i / w;
+                int x = i % w;
                 if (!IsFoliage(i))
                 {
                     float l = x > 0 ? TrunkRadius(i - 1) : 0;
@@ -432,17 +512,66 @@ namespace TidalResonance.VFX
                     continue;
                 }
 
-                // The overall crown sets the dominant slope, leaf clusters add local relief.
-                float dx = distance[x > 0 ? i - 1 : i] - distance[x + 1 < w ? i + 1 : i];
-                float dy = distance[y + 1 < h ? i + w : i] - distance[y > 0 ? i - w : i];
-                float side = ((x - cx) / rx + .65f * dx) * depth;
-                float up = ((cy - y) / ry + .65f * dy) * depth;
-                Data[i].normal = new Vector3(side, tilt * up - facing, facing * up + tilt).normalized;
+                if (facets && temp[i] != 0) continue;
+
+                // Stable in source coordinates, independent of camera and clock.
+                uint hash = unchecked((uint)i * 2654435761u);
+                hash ^= hash >> 16;
+                int count = facets ? GatherLeaf(i, patch, temp, 5 + (int)(hash & 7)) : 1;
+                float side = 0, up = 0, dx = 0, dy = 0;
+                for (int k = 0; k < count; k++)
+                {
+                    int j = facets ? patch[k] : i;
+                    int col = j % w, row = j / w;
+                    side += (col - cx) / rx;
+                    up += (cy - row) / ry;
+                    dx += distance[col > 0 ? j - 1 : j] - distance[col + 1 < w ? j + 1 : j];
+                    dy += distance[row + 1 < h ? j + w : j] - distance[row > 0 ? j - w : j];
+                }
+
+                // Retain the outward cluster slope, then fan each connected
+                // colour patch in a different direction within that hemisphere.
+                float slope = facets ? .40f : .65f;
+                side = (side + slope * dx) / count;
+                up = (up + slope * dy) / count;
+                if (count > 1)
+                {
+                    float spread = .26f * Min(1f, count / 4f);
+                    side += spread * (((hash >> 8) & 255) / 127.5f - 1);
+                    up += spread * ((hash >> 24) / 127.5f - 1);
+                }
+                side *= depth;
+                up *= depth;
+                Vector3 normal = new Vector3(side, tilt * up - facing, facing * up + tilt).normalized;
+                for (int k = 0; k < count; k++) Data[facets ? patch[k] : i].normal = normal;
             }
         }
 
-        // Surface position = (x, -front, z). Only connected, opaque
-        // neighbours contribute to the two tangents.
+        // Bounded flood fill prevents a flat palette region becoming one large
+        // face. Do not bridge transparent gaps, trunk pixels or colour edges.
+        private int GatherLeaf(int seed, int[] patch, float[] visited, int limit)
+        {
+            int w = Image.W, count = 1;
+            patch[0] = seed;
+            visited[seed] = 1;
+            void Add(int j)
+            {
+                if (count >= limit || visited[j] != 0 || !Image.Has(j) || !IsFoliage(j) ||
+                    !SameLeafColour(Image.Pixels[seed], Image.Pixels[j])) return;
+                visited[j] = 1;
+                patch[count++] = j;
+            }
+            for (int k = 0; k < count && count < limit; k++)
+            {
+                int j = patch[k];
+                if (j % w > 0) Add(j - 1);
+                if (j % w + 1 < w) Add(j + 1);
+                if (j >= w) Add(j - w);
+                if (j + w < visited.Length) Add(j + w);
+            }
+            return count;
+        }
+
         private void Normals()
         {
             int w = Image.W;

@@ -48,6 +48,7 @@ namespace TidalResonance.VFX
             VfxResources.Release(surfaces);
             VfxResources.Release(overlay);
             VfxResources.Release(ramp);
+            VfxResources.Release(pointFog);
         }
 
         private struct Proxy
@@ -55,7 +56,7 @@ namespace TidalResonance.VFX
             public int id;
             public Bounds bounds;
             public SpriteVolume volume;
-            public bool selected, mirror, moving, transformed, flipX;
+            public bool selected, mirror, moving, transformed, flipX, fixture;
             public Renderer source;
             public Sprite sprite;
             public Matrix4x4 matrix;
@@ -143,7 +144,9 @@ namespace TidalResonance.VFX
             var sr = renderer as SpriteRenderer;
             if (sr && (!sr.sprite || sr.color.a < .2f || sr.drawMode != SpriteDrawMode.Simple)) return;
             string key = sr ? spriteKey?.Invoke(sr.sprite) : null;
-            var shape = requested == LightShape.Auto ? Classify(renderer, key) : requested;
+            bool fixture = sr && fixtures.ContainsKey(renderer);
+            var shape = requested != LightShape.Auto ? requested :
+                fixture ? LightShape.Fixture : Classify(renderer, key);
             if (shape == LightShape.Ignore && sr && buildingSprites != null &&
                 System.Array.IndexOf(buildingSprites, sr.sprite) >= 0) shape = LightShape.Roof;
             if (shape == LightShape.Ignore) return;
@@ -183,10 +186,10 @@ namespace TidalResonance.VFX
             if (sr) tracked.Add(sr);
             proxies.Add(new Proxy
             {
-                id = proxies.Count + 1, bounds = b, volume = volume, mirror = mirror, selected = selected,
+                id = proxies.Count + 1, fixture = fixture, bounds = b, volume = volume, mirror = mirror, selected = selected,
                 source = renderer, sprite = sr ? sr.sprite : null, matrix = renderer.localToWorldMatrix,
                 transformed = transformed, flipX = sr && sr.flipX, lift = selected ? selectionLift : 0,
-                moving = shape == LightShape.Upright || (selected && selectionLift > 0) ||
+                moving = shape == LightShape.Fixture || shape == LightShape.Upright || (selected && selectionLift > 0) ||
                          (sr && sr.GetComponentInParent<Rigidbody2D>())
             });
         }
@@ -219,8 +222,15 @@ namespace TidalResonance.VFX
             skippedMaps = 0;
             foreach (var map in Object.FindObjectsByType<TilemapRenderer>(FindObjectsSortMode.None)) Register(map, previous);
             foreach (var sprite in Object.FindObjectsByType<SpriteRenderer>(FindObjectsSortMode.None)) Register(sprite, previous);
-            proxies.Sort((a, b) => b.bounds.min.y.CompareTo(a.bounds.min.y));
+            SortProxies();
             scanMs = Elapsed(started);
+        }
+
+        private void SortProxies()
+        {
+            proxies.Sort((a, b) => b.bounds.min.y.CompareTo(a.bounds.min.y));
+            for (int i = 0; i < proxies.Count; i++)
+                if (proxies[i].fixture) fixtures[proxies[i].source] = i;
         }
 
         // World Y increases north, source rows increase south. Keep the
@@ -232,7 +242,7 @@ namespace TidalResonance.VFX
             var b = obj.bounds;
             float sx = b.size.x / a.W, sy = b.size.y / a.H;
             float dx = region.width / nx, dy = region.height / ny;
-            float origin = b.max.y - (volume.Root + .5f) * sy - obj.lift;
+            float origin = volume.GroundY(b) - obj.lift;
             float pixelHeight = sy * gain;
             float shell = Mathf.Max(pixelHeight, dy);
             int left = Mathf.Max(0, Mathf.FloorToInt((b.min.x - region.x) / dx));
@@ -245,6 +255,7 @@ namespace TidalResonance.VFX
                 var limits = volume.CasterLimits;
                 // Only the part of a column behind the wall foot can reach
                 // the ground. A projecting eave still casts as a thin shell.
+                bool fixture = volume.Shape == LightShape.Fixture;
                 int groundStart = 0;
                 if (volume.ContactRows != null)
                 {
@@ -289,6 +300,14 @@ namespace TidalResonance.VFX
                     {
                         float low = leaves || y < groundStart ? underside : obj.lift;
                         int i = x + y * nx;
+                        if (fixture)
+                        {
+                            // Rows arrive top to bottom. Extrude each actual texel
+                            // instead of filling all depths down to the column foot.
+                            SpriteVolume.AddFixtureSample(ref field[i], ref casterIds[i], obj.id,
+                                Mathf.Max(obj.lift, z - .5f * pixelHeight), z + .5f * pixelHeight, pixelHeight);
+                            continue;
+                        }
                         if (leaves)
                         {
                             if (casterIds[i].y != obj.id)
@@ -426,7 +445,7 @@ namespace TidalResonance.VFX
                     material.SetTexture("_LocalNormal", maps.normal);
                     material.SetVector("_WorldRect", new Vector4(b.min.x, b.min.y, b.size.x, b.size.y));
                     material.SetVector("_Scale", new Vector4(sy, (obj.mirror ? -1 : 1) * sy / sx, gain, obj.id));
-                    material.SetFloat("_RootY", b.max.y - (v.Root + .5f) * sy - obj.lift);
+                    material.SetFloat("_RootY", v.GroundY(b) - obj.lift);
                     material.SetFloat("_Lift", obj.lift);
                     material.SetPass(6);
                     Graphics.DrawProceduralNow(MeshTopology.Triangles, 6);
@@ -483,8 +502,11 @@ namespace TidalResonance.VFX
                 finally { RenderTexture.active = previous; }
                 return true;
             }
+            RefreshPointFixtures();
             if (!dirty) TrackMotion();
             if (dirty) Scan();
+            // Resolve the emitter against this frame's sprite and bounds.
+            CollectPoints(visible);
             if (dirty || rebake || !surfaces || surfaces.width != rw || surfaces.height != rh ||
                 !surfaces.IsCreated() || !normals.IsCreated() || !heights.IsCreated() || !owners.IsCreated() ||
                 lastDirection != CurrentDirection || lastElevation != CurrentElevation ||
@@ -510,11 +532,18 @@ namespace TidalResonance.VFX
 
         internal void Composite(CommandBuffer cmd, RenderTargetIdentifier target)
         {
+            // Retain the scene colour before night tint. All visible lights share this one copy.
+            if (points.Count > 0)
+            {
+                cmd.GetTemporaryRT(PointSource, overlay.width, overlay.height, 0, FilterMode.Point, RenderTextureFormat.DefaultHDR);
+                cmd.Blit(target, PointSource);
+            }
             float exposure = DayExposure;
             material.SetFloat("_DayExposure", exposure);
             if (settings.weather.enabled || CurrentSkyTint.a > 0 || exposure != 1)
                 cmd.Blit(Texture2D.whiteTexture, target, material, 7);
             cmd.Blit(overlay, target, material, 8);
+            if (points.Count > 0) DrawPoints(cmd, target);
         }
 
         internal void BindClouds(Rect bounds, float sunlight, float shafts)
@@ -671,19 +700,31 @@ namespace TidalResonance.VFX
                 fogBounds.xMax += Mathf.Max(0, reach.x);
                 fogBounds.yMin += Mathf.Min(0, reach.y) - Mathf.Max(ceiling, FogHeight);
                 fogBounds.yMax += Mathf.Max(0, reach.y);
-                var fogSource = solar && (settings.fogExtinction > 0 || (shafts && settings.fogBoost > 0))
+                if (points.Count > 0)
+                {
+                    fogBounds.min = Vector2.Min(fogBounds.min, pointBounds.min);
+                    fogBounds.max = Vector2.Max(fogBounds.max, pointBounds.max);
+                }
+                var fogSource = points.Count > 0 || (solar && (settings.fogExtinction > 0 || (shafts && settings.fogBoost > 0)))
                     ? densitySource?.Invoke(fogBounds) : null;
                 material.SetVector("_RayFogBounds", new Vector4(fogBounds.x, fogBounds.y, fogBounds.width, fogBounds.height));
                 material.SetFloat("_FogExtinction", fogSource != null ? settings.fogExtinction : 0);
+                fogPixelsPerUnit = 0;
                 if (fogSource != null)
                 {
                     int fw = Mathf.Clamp(Mathf.CeilToInt(.5f * target.width * fogBounds.width / bounds.width), 1, 2048);
                     int fh = Mathf.Clamp(Mathf.CeilToInt(.5f * target.height * fogBounds.height / bounds.height), 1, 2048);
-                    localFog = RenderTexture.GetTemporary(fw, fh,
+                    localFog = points.Count > 0 ? PointFog(fw, fh) : RenderTexture.GetTemporary(fw, fh,
                         0, RenderTextureFormat.R8, RenderTextureReadWrite.Linear);
-                    localFog.filterMode = FilterMode.Bilinear;
+                    if (points.Count == 0) localFog.filterMode = FilterMode.Bilinear;
                     localFog.wrapMode = TextureWrapMode.Clamp;
                     fogSource.DrawDensity(fogBounds, localFog);
+                    // Generate once after every region has contributed. Direct light still samples level zero.
+                    if (points.Count > 0 && NeedsFilteredMist())
+                    {
+                        localFog.GenerateMips();
+                        fogPixelsPerUnit = fw / fogBounds.width;
+                    }
                 }
                 material.SetTexture("_RayFog", localFog ? (Texture)localFog : Texture2D.blackTexture);
                 gpu?.Mark(5);
@@ -755,7 +796,7 @@ namespace TidalResonance.VFX
                     material.SetTexture("_ShaftLight", null);
                     RenderTexture.ReleaseTemporary(shaftLight);
                 }
-                if (localFog)
+                if (localFog && localFog != pointFog)
                 {
                     material.SetTexture("_RayFog", null);
                     RenderTexture.ReleaseTemporary(localFog);

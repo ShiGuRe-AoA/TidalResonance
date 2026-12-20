@@ -6,7 +6,7 @@ using UnityEngine;
 
 namespace TidalResonance.VFX
 {
-    internal enum LightShape { Auto, Roof, Tree, Rock, Upright, Ignore }
+    internal enum LightShape { Auto, Roof, Tree, Rock, Upright, Ignore, Fixture }
 
     internal static class LightStructure
     {

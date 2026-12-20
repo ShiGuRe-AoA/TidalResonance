@@ -127,6 +127,126 @@ namespace TidalResonance.Editor
             Debug.Log("多边形雾区和配置验证通过");
         }
 
+        private static void CheckFixtureStructure()
+        {
+            // One post, a horizontal arm and a suspended housing with an open gap.
+            const int width = 16, height = 24;
+            var pixels = new Color32[width * height];
+            for (int y = 2; y < height; y++)
+            for (int x = 1; x <= 14; x++)
+                if (x <= 3 || y <= 4 || (x == 10 && y <= 13) || (x >= 8 && y >= 10 && y <= 15))
+                    pixels[y * width + x] = new Color32(255, 255, 255, 255);
+            var image = new RoofSilhouette(width, height, pixels);
+            var volume = new SpriteVolume(image, TidalResonance.VFX.LightShape.Fixture, .85f, .3f);
+            // Root row 23 is at world Y=0.5. The emitter is in the opening,
+            // where reading the surface texel directly would return zero.
+            var bounds = new Bounds(new Vector3(8, 12, 0), new Vector3(16, 24, 0));
+            Check(!image.Has(7 * width + 12) &&
+                volume.TryFixtureHeight(bounds, 16.5f, 1, 0, out var foot, out var heightAtGap) &&
+                Mathf.Approximately(foot, .5f) && Mathf.Approximately(heightAtGap, 16),
+                "Fixture height in a transparent opening");
+            Check(volume.TryFixtureHeight(bounds, 16.5f, .5f, 2, out var lifted, out var scaled) &&
+                Mathf.Approximately(lifted, -1.5f) && Mathf.Approximately(scaled, 10),
+                "Fixture scale or lift applied incorrectly");
+            Check(!volume.TryFixtureHeight(bounds, 0, 1, 0, out _, out _), "Emitter below the foot needs fallback");
+            Check(volume.Data[3 * width + 2].z == volume.Data[3 * width + 12].z, "Uneven lamp arm");
+            Check(volume.Data[15 * width + 12].z > 0 && volume.Data[23 * width + 2].z == 0,
+                "Fixture ground reference");
+            Color cell = default;
+            Vector2 owners = default;
+            for (int row = 0; row < height; row++)
+            {
+                int i = row * width + 12;
+                if (!image.Has(i)) continue;
+                float z = volume.Data[i].z;
+                SpriteVolume.AddFixtureSample(ref cell, ref owners, 7, z - .5f, z + .5f, 1);
+            }
+            Check(cell.g < 0 && cell.a > cell.b && -1 - cell.g > 0 && owners.x == 7 && owners.y == 7,
+                "Fixture lost the gap between arm and housing");
+            Check(cell.a > volume.FixtureFootBand && -1 - cell.g > volume.FixtureFootBand,
+                "Suspended arm or housing classified as lamp support");
+            Check(volume.Data[image.Last[2] * width + 2].z <= volume.FixtureFootBand,
+                "Lamp post excluded from self shadows");
+        }
+
+        // Use the actual lamp and its animation frame. Keep the environment at midnight
+        // while changing only the input to the lamp clock, so daylight cannot mask failure.
+        [MenuItem("Tools/Tidal Resonance/验证高度场路灯")]
+        private static void CheckStreetLights()
+        {
+            CheckFixtureStructure();
+            var shader = AssetDatabase.LoadAssetAtPath<Shader>(RoofSilhouette.ShaderPath);
+            Check(shader && shader.isSupported, "Height light shader unavailable");
+            var previous = RenderTexture.active;
+            bool async = ShaderUtil.allowAsyncCompilation;
+            var target = RenderTexture.GetTemporary(129, 129, 0, RenderTextureFormat.ARGBHalf);
+            var pixels = new Texture2D(129, 129, TextureFormat.RGBAFloat, false, true);
+            int tested = 0;
+            try
+            {
+                ShaderUtil.allowAsyncCompilation = false;
+                using var cmd = new CommandBuffer();
+                foreach (var lamp in HeightPointLight.Active)
+                {
+                    if (!lamp || !lamp.FollowClock || lamp.Power(0) <= 0 || lamp.Power(12) > 0 ||
+                        lamp.emission <= 0 || lamp.coreRadius <= 0) continue;
+                    var fixture = lamp.includeFixture ? lamp.GetComponentInChildren<SpriteRenderer>() : null;
+                    using var coverage = new MapCoverage
+                    {
+                        shader = shader,
+                        hidden = go => go != lamp.gameObject && (!fixture || go != fixture.gameObject)
+                    };
+                    using var renderer = new HeightLightRenderer(new HeightLightSettings { cycling = true }, coverage);
+                    renderer.SetHour(0);
+                    float span = 2.4f * lamp.radius;
+                    var rect = new Rect(lamp.Center - Vector2.one * (.5f * span), Vector2.one * span);
+                    Color[] Sample(float hour)
+                    {
+                        renderer.clockHour = hour;
+                        Check(renderer.Render(rect, 129, 129), "Lamp render unavailable");
+                        cmd.Clear();
+                        cmd.SetRenderTarget(target);
+                        cmd.ClearRenderTarget(false, true, new Color(.2f, .2f, .2f));
+                        renderer.Composite(cmd, target);
+                        Graphics.ExecuteCommandBuffer(cmd);
+                        RenderTexture.active = target;
+                        pixels.ReadPixels(new Rect(0, 0, 129, 129), 0, 0);
+                        return pixels.GetPixels();
+                    }
+                    var off = Sample(12);
+                    var point = renderer.ResolvePoint(lamp);
+                    if (lamp.heightMode == HeightPointLight.HeightMode.Manual || !fixture)
+                        Check(!point.automatic && Mathf.Approximately(point.height, lamp.height), "Manual height changed");
+                    else
+                        Check(point.automatic && point.height > 0, "Automatic lamp height unavailable: " + lamp.name);
+                    if (lamp.radius <= point.height) continue;
+                    var on = Sample(0);
+                    if (fixture) Check(renderer.tracked.Contains(fixture), "Lamp fixture missing from height field");
+                    int center = 64 * 129 + 64;
+                    Check((on[center] - off[center]).maxColorComponent > .02f, "No visible lamp core: " + lamp.name);
+                    int lit = 0;
+                    for (int i = 0; i < on.Length; i++)
+                    {
+                        int x = i % 129 - 64, y = i / 129 - 64;
+                        if (x * x + y * y < 100) continue;
+                        if ((on[i] - off[i]).maxColorComponent > .01f) lit++;
+                    }
+                    Check(lit > 32, "No light outside the lamp core: " + lamp.name);
+                    tested++;
+                }
+                Check(tested > 0, "Open a scene with an enabled night lamp and a daytime off period");
+                Check(!ShaderUtil.ShaderHasError(shader), "Point light shader failed");
+                Debug.Log($"高度场路灯验证通过，共 {tested} 盏。");
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+                RenderTexture.ReleaseTemporary(target);
+                UnityEngine.Object.DestroyImmediate(pixels);
+                ShaderUtil.allowAsyncCompilation = async;
+            }
+        }
+
         public static void Run()
         {
             CheckFogMap();

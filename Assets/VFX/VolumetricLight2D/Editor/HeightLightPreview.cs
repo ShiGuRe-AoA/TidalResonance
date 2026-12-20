@@ -12,7 +12,7 @@ namespace TidalResonance.Editor
     internal sealed partial class HeightLightPreview : EditorWindow
     {
         private static readonly string[] Views = { "合成", "地面高度", "表面受光", "空气散射", "原图", "世界法线", "表面高度", "仅投影" };
-        internal static readonly string[] Shapes = { "自动识别", "建筑", "树冠", "岩石", "直立角色", "忽略" };
+        internal static readonly string[] Shapes = { "自动识别", "建筑", "树冠", "岩石", "直立角色", "忽略", "灯具" };
         private static readonly GUIContent AmbientLabel = new GUIContent("环境亮度", "全阴影时保留的原画比例，散射单独计算。");
         private static readonly GUIContent SkyLabel = new GUIContent("天空补光", "朝上的表面额外保留的原画比例，地面按朝上处理。");
         private static readonly GUIContent TintLabel = new GUIContent("阴影颜色");
@@ -44,6 +44,46 @@ namespace TidalResonance.Editor
             window.Show();
         }
 
+        internal bool PointPreviewReady => enabledPreview && lighting != null && lighting.view == 0;
+        internal float PreviewHour => lighting.hour;
+        internal HeightLightRenderer PreviewRenderer => lighting;
+        private static HeightLightPreview activeScene;
+        internal static HeightLightRenderer SceneLighting =>
+            activeScene && activeScene.PointPreviewReady ? activeScene.lighting : null;
+
+        internal static HeightLightPreview OpenForPoints()
+        {
+            bool existing = HasOpenInstances<HeightLightPreview>();
+            var window = GetWindow<HeightLightPreview>("光影预览", false);
+            if (!existing)
+            {
+                window.settings.cycling = true;
+                window.Seek(0);
+            }
+            window.minSize = new Vector2(380, 535);
+            window.enabledPreview = true;
+            window.lighting.view = 0;
+            window.Repaint();
+            SceneView.RepaintAll();
+            return window;
+        }
+
+        internal void DrawPointClock()
+        {
+            if (!settings.cycling)
+            {
+                if (GUILayout.Button("启用光影预览的昼夜循环"))
+                {
+                    settings.cycling = true;
+                    Seek(lighting.hour);
+                    Repaint();
+                }
+                return;
+            }
+            DrawClock();
+            if (GUI.changed) Repaint();
+        }
+
         private void OnEnable()
         {
             PreviewMapCoverage.Acquire();
@@ -69,6 +109,7 @@ namespace TidalResonance.Editor
 
         private void OnDisable()
         {
+            if (activeScene == this) activeScene = null;
             PreviewMapCoverage.Release();
             EditorApplication.update -= TickDay;
             EditorApplication.update -= UpdateGpu;
@@ -491,6 +532,7 @@ namespace TidalResonance.Editor
             if (!lighting.Render(VisibleBounds(cam), cam.pixelWidth, cam.pixelHeight)) return;
             if (scanning || (panel == Panel.Structure && (showTimings || showGpu))) Repaint();
             if (lighting.view != 0) { DrawDebugOverlay(cam); return; }
+            activeScene = this;
             var cmd = CommandBufferPool.Get("Scene lighting");
             try
             {

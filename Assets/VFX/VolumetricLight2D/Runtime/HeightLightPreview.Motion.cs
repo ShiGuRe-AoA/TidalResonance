@@ -101,7 +101,7 @@ namespace TidalResonance.VFX
                 moved = true;
             }
             if (!moved) return;
-            proxies.Sort((a, b) => b.bounds.min.y.CompareTo(a.bounds.min.y));
+            SortProxies();
             rebake = true;
         }
 

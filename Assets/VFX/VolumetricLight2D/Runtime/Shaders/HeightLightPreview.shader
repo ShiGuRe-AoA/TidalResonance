@@ -80,13 +80,19 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     }
                     solid = saturate((depth + span) / softness);
                 }
-                float leaves = saturate(min(ray - segment.g, segment.b - ray) / softness);
+                float leaves = segment.g < 0 ? 0 : saturate(min(ray - segment.g, segment.b - ray) / softness);
                 // A wall meets the underside of both signed roof bodies.
                 // Their filled ground intervals must not darken that facade.
                 if (ignored.x != 0)
                 {
                     if (any(ids.xxx == ignored)) solid = 0;
                     if (ids.y == ignored.x) leaves = 0;
+                }
+                if (segment.g < 0 && (ignored.x == 0 || ids.y != ignored.x))
+                {
+                    float baseZ = -1 - segment.g;
+                    float gap = baseZ > 0 ? min(ray - baseZ, segment.b - ray) : segment.b - ray;
+                    solid = max(solid, saturate((gap + halfRise) / softness));
                 }
                 return float2(solid, leaves);
             }
@@ -193,7 +199,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                         float4 moving = tex2Dlod(_MovingHeight, float4(uv, 0, 0));
                         float2 other = ignored.x != 0 ? tex2Dlod(_MovingOwner, float4(uv, 0, 0)).rg : 0;
                         float2 dynamicBlock = Occlusion(moving, ray, softness, other, ignored, halfRise, _MovingHeight, uv, neighbour);
-                        bottom.x = dynamicBlock.x > blocked.x ? moving.a : bottom.x;
+                        float movingBase = moving.g < 0 && ray < moving.a ? -1 - moving.g : moving.a;
+                        bottom.x = dynamicBlock.x > blocked.x ? movingBase : bottom.x;
                         bottom.y = dynamicBlock.y > blocked.y ? moving.g : bottom.y;
                         blocked = max(blocked, dynamicBlock);
                     }
@@ -329,11 +336,11 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 return exp(-3.6 * (depths.x + depths.y));
             }
 
-            float LocalMist(float2 p)
+            float LocalMist(float2 p, float lod = 0)
             {
                 float2 uv = (p - _RayFogBounds.xy) / _RayFogBounds.zw;
                 if (any(uv < 0) || any(uv > 1)) return 0;
-                return tex2Dlod(_RayFog, float4(uv, 0, 0)).r;
+                return tex2Dlod(_RayFog, float4(uv, 0, lod)).r;
             }
 
             // Integrate the incoming solar path, independently of the viewer's path.
@@ -349,6 +356,198 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float distanceInFog = length(float3(delta, span));
                 return exp(-_FogExtinction * opticalDepth * distanceInFog / 5);
             }
+
+            float4 FilterPenumbra(sampler2D source, float2 uv, float2 axis, float softness)
+            {
+                float4 center = tex2Dlod(source, float4(uv,0,0));
+                float radius = center.g;
+                // Lit pixels have no blocker. Borrow the radius of a nearby
+                // shadow only if its penumbra can actually reach this pixel.
+                // Preserve the local contact radius in both passes, even if it
+                // is zero. Only originally lit pixels need to borrow a radius.
+                int limit = center.a > 0 ? 0 : (int)ceil(MaxRadius * softness);
+                [loop]
+                for (int j = 1; j <= limit; j++)
+                {
+                    float2 d = axis * j;
+                    float4 a = tex2Dlod(source, float4(uv - d, 0, 0));
+                    float4 b = tex2Dlod(source, float4(uv + d, 0, 0));
+                    if (a.b == center.b && a.g >= j) radius = max(radius, a.g);
+                    if (b.b == center.b && b.g >= j) radius = max(radius, b.g);
+                }
+                if (radius < .5) return center;
+                // Filter visibility only. Normals, albedo and air scattering
+                // are evaluated independently in the final composite.
+                float sum = center.r, total = 1;
+                int taps = (int)ceil(radius);
+                [loop]
+                for (int k = 1; k <= taps; k++)
+                {
+                    float2 d = axis * k;
+                    float w = exp2(-4 * k * k / (radius * radius)) * saturate(radius + 1 - k);
+                    float4 a = tex2Dlod(source, float4(uv - d, 0, 0));
+                    float4 b = tex2Dlod(source, float4(uv + d, 0, 0));
+                    if (a.b == center.b) { sum += a.r * w; total += w; }
+                    if (b.b == center.b) { sum += b.r * w; total += w; }
+                }
+                return float4(sum / total, radius, center.b, center.a);
+            }
+
+            sampler2D _TRPointSource, _PointField;
+            float4 _PointRect;  // projected centre, half extents
+            float4 _PointLight; // ground XY, height, radius
+            float4 _PointColor; // linear radiance, shadow strength
+            float4 _PointCore;  // radius, emission, fog scattering, fixture ID
+
+            float4 _PointShadow; // far strength, transition distance, contact and far softness
+            float4 _PointWindow; // lower corner and size in camera UV
+            float4 _PointFilter; // mask texel XY, source radius in pixels
+            float _PointDebug, _PointMistLod, _PointSupportLimit;
+            sampler2D _TRPointMask, _TRPointHorizontal;
+
+            struct PointVertexData
+            {
+                float4 pos : SV_POSITION;
+                float2 uv : TEXCOORD0;
+            };
+
+            PointVertexData PointQuad(uint id, bool local)
+            {
+                uint index = id < 3 ? id : 6 - id;
+                float2 corner = float2(index & 1, index >> 1);
+                float2 world = _PointRect.xy + (corner * 2 - 1) * _PointRect.zw;
+                PointVertexData o;
+                o.uv = local ? corner : (world - _RayBounds.xy) / _RayBounds.zw;
+                o.pos = float4(o.uv * 2 - 1, 0, 1);
+                #if UNITY_UV_STARTS_AT_TOP
+                    o.pos.y = -o.pos.y;
+                #endif
+                return o;
+            }
+
+            PointVertexData pointVertex(uint id : SV_VertexID) { return PointQuad(id, false); }
+            PointVertexData maskVertex(uint id : SV_VertexID) { return PointQuad(id, true); }
+
+            float2 PointBlock(sampler2D field, sampler2D owners, float2 uv, float z,
+                              float3 ignore, float rise, float2 neighbour)
+            {
+                float4 body = tex2Dlod(field, float4(uv, 0, 0));
+                if (max(body.r, body.b) + rise <= z) return 0;
+                float2 ids = tex2Dlod(owners, float4(uv, 0, 0)).rg;
+                // Only ground-connected runs cast back onto their own light.
+                // G < 0 encodes a second solid; leave ordinary foliage intact.
+                if (_PointCore.w > 0)
+                {
+                    if (ids.x == _PointCore.w && body.a > _PointSupportLimit)
+                        body.r = body.a = 0;
+                    if (body.g < 0 && ids.y == _PointCore.w && -1 - body.g > _PointSupportLimit)
+                        body.g = body.b = 0;
+                }
+                return Occlusion(body, z, _Field.w, ids, ignore, rise, field, uv, neighbour);
+            }
+
+            float2 PointVisibility(float2 start, float z, float3 delta, float3 ignore)
+            {
+                float reach = length(delta.xy);
+                if (reach < _Field.w || _PointColor.a <= 0) return float2(1,0);
+                int count = clamp((int)ceil(reach / _Field.w), 1, 64);
+                float stride = reach / count;
+                float rise = abs(delta.z) / count * .5;
+                float2 neighbour = (abs(delta.x) > abs(delta.y) ? float2(1,0) : float2(0,1)) * _Field.xy * _Field.w;
+                float solid = 0, leaves = 0, first = 1;
+                [loop] for (int i = 0; i < count; i++)
+                {
+                    float t = (i + .5) / count;
+                    float2 uv = start + delta.xy * (t * _Field.xy);
+                    float sampleZ = z + delta.z * t + _Field.w;
+                    float2 hit = PointBlock(_PointField, _Owners, uv, sampleZ, ignore, rise, neighbour);
+                    if (_Moving > 0 && hit.x < 1)
+                        hit = max(hit, PointBlock(_MovingHeight, _MovingOwner, uv, sampleZ, ignore, rise, neighbour));
+                    if (hit.x + hit.y > 0) first = min(first, t);
+                    solid = max(solid, hit.x);
+                    leaves += hit.y;
+                    if (solid >= 1) break;
+                }
+                float visibility = (1 - solid) * exp2(-leaves * stride / LeafHalfDistance);
+                if (visibility >= 1) return float2(1,0);
+                float travel = first * length(delta);
+                float fade = saturate(travel / _PointShadow.y);
+                float strength = lerp(_PointColor.a, _PointShadow.x, fade);
+                // A blocker close to the emitter subtends a wider penumbra.
+                float projected = _PointFilter.z * travel / max(_Field.w, length(delta) - travel);
+                float spread = saturate(fade + projected / MaxRadius);
+                float radius = MaxRadius * lerp(_PointShadow.z, _PointShadow.w, spread);
+                return float2(lerp(1, visibility, strength), radius);
+            }
+
+            float4 pointMask(PointVertexData input) : SV_Target
+            {
+                float2 uv = _PointWindow.xy + input.uv * _PointWindow.zw;
+                float4 receiver = tex2Dlod(_Receivers, float4(uv,0,0));
+                float2 foot = _RayBounds.xy + uv * _RayBounds.zw - float2(0, receiver.g);
+                float3 delta = _PointLight.xyz - float3(foot, receiver.r);
+                if (dot(delta,delta) >= _PointLight.w * _PointLight.w)
+                    return float4(1,0,receiver.a,0);
+                float2 start = _Viewport.xy + uv * _Viewport.zw - float2(0, receiver.g * _Field.y);
+                float owner = tex2Dlod(_Normals, float4(uv,0,0)).a;
+                float2 mask = PointVisibility(start, receiver.r, delta, ShadowOwners(receiver.a, owner));
+                return float4(mask, receiver.a, mask.x < 1 ? 1 : 0);
+            }
+
+            float4 pointHorizontal(PointVertexData input) : SV_Target
+            {
+                return FilterPenumbra(_TRPointMask, input.uv, float2(_PointFilter.x,0), _PointShadow.w);
+            }
+
+            float4 ShadePoint(PointVertexData input, bool soft)
+            {
+                float2 uv = input.uv;
+                float2 world = _RayBounds.xy + uv * _RayBounds.zw;
+                float4 receiver = tex2Dlod(_Receivers, float4(uv,0,0));
+                float2 foot = world - float2(0, receiver.g);
+                float3 delta = _PointLight.xyz - float3(foot, receiver.r);
+                float distance2 = dot(delta,delta);
+                float range = saturate(1 - distance2 / (_PointLight.w * _PointLight.w));
+                float2 screen = world - _PointRect.xy;
+                float d2 = dot(screen, screen) / max(.000001, _PointCore.x * _PointCore.x);
+                bool fixture = _PointCore.w > 0 && receiver.a == _PointCore.w;
+                float glow = _PointCore.x > 0 && (fixture || receiver.a == 0) ?
+                    _PointCore.y * (exp2(-2.5 * d2) + .1 * exp2(-.65 * d2)) : 0;
+                if ((range <= 0 && glow < .0001) || (receiver.a == 0 && MapCoverage(uv) < .5)) return 0;
+                float4 surface = tex2Dlod(_Normals, float4(uv,0,0));
+                float3 normal = receiver.a == 0 ? float3(0,0,1) : surface.xyz * 2 - 1;
+                float facing = saturate(dot(normal, delta) * rsqrt(max(.000001, distance2)));
+                float2 start = _Viewport.xy + uv * _Viewport.zw - float2(0, receiver.g * _Field.y);
+                float2 local = (uv - _PointWindow.xy) / _PointWindow.zw;
+                float2 shadow = soft
+                    ? FilterPenumbra(_TRPointHorizontal, local, float2(0,_PointFilter.y), _PointShadow.w).rg
+                    : PointVisibility(start, receiver.r, delta, ShadowOwners(receiver.a, surface.a));
+                float visibility = shadow.x;
+                if (_PointDebug > 0)
+                    return float4(1 - visibility, 0, soft ? shadow.y / MaxRadius : 0, 0) * step(.00001, range);
+                float falloff = range * range / (1 + 2 * (1 - range));
+                float mist = LocalMist(foot);
+                float along = (mist + 2 * LocalMist(foot + .5 * delta.xy) + LocalMist(_PointLight.xy)) * .25;
+                float transmission = exp(-_FogExtinction * along * sqrt(distance2));
+                float3 artwork = tex2Dlod(_TRPointSource, float4(uv,0,0)).rgb;
+                float3 diffuse = artwork * facing * transmission;
+                // Use the same optical path for the halo, without imprinting
+                // high-frequency eddies on the receiver through its attenuation.
+                float haze = mist, haloTransmission = transmission;
+                [branch] if (_PointMistLod > 0)
+                {
+                    haze = LocalMist(foot, _PointMistLod);
+                    float density = (haze + 2 * LocalMist(foot + .5 * delta.xy, _PointMistLod)
+                        + LocalMist(_PointLight.xy, _PointMistLod)) * .25;
+                    haloTransmission = exp(-_FogExtinction * density * sqrt(distance2));
+                }
+                float scatter = _PointCore.z * haze * (.35 + .65 * haloTransmission);
+                float3 light = (diffuse + scatter) * (falloff * visibility) + glow * (1 - saturate(mist));
+                return float4(_PointColor.rgb * light, 0);
+            }
+
+            float4 pointPixel(PointVertexData input) : SV_Target { return ShadePoint(input, false); }
+            float4 pointSoft(PointVertexData input) : SV_Target { return ShadePoint(input, true); }
         ENDCG
         Pass
         {
@@ -579,38 +778,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
 
             float4 filterShadow(v2f_img input) : SV_Target
             {
-                float4 center = tex2D(_MainTex, input.uv);
-                float radius = center.g;
-                // Lit pixels have no blocker. Borrow the radius of a nearby
-                // shadow only if its penumbra can actually reach this pixel.
-                // Preserve the local contact radius in both passes, even if it
-                // is zero. Only originally lit pixels need to borrow a radius.
-                int limit = center.a > 0 ? 0 : (int)ceil(MaxRadius * _Control.w);
-                [loop]
-                for (int j = 1; j <= limit; j++)
-                {
-                    float2 d = _BlurAxis * j;
-                    float4 a = tex2Dlod(_MainTex, float4(input.uv - d, 0, 0));
-                    float4 b = tex2Dlod(_MainTex, float4(input.uv + d, 0, 0));
-                    if (a.b == center.b && a.g >= j) radius = max(radius, a.g);
-                    if (b.b == center.b && b.g >= j) radius = max(radius, b.g);
-                }
-                if (radius < .5) return center;
-                // Filter visibility only. Normals, albedo and air scattering
-                // are evaluated independently in the final composite.
-                float sum = center.r, total = 1;
-                int taps = (int)ceil(radius);
-                [loop]
-                for (int k = 1; k <= taps; k++)
-                {
-                    float2 d = _BlurAxis * k;
-                    float w = exp2(-4 * k * k / (radius * radius)) * saturate(radius + 1 - k);
-                    float4 a = tex2Dlod(_MainTex, float4(input.uv - d, 0, 0));
-                    float4 b = tex2Dlod(_MainTex, float4(input.uv + d, 0, 0));
-                    if (a.b == center.b) { sum += a.r * w; total += w; }
-                    if (b.b == center.b) { sum += b.r * w; total += w; }
-                }
-                return float4(sum / total, radius, center.b, center.a);
+                return FilterPenumbra(_MainTex, input.uv, _BlurAxis, _Control.w);
             }
             ENDCG
         }
@@ -1057,6 +1225,47 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 }
                 return float4(sum / 8, 0, 1);
             }
+            ENDCG
+        }
+        // Draw projected point-light bounds after the ambient and directional passes.
+        Pass
+        {
+            Name "HeightPointLight"
+            Blend One One
+            ColorMask RGB
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex pointVertex
+            #pragma fragment pointPixel
+            ENDCG
+        }
+        Pass
+        {
+            Name "pointMask"
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex maskVertex
+            #pragma fragment pointMask
+            ENDCG
+        }
+        Pass
+        {
+            Name "pointHorizontal"
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex maskVertex
+            #pragma fragment pointHorizontal
+            ENDCG
+        }
+        Pass
+        {
+            Name "pointSoft"
+            Blend One One
+            ColorMask RGB
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex pointVertex
+            #pragma fragment pointSoft
             ENDCG
         }
     }

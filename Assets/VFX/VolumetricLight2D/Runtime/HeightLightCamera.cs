@@ -117,7 +117,8 @@ namespace TidalResonance.VFX
             if (lastFrame == Time.frameCount) return;
             lastFrame = Time.frameCount;
             var clock = GameClock.Instance;
-            if (lighting.settings.cycling && clock) lighting.SetHour((float)(clock.Seconds / 3600.0));
+            lighting.clockHour = clock ? (float)(clock.Seconds / 3600.0) : 8f;
+            if (lighting.settings.cycling) lighting.SetHour(lighting.clockHour.Value);
             float dt = clock && clock.Paused ? 0 : Mathf.Min(Time.deltaTime, .1f);
             lighting.cloudTravel += lighting.settings.cloudSpeed * dt;
             if (fog == null || !fogProfile) return;

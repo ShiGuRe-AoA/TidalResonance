@@ -242,6 +242,11 @@ namespace TidalResonance.Editor
                 return;
             }
 
+            DrawClock();
+        }
+
+        internal void DrawClock()
+        {
             EditorGUILayout.BeginHorizontal();
             if (GUILayout.Button(playing ? "暂停" : "播放", GUILayout.Width(56)))
             {

@@ -42,7 +42,7 @@ namespace TidalResonance.VFX
             var v = obj.volume;
             Bounds b = obj.bounds;
             float unit = b.size.y / v.Image.H;
-            float root = b.max.y - (v.Root + .5f) * unit - obj.lift;
+            float root = v.GroundY(b) - obj.lift;
             return Rect.MinMaxRect(b.min.x, root - v.MaxDepth * unit, b.max.x, root - v.MinDepth * unit);
         }
 
@@ -120,8 +120,14 @@ namespace TidalResonance.VFX
             }
             starts.yMin -= ceiling;
             Vector2 offset = sun * (ceiling * cot);
-            return Rect.MinMaxRect(starts.xMin + Mathf.Min(0, offset.x), starts.yMin + Mathf.Min(0, offset.y),
+            Rect bounds = Rect.MinMaxRect(starts.xMin + Mathf.Min(0, offset.x), starts.yMin + Mathf.Min(0, offset.y),
                 starts.xMax + Mathf.Max(0, offset.x), starts.yMax + Mathf.Max(0, offset.y));
+            if (points.Count > 0)
+            {
+                bounds.min = Vector2.Min(bounds.min, pointBounds.min);
+                bounds.max = Vector2.Max(bounds.max, pointBounds.max);
+            }
+            return bounds;
         }
 
         private float Peak(Proxy obj) =>

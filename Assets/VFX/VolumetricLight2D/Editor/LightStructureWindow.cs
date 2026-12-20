@@ -8,7 +8,9 @@ namespace TidalResonance.Editor
 {
     internal sealed class LightStructureWindow : EditorWindow
     {
-        private static readonly string[] Types = { "建筑", "树冠", "岩石", "直立角色" };
+        private static readonly string[] Types = { "建筑", "树冠", "岩石", "直立角色", "灯具" };
+        private static readonly LightShape[] Shapes =
+            { LightShape.Roof, LightShape.Tree, LightShape.Rock, LightShape.Upright, LightShape.Fixture };
         private static readonly string[] Channels = { "原画", "表面高度", "世界法线", "纵深" };
         private static readonly string[] SurfaceChannels = { "原画", "表面高度", "世界法线", "纵深", "分面" };
         private bool showStructure = true;
@@ -93,6 +95,17 @@ namespace TidalResonance.Editor
             image = next;
             var renderer = sprite && value is GameObject obj ? obj.GetComponentInChildren<SpriteRenderer>() : null;
             var shape = map ? LightShape.Roof : HeightLightRenderer.Classify(renderer, id);
+            if (sprite)
+            {
+                foreach (var lamp in HeightPointLight.Active)
+                {
+                    if (!lamp || !lamp.includeFixture) continue;
+                    var fixture = lamp.GetComponentInChildren<SpriteRenderer>();
+                    if (!fixture || (renderer ? fixture != renderer : fixture.sprite != sprite)) continue;
+                    shape = LightShape.Fixture;
+                    break;
+                }
+            }
             if (shape == LightShape.Ignore) shape = LightShape.Rock;
             warning = null;
             DestroyImmediate(art);
@@ -184,8 +197,8 @@ namespace TidalResonance.Editor
             if (!source || !art || volume == null) return;
 
             EditorGUILayout.BeginHorizontal();
-            int type = EditorGUILayout.Popup((int)volume.Shape - 1, Types, GUILayout.Width(84));
-            if (type != (int)volume.Shape - 1) Preview((LightShape)(type + 1));
+            int type = EditorGUILayout.Popup(System.Array.IndexOf(Shapes, volume.Shape), Types, GUILayout.Width(84));
+            if (type >= 0 && Shapes[type] != volume.Shape) Preview(Shapes[type]);
             int mode = GUILayout.Toolbar(channel, volume.SurfaceIds == null ? Channels : SurfaceChannels);
             if (mode != channel) { channel = mode; UpdateDebug(); }
             EditorGUILayout.EndHorizontal();
