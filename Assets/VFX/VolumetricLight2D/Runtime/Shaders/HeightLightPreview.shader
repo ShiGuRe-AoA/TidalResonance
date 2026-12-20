@@ -329,11 +329,11 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 return exp(-3.6 * (depths.x + depths.y));
             }
 
-            float LocalMist(float2 p)
+            float LocalMist(float2 p, float lod = 0)
             {
                 float2 uv = (p - _RayFogBounds.xy) / _RayFogBounds.zw;
                 if (any(uv < 0) || any(uv > 1)) return 0;
-                return tex2Dlod(_RayFog, float4(uv, 0, 0)).r;
+                return tex2Dlod(_RayFog, float4(uv, 0, lod)).r;
             }
 
             // Integrate the incoming solar path, independently of the viewer's path.
@@ -395,7 +395,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             float4 _PointShadow; // far strength, transition distance, contact and far softness
             float4 _PointWindow; // lower corner and size in camera UV
             float4 _PointFilter; // mask texel XY, source radius in pixels
-            float _PointDebug;
+            float _PointDebug, _PointMistLod;
             sampler2D _TRPointMask, _TRPointHorizontal;
 
             struct PointVertexData
@@ -519,7 +519,17 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float transmission = exp(-_FogExtinction * along * sqrt(distance2));
                 float3 artwork = tex2Dlod(_TRPointSource, float4(uv,0,0)).rgb;
                 float3 diffuse = artwork * facing * transmission;
-                float scatter = _PointCore.z * mist * (.35 + .65 * transmission);
+                // Use the same optical path for the halo, without imprinting
+                // high-frequency eddies on the receiver through its attenuation.
+                float haze = mist, haloTransmission = transmission;
+                [branch] if (_PointMistLod > 0)
+                {
+                    haze = LocalMist(foot, _PointMistLod);
+                    float density = (haze + 2 * LocalMist(foot + .5 * delta.xy, _PointMistLod)
+                        + LocalMist(_PointLight.xy, _PointMistLod)) * .25;
+                    haloTransmission = exp(-_FogExtinction * density * sqrt(distance2));
+                }
+                float scatter = _PointCore.z * haze * (.35 + .65 * haloTransmission);
                 float3 light = (diffuse + scatter) * (falloff * visibility) + glow * (1 - saturate(mist));
                 return float4(_PointColor.rgb * light, 0);
             }

@@ -15,6 +15,18 @@ namespace TidalResonance.VFX
         private int pointRevision = -1;
         private Rect pointBounds;
         private RenderTexture pointFog;
+        private float fogPixelsPerUnit;
+
+        private bool NeedsFilteredMist()
+        {
+            foreach (var lamp in points)
+            {
+                var draft = pointPreview?.Invoke(lamp);
+                var profile = draft ? draft : lamp.profile;
+                if (profile && profile.mistScatter > 0 && profile.mistSoftness > 0) return true;
+            }
+            return false;
+        }
         internal float? clockHour;
 
         // Only the Scene preview renderer supplies a draft. Camera renderers use the scene bindings.
@@ -78,7 +90,8 @@ namespace TidalResonance.VFX
                 VfxResources.Release(pointFog);
                 pointFog = new RenderTexture(w, h, 0, RenderTextureFormat.R8, RenderTextureReadWrite.Linear)
                 {
-                    hideFlags = HideFlags.HideAndDontSave, filterMode = FilterMode.Bilinear,
+                    hideFlags = HideFlags.HideAndDontSave, filterMode = FilterMode.Trilinear,
+                    useMipMap = true, autoGenerateMips = false,
                     wrapMode = TextureWrapMode.Clamp, name = "Height point light fog"
                 };
             }
@@ -106,7 +119,11 @@ namespace TidalResonance.VFX
                 pointProperties.SetVector("_PointLight", new Vector4(center.x, center.y - lamp.height,
                     lamp.height, Mathf.Max(.01f, lamp.radius)));
                 pointProperties.SetVector("_PointColor", new Vector4(rgb.r, rgb.g, rgb.b, strength));
-                pointProperties.SetVector("_PointCore", new Vector4(lamp.coreRadius, lamp.emission, lamp.mistScatter, owner));
+                float scatter = profile ? profile.mistScatter : lamp.mistScatter;
+                float footprint = profile ? .5f * lamp.radius * profile.mistSoftness * fogPixelsPerUnit : 0;
+                float lod = scatter > 0 && footprint > 1 ? Mathf.Log(footprint, 2) : 0;
+                pointProperties.SetFloat("_PointMistLod", lod);
+                pointProperties.SetVector("_PointCore", new Vector4(lamp.coreRadius, lamp.emission, scatter, owner));
                 pointProperties.SetVector("_PointShadow", profile
                     ? new Vector4(profile.farStrength, Mathf.Max(.001f, profile.farDistance),
                         profile.contactSoftness, profile.farSoftness)

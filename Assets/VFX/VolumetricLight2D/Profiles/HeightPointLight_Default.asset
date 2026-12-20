@@ -75,6 +75,8 @@ MonoBehaviour:
     m_PreInfinity: 2
     m_PostInfinity: 2
     m_RotationOrder: 4
+  mistScatter: 0.55
+  mistSoftness: 0.65
   farDistance: 1.2
   contactStrength: 0.94
   farStrength: 0.3

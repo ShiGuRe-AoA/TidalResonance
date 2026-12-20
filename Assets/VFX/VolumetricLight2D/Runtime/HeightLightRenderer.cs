@@ -695,15 +695,22 @@ namespace TidalResonance.VFX
                     ? densitySource?.Invoke(fogBounds) : null;
                 material.SetVector("_RayFogBounds", new Vector4(fogBounds.x, fogBounds.y, fogBounds.width, fogBounds.height));
                 material.SetFloat("_FogExtinction", fogSource != null ? settings.fogExtinction : 0);
+                fogPixelsPerUnit = 0;
                 if (fogSource != null)
                 {
                     int fw = Mathf.Clamp(Mathf.CeilToInt(.5f * target.width * fogBounds.width / bounds.width), 1, 2048);
                     int fh = Mathf.Clamp(Mathf.CeilToInt(.5f * target.height * fogBounds.height / bounds.height), 1, 2048);
                     localFog = points.Count > 0 ? PointFog(fw, fh) : RenderTexture.GetTemporary(fw, fh,
                         0, RenderTextureFormat.R8, RenderTextureReadWrite.Linear);
-                    localFog.filterMode = FilterMode.Bilinear;
+                    if (points.Count == 0) localFog.filterMode = FilterMode.Bilinear;
                     localFog.wrapMode = TextureWrapMode.Clamp;
                     fogSource.DrawDensity(fogBounds, localFog);
+                    // Generate once after every region has contributed. Direct light still samples level zero.
+                    if (points.Count > 0 && NeedsFilteredMist())
+                    {
+                        localFog.GenerateMips();
+                        fogPixelsPerUnit = fw / fogBounds.width;
+                    }
                 }
                 material.SetTexture("_RayFog", localFog ? (Texture)localFog : Texture2D.blackTexture);
                 gpu?.Mark(5);

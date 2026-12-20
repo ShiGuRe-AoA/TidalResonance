@@ -249,6 +249,9 @@ namespace TidalResonance.Editor
             Field("intensity");
             Field("followClock");
             if (draft.followClock) Field("brightness");
+            EditorGUILayout.LabelField("雾中光晕", EditorStyles.boldLabel);
+            Field("mistScatter");
+            using (new EditorGUI.DisabledScope(draft.mistScatter <= 0)) Field("mistSoftness");
             EditorGUILayout.LabelField("遮挡与半影", EditorStyles.boldLabel);
             Field("farDistance");
             Field("contactStrength");

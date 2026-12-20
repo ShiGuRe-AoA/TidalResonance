@@ -13,6 +13,10 @@ namespace TidalResonance.VFX
             new Keyframe(0, 1), new Keyframe(5, 1), new Keyframe(7, 0),
             new Keyframe(17, 0), new Keyframe(19, 1), new Keyframe(24, 1));
 
+        [Min(0), InspectorName("雾散射强度")] public float mistScatter = .55f;
+        [Range(0, 1), InspectorName("散射柔化程度"), Tooltip("仅平滑点光散射使用的雾密度。0 保留原始雾纹，1 按照明半径的一半取样。")]
+        public float mistSoftness = .65f;
+
         [Min(.001f), InspectorName("远端距离")] public float farDistance = 1.2f;
         [Range(0, 1), InspectorName("接地端阴影强度")] public float contactStrength = .94f;
         [Range(0, 1), InspectorName("最远端阴影强度")] public float farStrength = .3f;

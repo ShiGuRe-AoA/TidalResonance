@@ -14,7 +14,7 @@ namespace TidalResonance.VFX
                 DrawPropertiesExcluding(serializedObject, "m_Script", "profile");
             else
                 DrawPropertiesExcluding(serializedObject, "m_Script", "profile", "color", "intensity",
-                    "shadowStrength", "followClock", "brightness");
+                    "shadowStrength", "mistScatter", "followClock", "brightness");
             serializedObject.ApplyModifiedProperties();
             if (targets.Length == 1 && !EditorUtility.IsPersistent(target) && UnityEngine.GUILayout.Button("点光源预览"))
                 TidalResonance.Editor.HeightPointLightPreview.ShowFor((HeightPointLight)target);
