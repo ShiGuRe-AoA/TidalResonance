@@ -242,7 +242,7 @@ namespace TidalResonance.VFX
             var b = obj.bounds;
             float sx = b.size.x / a.W, sy = b.size.y / a.H;
             float dx = region.width / nx, dy = region.height / ny;
-            float origin = b.max.y - (volume.Root + .5f) * sy - obj.lift;
+            float origin = volume.GroundY(b) - obj.lift;
             float pixelHeight = sy * gain;
             float shell = Mathf.Max(pixelHeight, dy);
             int left = Mathf.Max(0, Mathf.FloorToInt((b.min.x - region.x) / dx));
@@ -445,7 +445,7 @@ namespace TidalResonance.VFX
                     material.SetTexture("_LocalNormal", maps.normal);
                     material.SetVector("_WorldRect", new Vector4(b.min.x, b.min.y, b.size.x, b.size.y));
                     material.SetVector("_Scale", new Vector4(sy, (obj.mirror ? -1 : 1) * sy / sx, gain, obj.id));
-                    material.SetFloat("_RootY", b.max.y - (v.Root + .5f) * sy - obj.lift);
+                    material.SetFloat("_RootY", v.GroundY(b) - obj.lift);
                     material.SetFloat("_Lift", obj.lift);
                     material.SetPass(6);
                     Graphics.DrawProceduralNow(MeshTopology.Triangles, 6);
@@ -502,9 +502,11 @@ namespace TidalResonance.VFX
                 finally { RenderTexture.active = previous; }
                 return true;
             }
-            CollectPoints(visible);
+            RefreshPointFixtures();
             if (!dirty) TrackMotion();
             if (dirty) Scan();
+            // Resolve the emitter against this frame's sprite and bounds.
+            CollectPoints(visible);
             if (dirty || rebake || !surfaces || surfaces.width != rw || surfaces.height != rh ||
                 !surfaces.IsCreated() || !normals.IsCreated() || !heights.IsCreated() || !owners.IsCreated() ||
                 lastDirection != CurrentDirection || lastElevation != CurrentElevation ||

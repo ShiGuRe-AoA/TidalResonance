@@ -120,15 +120,18 @@ namespace TidalResonance.Editor
             foreach (var light in HeightPointLight.Active)
             {
                 if (!light || !Resolve(light)) continue;
-                Vector3 center = light.Center;
-                Vector3 ground = center - Vector3.up * light.height;
+                var point = host.PreviewRenderer.ResolvePoint(light);
+                Vector3 center = point.center;
+                Vector3 ground = new Vector3(center.x, point.groundY);
+                string mode = point.automatic ? "自动" :
+                    light.heightMode == HeightPointLight.HeightMode.Manual ? "手动" : "备用";
                 using (new Handles.DrawingScope(draft.color))
                 {
                     Handles.DrawLine(ground, center);
                     Handles.DrawWireDisc(center, Vector3.forward, Mathf.Max(.01f, light.coreRadius));
                     Handles.DrawWireDisc(ground, Vector3.forward,
-                        Mathf.Sqrt(Mathf.Max(0, light.radius * light.radius - light.height * light.height)));
-                    Handles.Label(center, $"  {light.name}  ×{draft.Power(host.PreviewHour):0.00}");
+                        Mathf.Sqrt(Mathf.Max(0, light.radius * light.radius - point.height * point.height)));
+                    Handles.Label(center, $"  {light.name}  {mode}高度 {point.height:0.####}  ×{draft.Power(host.PreviewHour):0.00}");
                 }
             }
         }

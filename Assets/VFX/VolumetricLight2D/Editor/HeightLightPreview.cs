@@ -47,6 +47,9 @@ namespace TidalResonance.Editor
         internal bool PointPreviewReady => enabledPreview && lighting != null && lighting.view == 0;
         internal float PreviewHour => lighting.hour;
         internal HeightLightRenderer PreviewRenderer => lighting;
+        private static HeightLightPreview activeScene;
+        internal static HeightLightRenderer SceneLighting =>
+            activeScene && activeScene.PointPreviewReady ? activeScene.lighting : null;
 
         internal static HeightLightPreview OpenForPoints()
         {
@@ -106,6 +109,7 @@ namespace TidalResonance.Editor
 
         private void OnDisable()
         {
+            if (activeScene == this) activeScene = null;
             PreviewMapCoverage.Release();
             EditorApplication.update -= TickDay;
             EditorApplication.update -= UpdateGpu;
@@ -528,6 +532,7 @@ namespace TidalResonance.Editor
             if (!lighting.Render(VisibleBounds(cam), cam.pixelWidth, cam.pixelHeight)) return;
             if (scanning || (panel == Panel.Structure && (showTimings || showGpu))) Repaint();
             if (lighting.view != 0) { DrawDebugOverlay(cam); return; }
+            activeScene = this;
             var cmd = CommandBufferPool.Get("Scene lighting");
             try
             {

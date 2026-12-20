@@ -138,6 +138,17 @@ namespace TidalResonance.Editor
                     pixels[y * width + x] = new Color32(255, 255, 255, 255);
             var image = new RoofSilhouette(width, height, pixels);
             var volume = new SpriteVolume(image, TidalResonance.VFX.LightShape.Fixture, .85f, .3f);
+            // Root row 23 is at world Y=0.5. The emitter is in the opening,
+            // where reading the surface texel directly would return zero.
+            var bounds = new Bounds(new Vector3(8, 12, 0), new Vector3(16, 24, 0));
+            Check(!image.Has(7 * width + 12) &&
+                volume.TryFixtureHeight(bounds, 16.5f, 1, 0, out var foot, out var heightAtGap) &&
+                Mathf.Approximately(foot, .5f) && Mathf.Approximately(heightAtGap, 16),
+                "Fixture height in a transparent opening");
+            Check(volume.TryFixtureHeight(bounds, 16.5f, .5f, 2, out var lifted, out var scaled) &&
+                Mathf.Approximately(lifted, -1.5f) && Mathf.Approximately(scaled, 10),
+                "Fixture scale or lift applied incorrectly");
+            Check(!volume.TryFixtureHeight(bounds, 0, 1, 0, out _, out _), "Emitter below the foot needs fallback");
             Check(volume.Data[3 * width + 2].z == volume.Data[3 * width + 12].z, "Uneven lamp arm");
             Check(volume.Data[15 * width + 12].z > 0 && volume.Data[23 * width + 2].z == 0,
                 "Fixture ground reference");
@@ -178,7 +189,7 @@ namespace TidalResonance.Editor
                 foreach (var lamp in HeightPointLight.Active)
                 {
                     if (!lamp || !lamp.FollowClock || lamp.Power(0) <= 0 || lamp.Power(12) > 0 ||
-                        lamp.radius <= lamp.height || lamp.emission <= 0 || lamp.coreRadius <= 0) continue;
+                        lamp.emission <= 0 || lamp.coreRadius <= 0) continue;
                     var fixture = lamp.includeFixture ? lamp.GetComponentInChildren<SpriteRenderer>() : null;
                     using var coverage = new MapCoverage
                     {
@@ -203,6 +214,12 @@ namespace TidalResonance.Editor
                         return pixels.GetPixels();
                     }
                     var off = Sample(12);
+                    var point = renderer.ResolvePoint(lamp);
+                    if (lamp.heightMode == HeightPointLight.HeightMode.Manual || !fixture)
+                        Check(!point.automatic && Mathf.Approximately(point.height, lamp.height), "Manual height changed");
+                    else
+                        Check(point.automatic && point.height > 0, "Automatic lamp height unavailable: " + lamp.name);
+                    if (lamp.radius <= point.height) continue;
                     var on = Sample(0);
                     if (fixture) Check(renderer.tracked.Contains(fixture), "Lamp fixture missing from height field");
                     int center = 64 * 129 + 64;

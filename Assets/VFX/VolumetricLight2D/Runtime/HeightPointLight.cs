@@ -7,12 +7,20 @@ namespace TidalResonance.VFX
     [AddComponentMenu("Tidal Resonance/Height Point Light")]
     public sealed class HeightPointLight : MonoBehaviour
     {
+        public enum HeightMode
+        {
+            [InspectorName("自动（灯具高度图）")] Automatic,
+            [InspectorName("手动")] Manual
+        }
+
         public HeightPointLightProfile profile;
         [Tooltip("灯芯在画面上的位置。留空时使用本物体的位置。")]
         public Transform emitter;
         [Tooltip("从本物体或子物体的第一个 SpriteRenderer 生成灯具高度和法线。")]
         public bool includeFixture;
-        [Min(.01f), Tooltip("灯芯离地高度，单位与地图坐标一致。")]
+        [Tooltip("自动模式按当前灯具高度图的接地行和灯芯位置推算离地高度。")]
+        public HeightMode heightMode = HeightMode.Automatic;
+        [Min(.01f), Tooltip("手动高度，也用于自动模式无法取得灯具高度时。单位与地图坐标一致。")]
         public float height = .5f;
         [Min(.01f)] public float radius = 1.6f;
         public Color color = new Color(1, .76f, .42f);
@@ -61,18 +69,6 @@ namespace TidalResonance.VFX
         internal void RefreshFixture()
         {
             Fixture = includeFixture ? GetComponentInChildren<SpriteRenderer>(true) : null;
-        }
-
-        private void OnDrawGizmosSelected()
-        {
-            Vector3 center = Center;
-            var previous = Gizmos.color;
-            Gizmos.color = LightColor;
-            Gizmos.DrawWireSphere(center, coreRadius);
-            Vector3 ground = center - Vector3.up * height;
-            Gizmos.DrawLine(center, ground);
-            Gizmos.DrawWireSphere(ground, Mathf.Sqrt(Mathf.Max(0, radius * radius - height * height)));
-            Gizmos.color = previous;
         }
     }
 }

@@ -42,7 +42,7 @@ namespace TidalResonance.VFX
             var v = obj.volume;
             Bounds b = obj.bounds;
             float unit = b.size.y / v.Image.H;
-            float root = b.max.y - (v.Root + .5f) * unit - obj.lift;
+            float root = v.GroundY(b) - obj.lift;
             return Rect.MinMaxRect(b.min.x, root - v.MaxDepth * unit, b.max.x, root - v.MinDepth * unit);
         }
 

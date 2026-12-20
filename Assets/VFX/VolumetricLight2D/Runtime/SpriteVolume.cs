@@ -235,6 +235,21 @@ namespace TidalResonance.VFX
 
         internal bool IsFoliage(int index) => trunkRadii != null && TrunkRadius(index) == 0;
 
+        // The root is a texel centre, not the bottom edge of the sprite bounds.
+        internal float GroundY(Bounds bounds) =>
+            bounds.max.y - (Root + .5f) * (bounds.size.y / Image.H);
+
+        internal bool TryFixtureHeight(Bounds bounds, float emitterY, float gain, float lift,
+            out float groundY, out float height)
+        {
+            // Fixture() stores z = Root - row. Evaluate that continuous height
+            // even inside a transparent bulb. Scaling Z must not move the foot.
+            float root = GroundY(bounds);
+            groundY = root - lift;
+            height = (emitterY - root) * gain + lift;
+            return Shape == LightShape.Fixture && Root > Image.Top && height > 0;
+        }
+
         // Source pixels above the root. Allow for uneven feet and the rounded
         // edges of the base without using the light radius or screen resolution.
         internal float FixtureFootBand => Max(1f, Image.Span * .04f);
