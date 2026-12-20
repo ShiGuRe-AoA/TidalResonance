@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Unity.Profiling;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Tilemaps;
@@ -99,6 +100,13 @@ namespace TidalResonance.VFX
         private const string AirSkipKeyword = "TR_AIR_SKIP";
         internal float lastDirection, lastElevation;
         internal double scanMs, bakeMs, fieldMs, surfaceMs, uploadMs, submitMs;
+        private static readonly ProfilerMarker ScanMarker = new ProfilerMarker("HeightLight.Scan");
+        private static readonly ProfilerMarker MotionMarker = new ProfilerMarker("HeightLight.TrackMotion");
+        private static readonly ProfilerMarker StaticMarker = new ProfilerMarker("HeightLight.StaticField");
+        private static readonly ProfilerMarker MovingMarker = new ProfilerMarker("HeightLight.MovingField");
+        private static readonly ProfilerMarker SurfacesMarker = new ProfilerMarker("HeightLight.Surfaces");
+        private static readonly ProfilerMarker UploadMarker = new ProfilerMarker("HeightLight.BuildSurfaceMap");
+        private static readonly ProfilerMarker OverlayMarker = new ProfilerMarker("HeightLight.Overlay");
         private static double Elapsed(long start) => (Clock.GetTimestamp() - start) * 1000d / Clock.Frequency;
 
         internal Texture2D GetRamp()
@@ -357,6 +365,7 @@ namespace TidalResonance.VFX
         private (Texture2D data, Texture2D normal) SurfaceMap(SpriteVolume volume)
         {
             if (surfaceMaps.TryGetValue(volume, out var pair)) return pair;
+            using var sampleScope = UploadMarker.Auto();
             long start = Clock.GetTimestamp();
             var image = volume.Image;
             var data = DataTexture(image.W, image.H, TextureFormat.RGBAFloat);
@@ -465,12 +474,12 @@ namespace TidalResonance.VFX
         {
             long started = Clock.GetTimestamp();
             fieldMs = surfaceMs = uploadMs = 0;
-            UpdateField(visible);
-            UpdateMovingField();
+            using (StaticMarker.Auto()) UpdateField(visible);
+            using (MovingMarker.Auto()) UpdateMovingField();
             fieldMs = Elapsed(started) - uploadMs;
             long mark = Clock.GetTimestamp();
             double before = uploadMs;
-            DrawSurfaces(visible, rw, rh);
+            using (SurfacesMarker.Auto()) DrawSurfaces(visible, rw, rh);
             surfaceMs = Elapsed(mark) - (uploadMs - before);
             bakeMs = Elapsed(started);
         }
@@ -503,8 +512,10 @@ namespace TidalResonance.VFX
                 return true;
             }
             RefreshPointFixtures();
-            if (!dirty) TrackMotion();
-            if (dirty) Scan();
+            if (!dirty)
+                using (MotionMarker.Auto()) TrackMotion();
+            if (dirty)
+                using (ScanMarker.Auto()) Scan();
             // Resolve the emitter against this frame's sprite and bounds.
             CollectPoints(visible);
             if (dirty || rebake || !surfaces || surfaces.width != rw || surfaces.height != rh ||
@@ -524,8 +535,11 @@ namespace TidalResonance.VFX
             material.SetVector("_Viewport", viewport);
             material.SetVector("_Field", new Vector4(1 / extent.width, 1 / extent.height, ceiling, extent.width / width));
             long submit = Clock.GetTimestamp();
-            BindWeatherMap(visible, (rw + 1) / 2, (rh + 1) / 2);
-            RenderOverlay(overlay, visible);
+            using (OverlayMarker.Auto())
+            {
+                BindWeatherMap(visible, (rw + 1) / 2, (rh + 1) / 2);
+                RenderOverlay(overlay, visible);
+            }
             submitMs = Elapsed(submit);
             return true;
         }

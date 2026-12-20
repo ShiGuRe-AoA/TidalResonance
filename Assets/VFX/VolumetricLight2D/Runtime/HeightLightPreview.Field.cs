@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Unity.Profiling;
 using UnityEngine;
 using Clock = System.Diagnostics.Stopwatch;
 
@@ -8,6 +9,7 @@ namespace TidalResonance.VFX
     {
         // World-aligned cells keep the same caster samples during sub-pixel pans.
         private const int TileSize = 64;
+        private static readonly ProfilerMarker TileMarker = new ProfilerMarker("HeightLight.BuildTile");
         private sealed class FieldTile
         {
             internal Texture2D height, owner;
@@ -59,6 +61,7 @@ namespace TidalResonance.VFX
 
         private FieldTile BuildTile(Vector2Int key)
         {
+            using var sampleScope = TileMarker.Auto();
             var area = new Rect(key.x * tileSpan, key.y * tileSpan, tileSpan, tileSpan);
             bool empty = true;
             foreach (var obj in proxies)
@@ -133,16 +136,44 @@ namespace TidalResonance.VFX
         private float Peak(Proxy obj) =>
             obj.volume.Peak * (obj.bounds.size.y / obj.volume.Image.H) * Gain(obj) + obj.lift;
 
+        // Warm at most one occupied tile ahead of the camera. Required tiles
+        // still build synchronously on teleports and direction changes.
+        private bool WarmEdge(bool horizontal, float delta)
+        {
+            if (delta == 0) return false;
+            int x = delta > 0 ? resident.xMax : resident.xMin - 1;
+            int y = delta > 0 ? resident.yMax : resident.yMin - 1;
+            int count = horizontal ? resident.height : resident.width;
+            for (int i = 0; i < count; i++)
+            {
+                var key = horizontal ? new Vector2Int(x, resident.yMin + i)
+                    : new Vector2Int(resident.xMin + i, y);
+                if (tiles.ContainsKey(key)) continue;
+                var tile = BuildTile(key);
+                tiles.Add(key, tile);
+                if (tile != null) return true;
+            }
+            return false;
+        }
+
+        internal static float FieldStep(float span, Rect needed, int quality)
+        {
+            float budget = quality == 2 ? 640 : 960;
+            // A long, narrow dawn shadow should extend the grid, not invalidate
+            // every cached tile. Keep the same area budget and cap the long axis.
+            float side = Mathf.Max(needed.width, needed.height);
+            float footprint = Mathf.Max(side / 1.5f, Mathf.Sqrt(needed.width * needed.height));
+            float step = Mathf.Max(span * 2.16f, footprint) / budget;
+            // Eight zoom levels per octave. Reuse cells across small zoom steps.
+            return quality == 0 ? step :
+                .1f * Mathf.Pow(2, Mathf.Ceil(Mathf.Log(step * 10, 2) * 8 - .0001f) / 8);
+        }
+
         internal void UpdateField(Rect visible)
         {
             builtTiles = 0;
-            float span = Mathf.Max(visible.width, visible.height);
             Rect needed = LightBounds(visible);
-            float budget = settings.quality == 2 ? 640 : 960;
-            float step = Mathf.Max(span * 2.16f, Mathf.Max(needed.width, needed.height)) / budget;
-            // Eight zoom levels per octave. Reuse cells across small zoom steps.
-            if (settings.quality != 0)
-                step = .1f * Mathf.Pow(2, Mathf.Ceil(Mathf.Log(step * 10, 2) * 8 - .0001f) / 8);
+            float step = FieldStep(Mathf.Max(visible.width, visible.height), needed, settings.quality);
             float size = step * TileSize;
             if (tileSpan != size || cachedHeight != settings.heightScale || cachedSelection != selectionScale)
             {
@@ -159,7 +190,14 @@ namespace TidalResonance.VFX
             extent = new Rect(next.x * size, next.y * size, next.width * size, next.height * size);
             viewport = new Vector4((visible.x - extent.x) / extent.width, (visible.y - extent.y) / extent.height,
                 visible.width / extent.width, visible.height / extent.height);
-            if (next.Equals(resident) && heights && heights.IsCreated() && owners && owners.IsCreated()) return;
+            if (next.Equals(resident) && heights && heights.IsCreated() && owners && owners.IsCreated())
+            {
+                Vector2 delta = visible.center - lastBounds.center;
+                bool horizontal = Mathf.Abs(delta.x) >= Mathf.Abs(delta.y);
+                if (!WarmEdge(horizontal, horizontal ? delta.x : delta.y))
+                    WarmEdge(!horizontal, horizontal ? delta.y : delta.x);
+                return;
+            }
 
             width = next.width * TileSize;
             height = next.height * TileSize;

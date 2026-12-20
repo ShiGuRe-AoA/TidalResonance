@@ -31,6 +31,7 @@ namespace TidalResonance.VFX
             internal LightPass(HeightLightFeature feature)
             {
                 this.feature = feature;
+                profilingSampler = new ProfilingSampler("Tidal 2D Lighting and Fog");
                 renderPassEvent = RenderPassEvent.BeforeRenderingPostProcessing;
                 // Force an intermediate color target even with HDR and post processing disabled.
                 ConfigureInput(ScriptableRenderPassInput.Color);
