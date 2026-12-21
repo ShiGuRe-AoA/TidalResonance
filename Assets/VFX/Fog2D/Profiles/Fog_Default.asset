@@ -67,6 +67,109 @@ MonoBehaviour:
       evolution: 1.2
       refraction: 0.04
       name: "\u9ED8\u8BA4"
+      edgeDensity:
+        serializedVersion: 2
+        m_Curve:
+        - serializedVersion: 3
+          time: 0
+          value: 1
+          inSlope: 0
+          outSlope: 0
+          tangentMode: 0
+          weightedMode: 0
+          inWeight: 0
+          outWeight: 0
+        - serializedVersion: 3
+          time: 0.35
+          value: 1
+          inSlope: 0
+          outSlope: 0
+          tangentMode: 0
+          weightedMode: 0
+          inWeight: 0
+          outWeight: 0
+        - serializedVersion: 3
+          time: 0.5603718
+          value: 0.54707056
+          inSlope: 0.02032265
+          outSlope: 0.02032265
+          tangentMode: 0
+          weightedMode: 0
+          inWeight: 0.33333334
+          outWeight: 0.7111775
+        - serializedVersion: 3
+          time: 0.7462173
+          value: 0.31255075
+          inSlope: -2.2750785
+          outSlope: -3.5761528
+          tangentMode: 1
+          weightedMode: 0
+          inWeight: 0.23802932
+          outWeight: 0.13794984
+        - serializedVersion: 3
+          time: 1
+          value: 0
+          inSlope: -0.0063598785
+          outSlope: -0.0063598785
+          tangentMode: 0
+          weightedMode: 0
+          inWeight: 1
+          outWeight: 0
+        m_PreInfinity: 2
+        m_PostInfinity: 2
+        m_RotationOrder: 4
+      edgeCoverage:
+        serializedVersion: 2
+        m_Curve:
+        - serializedVersion: 3
+          time: 0
+          value: 1
+          inSlope: 0
+          outSlope: 0
+          tangentMode: 0
+          weightedMode: 0
+          inWeight: 0
+          outWeight: 0
+        - serializedVersion: 3
+          time: 0.27
+          value: 1
+          inSlope: 0
+          outSlope: 0.030987537
+          tangentMode: 1
+          weightedMode: 0
+          inWeight: 0
+          outWeight: 0.20852362
+        - serializedVersion: 3
+          time: 0.58122224
+          value: 0.615468
+          inSlope: -0.019276533
+          outSlope: -0.045067593
+          tangentMode: 1
+          weightedMode: 0
+          inWeight: 0.7674419
+          outWeight: 0.5948799
+        - serializedVersion: 3
+          time: 0.87533164
+          value: 0.23416167
+          inSlope: -2.885453
+          outSlope: -3.6377785
+          tangentMode: 1
+          weightedMode: 0
+          inWeight: 0.18025169
+          outWeight: 0.13452677
+        - serializedVersion: 3
+          time: 1
+          value: 0
+          inSlope: -0.093302935
+          outSlope: -0.093302935
+          tangentMode: 0
+          weightedMode: 0
+          inWeight: 0.5523186
+          outWeight: 0
+        m_PreInfinity: 2
+        m_PostInfinity: 2
+        m_RotationOrder: 4
+      breakupRange: {x: 0.3, y: 0.85}
       variants:
       - name: "\u9ED8\u8BA4"
         tint: {r: 0.8, g: 0.89, b: 0.94, a: 1}
