@@ -1,6 +1,6 @@
 Shader "TidalResonance/Town Surge"
 {
-    Properties { _Surge ("Front and elapsed seconds", Vector) = (0,0,0,0) }
+    Properties { _Surge ("Front, elapsed seconds and night weight", Vector) = (0,0,0,0) }
     SubShader
     {
         Tags { "Queue"="Transparent+50" "RenderType"="Transparent" "RenderPipeline"="UniversalPipeline" }
@@ -30,6 +30,7 @@ Shader "TidalResonance/Town Surge"
             half4 Frag(v2f_img i) : SV_Target
             {
                 float2 p = floor((_Visible.xy + i.uv * _Visible.zw) * 50) * .02;
+                half3 tint = lerp(half3(1,1,1), half3(.24,.29,.42), _Surge.z);
                 float t = _Surge.y, x = p.x;
                 float crest = _Surge.x + .31*sin(1.34*x+2.3*t)
                     + .14*sin(3.17*x-3.9*t) + .055*sin(8.2*x+5*t);
@@ -44,7 +45,7 @@ Shader "TidalResonance/Town Surge"
                 if (edge < 0)
                 {
                     clip(spray+chop*.36+edge*1.1-.87);
-                    return half4(.76,.96,1,.92);
+                    return half4(half3(.76,.96,1) * tint,.92);
                 }
                 float streak = Noise(flow * float2(2,11) + 2*drift);
                 float ripple = Noise(flow * float2(6,32) + drift*4);
@@ -60,7 +61,7 @@ Shader "TidalResonance/Town Surge"
                 white = max(white, step(.73,foam)*step(edge,1.85));
                 water = lerp(water,float3(.32,.75,.84),step(edge,.8)*step(.4,foam));
                 water = lerp(water,lerp(float3(.38,.69,.83),float3(.81,.97,1),step(.46,foam)),white);
-                return half4(water, max(white,lerp(.81,1,smoothstep(.1,2.7,edge))));
+                return half4(water * tint, max(white,lerp(.81,1,smoothstep(.1,2.7,edge))));
             }
             ENDCG
         }

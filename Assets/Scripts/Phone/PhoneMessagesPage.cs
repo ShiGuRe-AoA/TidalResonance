@@ -19,7 +19,7 @@ namespace TidalResonance.Phone
 
         public void AddContact(Character_SO character)
         {
-            if (!character) return;
+            if (!character || character == GetComponentInParent<PhoneManager>(true)?.owner) return;
             character.TryGetEmotionSprite(Emotion.Neutral, out var photo);
             Instantiate(cardPrefab, content).Bind(character.DisplayName, photo,
                 () => ContactSelected?.Invoke(character));

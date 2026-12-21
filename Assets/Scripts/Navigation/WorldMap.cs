@@ -30,7 +30,28 @@ namespace TidalResonance.Navigation
         public bool IsReady => Instance == this && surface && surface.isActiveAndEnabled && Data;
         public Rect SampleArea => sampleArea;
         public bool HasGridBake => gridBake && Data == gridBake;
-        public GridSample ScanGrid() => TileNavigation.Scan(surface, ground, sampleArea);
+        public GridSample ScanGrid()
+        {
+#if UNITY_EDITOR
+            // In edit mode the runtime bridge markers have not opened their cells yet.
+            if (!Application.isPlaying)
+            {
+                var bridges = FindObjectsByType<BridgePassage>(FindObjectsSortMode.None);
+                try
+                {
+                    foreach (var bridge in bridges)
+                        if (bridge.enabled && bridge.gameObject.scene == gameObject.scene) bridge.Apply();
+                    return TileNavigation.Scan(surface, ground, sampleArea);
+                }
+                finally
+                {
+                    foreach (var bridge in bridges)
+                        if (bridge.enabled && bridge.gameObject.scene == gameObject.scene) bridge.Restore();
+                }
+            }
+#endif
+            return TileNavigation.Scan(surface, ground, sampleArea);
+        }
 
 #if UNITY_EDITOR
         public NavMeshData BuildGridPreview(out GridSample sample)

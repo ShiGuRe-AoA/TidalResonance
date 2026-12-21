@@ -11,7 +11,8 @@ namespace TidalResonance.Phone
         public Button back, power;
         public Image indicator;
         public Text status;
-        [SerializeField] private Light2D target;
+        private Light2D target;
+        private GameObject fixture;
         public bool IsOn { get; private set; }
         public event System.Action<bool> PowerChanged;
 
@@ -19,30 +20,39 @@ namespace TidalResonance.Phone
         private void OnEnable() => Refresh();
 
         // Bind only the player's dedicated flashlight, leaving ambient lights alone.
-        public void BindLight(Light2D lightSource)
+        public void Bind(PlayerCharacterCore player)
         {
-            if (target && target != lightSource) target.enabled = false;
-            target = lightSource;
+            if (fixture) fixture.SetActive(false);
+            var holder = player ? player.Flashlight : null;
+            fixture = holder ? holder.gameObject : null;
+            target = holder ? holder.GetComponentInChildren<Light2D>(true) : null;
+            IsOn = false;
+            power.interactable = target;
             Refresh();
         }
 
         public void SetPower(bool value)
         {
-            IsOn = value;
+            IsOn = value && target;
             Refresh();
-            PowerChanged?.Invoke(value);
+            PowerChanged?.Invoke(IsOn);
         }
 
         private void Refresh()
         {
-            if (target) target.enabled = IsOn;
+            if (fixture) fixture.SetActive(IsOn);
+            if (target)
+            {
+                target.gameObject.SetActive(IsOn);
+                target.enabled = IsOn;
+            }
             indicator.color = IsOn ? new Color32(255,220,110,255) : new Color32(213,208,243,255);
             status.text = IsOn ? "关闭手电筒" : "打开手电筒";
         }
 
         private void OnDestroy()
         {
-            if (target) target.enabled = false;
+            if (fixture) fixture.SetActive(false);
         }
     }
 }

@@ -7,6 +7,8 @@ namespace TidalResonance.Characters
     public sealed class PlayerCharacterCore : NpcCharacterCore
     {
         [SerializeField] private PlayerInputController playerInput = null;
+        [SerializeField] private Transform flashlight;
+        public Transform Flashlight => flashlight;
         [SerializeField] private MonoBehaviour npcDriver = null;
         [SerializeField] private bool startControlled = false;
         [SerializeField, Min(0f)] private float moveSpeed = 2.2f;

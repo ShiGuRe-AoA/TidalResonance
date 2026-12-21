@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.UI;
+using TidalResonance.Characters;
 
 
 namespace TidalResonance.Phone
@@ -8,6 +9,12 @@ namespace TidalResonance.Phone
 
     public sealed class PhoneManager : MonoBehaviour
     {
+        public Character_SO owner;
+        public PlayerCharacterCore Player { get; private set; }
+        public PhoneClueBoard board;
+        private System.IDisposable boardInput;
+        private RectTransform Root => (RectTransform)transform;
+
         public PhoneHomePage home;
         public PhoneMessagesPage messages;
         public PhoneNotesPage notes;
@@ -17,6 +24,8 @@ namespace TidalResonance.Phone
         public CanvasGroup controls;
         public RectTransform pages;
         public CanvasGroup blackout;
+        [SerializeField] private Text standbyTime;
+        private int displayedMinute = -1;
 
         public bool IsOpen { get; private set; }
         public bool IsTransitioning { get; private set; }
@@ -27,10 +36,37 @@ namespace TidalResonance.Phone
             openButton.onClick.AddListener(Open);
             backButton.onClick.AddListener(Back);
             home.Bind(this);
+            board.back.onClick.AddListener(Back);
             messages.back.onClick.AddListener(Back);
             notes.back.onClick.AddListener(Back);
             flashlight.back.onClick.AddListener(Back);
             notes.Selected += ShowNote;
+        }
+
+        private void Start()
+        {
+            if (transform.parent.GetComponent<PhoneRoster>()) return;
+            // Keep the height-field and fog passes behind UI, below dialog and day transitions.
+            var overlay = new GameObject("PhoneCanvas", typeof(Canvas), typeof(CanvasScaler),
+                typeof(GraphicRaycaster), typeof(PhoneRoster));
+            UnityEngine.SceneManagement.SceneManager.MoveGameObjectToScene(overlay, gameObject.scene);
+            overlay.layer = gameObject.layer;
+            var canvas = overlay.GetComponent<Canvas>();
+            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            canvas.sortingOrder = 50;
+            var scaler = overlay.GetComponent<CanvasScaler>();
+            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+            scaler.referenceResolution = new Vector2(1920, 1080);
+            scaler.matchWidthOrHeight = 1;
+            transform.SetParent(overlay.transform, false);
+            overlay.GetComponent<PhoneRoster>().Initialize(this);
+        }
+
+        internal void Bind(PlayerCharacterCore player)
+        {
+            Player = player;
+            flashlight.Bind(player);
+            openButton.interactable = player;
         }
 
         private void OnEnable()
@@ -42,17 +78,36 @@ namespace TidalResonance.Phone
             pages.localScale = Vector3.one;
             pages.anchoredPosition = Vector2.zero;
             Sample("Phone", 0);
+            RefreshClock();
         }
 
-        private void OnDisable() => StopAllCoroutines();
+        private void OnDisable()
+        {
+            StopAllCoroutines();
+            ReleaseBoard();
+            if (flashlight && flashlight.IsOn) flashlight.SetPower(false);
+        }
+
+        private void RefreshClock()
+        {
+            var clock = GameClock.Instance;
+            if (!clock) return;
+            int minute = (int)clock.Seconds / 600 * 10;
+            if (minute == displayedMinute) return;
+            displayedMinute = minute;
+            standbyTime.text = home.timeLabel.text = $"{minute / 60:00}:{minute % 60:00}";
+        }
 
         private void Update()
         {
+            RefreshClock();
+            if (current == board && !IsTransitioning) Fit(1);
             if (IsOpen && !Dialog.IsOpen && Input.GetKeyDown(KeyCode.Escape)) Back();
         }
 
         private void Show(MonoBehaviour target)
         {
+            board.gameObject.SetActive(false);
             home.gameObject.SetActive(false);
             messages.gameObject.SetActive(false);
             notes.gameObject.SetActive(false);
@@ -68,6 +123,53 @@ namespace TidalResonance.Phone
             IsOpen = true;
             openButton.gameObject.SetActive(false);
             StartCoroutine(Animate("Phone"));
+        }
+
+        public void OpenClues()
+        {
+            if (!IsOpen || IsTransitioning || current != home || Dialog.IsOpen) return;
+            boardInput = PlayerInputBlock.Acquire();
+            Show(board);
+            StartCoroutine(Rotate(false));
+        }
+
+        private void Fit(float t)
+        {
+            var screen = (RectTransform)pages.parent;
+            var canvas = (RectTransform)transform.parent;
+            Vector2 size = screen.rect.size;
+            float scale = Mathf.Min(canvas.rect.width / size.y, canvas.rect.height / size.x);
+            Root.localRotation = Quaternion.Euler(0, 0, -90 * t);
+            Root.localScale = Vector3.one * Mathf.Lerp(1, scale, t);
+            // The glass is offset towards the speaker. Center the glass, not the casing.
+            Root.anchoredPosition = -t * (Vector2)(Root.localRotation * (screen.localPosition * Root.localScale.x));
+        }
+
+        private void ReleaseBoard()
+        {
+            boardInput?.Dispose();
+            boardInput = null;
+        }
+
+        private IEnumerator Rotate(bool returning, bool close = false)
+        {
+            IsTransitioning = true;
+            controls.interactable = false;
+            for (float time = 0; time < .28f; time += Time.unscaledDeltaTime)
+            {
+                float t = Mathf.SmoothStep(0, 1, time / .28f);
+                Fit(returning ? 1-t : t);
+                yield return null;
+            }
+            Fit(returning ? 0 : 1);
+            if (returning)
+            {
+                ReleaseBoard();
+                Show(home);
+            }
+            controls.interactable = true;
+            IsTransitioning = false;
+            if (close) Close();
         }
 
         public void OpenMessages() => Launch(messages, "Messages");
@@ -91,6 +193,7 @@ namespace TidalResonance.Phone
         public void Close()
         {
             if (!IsOpen || IsTransitioning) return;
+            if (current == board) { StartCoroutine(Rotate(true, true)); return; }
             IsOpen = false;
             StartCoroutine(Animate("Phone", true));
         }
@@ -98,7 +201,8 @@ namespace TidalResonance.Phone
         public void Back()
         {
             if (!IsOpen || IsTransitioning) return;
-            if (current == home)
+            if (current == board) StartCoroutine(Rotate(true));
+            else if (current == home)
             {
                 Close();
             }

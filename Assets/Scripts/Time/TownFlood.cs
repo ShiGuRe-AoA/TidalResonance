@@ -12,6 +12,7 @@ namespace TidalResonance
     [DefaultExecutionOrder(-100), DisallowMultipleComponent]
     public sealed class TownFlood : MonoBehaviour
     {
+        private const float AdvanceScale = .5f;
         private enum Stage { Idle, Approach, Follow, Cover, Reveal }
         private Stage stage;
         private GameClock clock;
@@ -88,7 +89,12 @@ namespace TidalResonance
             Draw();
         }
 
-        private void Draw() => sea.SetVector("_Surge", new Vector4(front, age, 0, 0));
+        private void Draw()
+        {
+            // The surge is composited after lighting. Follow the same clock overrides.
+            float night = Mathf.InverseLerp(5f, 8f, Mathf.Abs(clock.LightingHour - 12f));
+            sea.SetVector("_Surge", new Vector4(front, age, night, 0));
+        }
 
         // Same swell as the shader. Only the shallow spray may cross the player early.
         private float Crest(float x) => front + .31f*Mathf.Sin(1.34f*x + 2.3f*age)
@@ -133,7 +139,7 @@ namespace TidalResonance
                 Vector2 p = player ? player.Position : (Vector2)rig.transform.position;
                 // Fast across distant terrain, readable as it enters the player's view.
                 float gap = p.y - front;
-                front += dt * Mathf.Clamp(gap * 1.25f, 3.6f, 28f);
+                front += dt * AdvanceScale * Mathf.Clamp(gap * 1.25f, 3.6f, 28f);
                 Draw();
                 if (Crest(p.x) >= p.y + .36f) Submerge(p);
             }
@@ -141,7 +147,7 @@ namespace TidalResonance
             {
                 float zoom = Mathf.SmoothStep(0, 1, timer / 1.9f);
                 float speed = Mathf.Lerp(2.4f, 6.6f, zoom);
-                front += speed * dt;
+                front += speed * dt * AdvanceScale;
                 Draw();
                 // The painted north bank narrows around the shrine. Frame its grounds
                 // without exposing the empty corners beyond the tilemap.
