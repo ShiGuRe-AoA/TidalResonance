@@ -18,9 +18,10 @@ namespace TidalResonance.VFX
         internal static float Luminance(Color32 c) =>
             .2126f * Linear[c.r] + .7152f * Linear[c.g] + .0722f * Linear[c.b];
 
-        private static Vector3 ToLab(Color srgb)
+        internal static Vector3 ToLab(Color srgb) => LinearToLab(srgb.linear);
+
+        internal static Vector3 LinearToLab(Color c)
         {
-            Color c = srgb.linear;
             float l = Mathf.Pow(.41222147f*c.r + .53633254f*c.g + .05144599f*c.b, 1f/3);
             float m = Mathf.Pow(.21190350f*c.r + .68069955f*c.g + .10739696f*c.b, 1f/3);
             float s = Mathf.Pow(.08830246f*c.r + .28171884f*c.g + .62997870f*c.b, 1f/3);

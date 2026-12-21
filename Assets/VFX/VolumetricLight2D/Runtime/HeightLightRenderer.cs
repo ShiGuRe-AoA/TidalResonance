@@ -50,6 +50,7 @@ namespace TidalResonance.VFX
             VfxResources.Release(owners);
             VfxResources.Release(surfaces);
             VfxResources.Release(overlay);
+            colorVolume.Dispose();
             VfxResources.Release(ramp);
             VfxResources.Release(pointFog);
         }
@@ -678,6 +679,8 @@ namespace TidalResonance.VFX
                 if (!shader || !shader.isSupported) return false;
                 material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
             }
+            sceneWidth = pixelWidth;
+            sceneHeight = pixelHeight;
             float resolution = Mathf.Min(1f, 1536f / Mathf.Max(pixelWidth, pixelHeight));
             int rw = Mathf.Max(1, Mathf.RoundToInt(pixelWidth * resolution));
             int rh = Mathf.Max(1, Mathf.RoundToInt(pixelHeight * resolution));
@@ -731,20 +734,41 @@ namespace TidalResonance.VFX
             return true;
         }
 
+        private int sceneWidth, sceneHeight;
+        internal readonly SceneColorVolume colorVolume = new SceneColorVolume();
+
+        internal bool BindColorVolume()
+        {
+            if (!settings.cycling || settings.colorVolumeStrength <= 0 || view != 0) return false;
+            int index = DayInterval(hour, out float t, out _);
+            return colorVolume.Bind(material, settings.dayKeys, index, t, settings.colorVolumeStrength);
+        }
+
         internal void Composite(CommandBuffer cmd, RenderTargetIdentifier target)
         {
-            // Retain the scene colour before night tint. All visible lights share this one copy.
-            if (points.Count > 0)
+            bool grade = BindColorVolume();
+            // Grading needs the original pixel grid. Share this copy with point lights.
+            if (points.Count > 0 || grade)
             {
-                cmd.GetTemporaryRT(PointSource, overlay.width, overlay.height, 0, FilterMode.Point, RenderTextureFormat.DefaultHDR);
+                cmd.GetTemporaryRT(PointSource, grade ? sceneWidth : overlay.width, grade ? sceneHeight : overlay.height,
+                    0, FilterMode.Point, RenderTextureFormat.DefaultHDR);
                 cmd.Blit(target, PointSource);
             }
             float exposure = DayExposure;
             material.SetFloat("_DayExposure", exposure);
-            if (settings.weather.enabled || CurrentSkyTint.a > 0 || exposure != 1)
-                cmd.Blit(Texture2D.whiteTexture, target, material, 7);
-            cmd.Blit(overlay, target, material, 8);
+            if (grade)
+            {
+                material.SetTexture("_GradeOverlay", overlay);
+                cmd.Blit(PointSource, target, material, 20);
+            }
+            else
+            {
+                if (settings.weather.enabled || CurrentSkyTint.a > 0 || exposure != 1)
+                    cmd.Blit(Texture2D.whiteTexture, target, material, 7);
+                cmd.Blit(overlay, target, material, 8);
+            }
             if (points.Count > 0) DrawPoints(cmd, target);
+            else if (grade) cmd.ReleaseTemporaryRT(PointSource);
         }
 
         internal void BindClouds(Rect bounds, float sunlight, float shafts)

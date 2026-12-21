@@ -1,0 +1,45 @@
+#pragma kernel Bake
+
+RWTexture3D<half4> _Volume;
+float3 _Gain;
+int _Count;
+float4 _Centers[16], _Offsets[16];
+
+// Same linear RGB to OKLab transform as LightRamp. A square-root input grid
+// reserves more cells for dark shades without a per-fragment colour search.
+float3 ToLab(float3 c)
+{
+    float3 lms = mul(float3x3(
+        .41222147,.53633254,.05144599,
+        .21190350,.68069955,.10739696,
+        .08830246,.28171884,.62997870), c);
+    return mul(float3x3(
+         .21045426, .79361779,-.00407205,
+        1.97799850,-2.42859221,.45059371,
+         .02590404, .78277177,-.80867577), pow(max(0,lms), 1.0/3.0));
+}
+
+[numthreads(4,4,4)]
+void Bake(uint3 id : SV_DispatchThreadID)
+{
+    uint w,h,d;
+    _Volume.GetDimensions(w,h,d);
+    float3 rgb = id / float3(w-1,h-1,d-1);
+    rgb *= rgb;
+    float3 source = ToLab(rgb);
+    float3 base = ToLab(rgb * _Gain);
+    // Compact inverse-distance weights pin a matched colour, smoothly returning
+    // to the unmodified ambient transform at the edge of its influence.
+    float3 displacement = 0;
+    float total = 1;
+    for (int i = 0; i < _Count; ++i)
+    {
+        float3 delta = source - _Centers[i].xyz;
+        float q = dot(delta, delta) * _Centers[i].w;
+        float falloff = saturate(1-q);
+        float weight = falloff * falloff * falloff / max(.00001, q);
+        displacement += weight * _Offsets[i].xyz;
+        total += weight;
+    }
+    _Volume[id] = half4(base + displacement/total, 1);
+}

@@ -14,7 +14,8 @@ namespace TidalResonance.VFX
 
         internal float CurrentDensity => settings.cycling ? sky.density : settings.fog;
         internal Color CurrentSkyTint => settings.cycling ? sky.tint : settings.manualTint;
-        internal float MoonWeight => settings.cycling ? Mathf.SmoothStep(0, 1, (Mathf.Abs(hour - 12) - 6) / 1.5f) : 0;
+        internal static float MoonAt(float time) => Mathf.SmoothStep(0, 1, (Mathf.Abs(time - 12) - 6) / 1.5f);
+        internal float MoonWeight => settings.cycling ? MoonAt(hour) : 0;
 
         // Screen-space inclination from the right horizon. The sprite height
         // already contributes one vertical unit per unit of sampled height.

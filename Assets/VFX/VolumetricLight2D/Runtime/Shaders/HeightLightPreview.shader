@@ -1277,6 +1277,50 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #pragma fragment pointSoft
             ENDCG
         }
+        Pass
+        {
+            Name "SceneColorVolume"
+            ColorMask RGB
+            CGPROGRAM
+            #pragma vertex vert_img
+            #pragma fragment gradeScene
+            #pragma target 3.5
+            sampler3D _GradeA, _GradeB;
+            sampler2D _GradeOverlay;
+            float4 _GradeParams;
+
+            float3 FromLab(float3 lab)
+            {
+                float3 v = mul(float3x3(
+                    1,.39633778,.21580376,
+                    1,-.10556135,-.06385417,
+                    1,-.08948418,-1.29148555), lab);
+                return max(0, mul(float3x3(
+                     4.07674166,-3.30771159,.23096993,
+                    -1.26843800, 2.60975740,-.34131940,
+                    -.00419609,-.70341861,1.70761470), v*v*v));
+            }
+
+            float4 gradeScene(v2f_img input) : SV_Target
+            {
+                float3 rgb = tex2D(_MainTex, input.uv).rgb;
+                float coverage = MapCoverage(input.uv);
+                if (coverage < .5) return float4(rgb,1);
+                float3 uvw = sqrt(saturate(rgb)) * _GradeParams.z + _GradeParams.w;
+                float3 a = tex3Dlod(_GradeA, float4(uvw,0)).rgb;
+                float3 b = tex3Dlod(_GradeB, float4(uvw,0)).rgb;
+                float3 graded = FromLab(lerp(a,b,_GradeParams.x));
+                // Keep HDR energy above the lookup domain and apply exposure once.
+                float3 gain = lerp(_AmbientGain, _CloudGain, WeatherWeight(input.uv));
+                float3 relative = gain / max(.001, _AmbientGain);
+                graded = graded * relative + max(0,rgb-1) * gain;
+                float3 ground = lerp(rgb * gain, graded, _GradeParams.y);
+                // Same premultiplied overlay as Composite, without another full-screen draw.
+                float4 light = tex2D(_GradeOverlay, input.uv) * coverage;
+                return float4((ground * (1 - light.a) + light.rgb) * _DayExposure,1);
+            }
+            ENDCG
+        }
     }
     Fallback Off
 }

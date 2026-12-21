@@ -436,6 +436,7 @@ namespace TidalResonance.Editor
             else DrawClearSettings();
 
             EditorGUILayout.Space(6);
+            if (settings.cycling) DrawVolume();
             EditorGUILayout.LabelField("共用调色", EditorStyles.boldLabel);
             settings.globalColor = EditorGUILayout.ColorField(GlobalLabel, settings.globalColor, true, false, false);
             settings.globalStrength = EditorGUILayout.Slider(GlobalStrengthLabel, settings.globalStrength, 0, MaxGlobalStrength);
@@ -506,6 +507,7 @@ namespace TidalResonance.Editor
             SceneView scene = SceneView.currentDrawingSceneView;
             if (!scene || scene.camera != cam || !cam.targetTexture) return;
             pendingCamera = null;
+            if (sampleKey >= 0) SampleVolume(cam.targetTexture);
             if (settings.cloudRays) FogPreviewWindow.CompositeBeforeLight(cam);
             DrawScene(scene);
         }

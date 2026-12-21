@@ -300,6 +300,7 @@ namespace TidalResonance.Editor
                 CheckSurgeZoom();
                 CheckSurfaceOrder();
                 int reflected = CheckBridge(renderer, water, target, read);
+                CheckColorVolume(renderer, target, read);
                 for (int pass = 0; pass < water.passCount; pass++) water.SetPass(pass);
                 if (peak <= 0 || ShaderUtil.ShaderHasError(sea.shader) || ShaderUtil.ShaderHasError(water.shader) ||
                     ShaderUtil.ShaderHasError(coverage.shader)) throw new System.InvalidOperationException("水面或高度场绘制失败");
@@ -318,6 +319,76 @@ namespace TidalResonance.Editor
                 Object.DestroyImmediate(read);
                 ShaderUtil.allowAsyncCompilation = async;
             }
+        }
+
+        // Drive the same full-screen pass as Main with isolated, unlit swatches.
+        private static void CheckColorVolume(HeightLightRenderer renderer, RenderTexture target, Texture2D read)
+        {
+            if (!SceneColorVolume.Supported) return;
+            var settings = renderer.settings;
+            var material = renderer.material;
+            var tile = new Texture2D(2, 1, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Point };
+            Color blue = new Color(.012f, .369f, .855f);
+            Color wood = new Color(.635f, .302f, .098f);
+            try
+            {
+                tile.SetPixels(new[] { blue, wood });
+                tile.Apply();
+                material.SetTexture("_MapMask", Texture2D.whiteTexture);
+                material.SetVector("_MapUV", new Vector4(0,0,1,1));
+                material.SetFloat("_WeatherDifference", 0);
+                material.SetFloat("_DayExposure", 1);
+                RenderTexture.active = renderer.overlay;
+                GL.Clear(false, true, Color.clear);
+                material.SetTexture("_GradeOverlay", renderer.overlay);
+                int pass = material.FindPass("SceneColorVolume");
+                (Color water, Color bridge) Sample(float hour)
+                {
+                    renderer.SetHour(hour);
+                    if (pass < 0 || !renderer.BindColorVolume())
+                        throw new System.InvalidOperationException("三维色体未启用");
+                    material.SetVector("_AmbientGain", HeightLightRenderer.AmbientGain(renderer.CurrentSkyTint));
+                    Graphics.Blit(tile, target, material, pass);
+                    RenderTexture.active = target;
+                    read.ReadPixels(new Rect(0,0,192,128), 0,0);
+                    return (read.GetPixel(48,64), read.GetPixel(144,64));
+                }
+                // The grading pass writes RGB only. Alpha belongs to the camera.
+                float Error(Color a, Color b)
+                {
+                    Color d = a - b;
+                    return d.r*d.r + d.g*d.g + d.b*d.b;
+                }
+                var noon = Sample(12);
+                var midnight = Sample(0);
+                int bakes = renderer.colorVolume.BakeCount;
+                Sample(1);
+                if (renderer.colorVolume.BakeCount != bakes || Error(noon.water, blue) > .0001f ||
+                    Error(noon.bridge, wood) > .0001f || midnight.water.g <= 0 ||
+                    midnight.water.b < midnight.water.g || midnight.water.b > midnight.water.g * 3.4f)
+                    throw new System.InvalidOperationException($"昼夜色体或缓存异常 noon={noon.water:F4} night={midnight.water:F4}");
+                if (Error(Sample(23.99f).water, midnight.water) > .00001f || renderer.colorVolume.BakeCount != bakes + 1)
+                    throw new System.InvalidOperationException("午夜色体过渡不连续");
+
+                var key = settings.dayKeys[0];
+                Color targetColor = new Color(.32f, .52f, .46f);
+                key.matches[0] = new HeightLightSettings.ColorMatch
+                    { source = blue.gamma, target = targetColor, radius = .16f };
+                var edited = Sample(0);
+                if (Error(edited.water, targetColor.linear) > .0001f || Error(edited.bridge, midnight.bridge) > .00001f)
+                    throw new System.InvalidOperationException($"色体控制点映射或作用范围异常 {edited.water:F4}");
+                var copy = JsonUtility.FromJson<HeightLightSettings>(JsonUtility.ToJson(settings));
+                if (copy.dayKeys[0].matches[0].target != targetColor ||
+                    copy.dayKeys[0].matches[0].automatic || copy.colorVolumeStrength != 1)
+                    throw new System.InvalidOperationException("色体配对读写不一致");
+                Color32 gold = new Color32(255,225,0,255);
+                if (HeightLightPreview.AppendColors(ref copy.dayKeys[0], new[] { gold, gold, gold, gold }) != 1 ||
+                    copy.dayKeys[0].matches[0].target != targetColor)
+                    throw new System.InvalidOperationException("补充原色覆盖了手动配对");
+                settings.colorVolumeStrength = 0;
+                if (renderer.BindColorVolume()) throw new System.InvalidOperationException("关闭色体后仍在查表");
+            }
+            finally { Object.DestroyImmediate(tile); }
         }
 
         private static void CheckSurgeZoom()

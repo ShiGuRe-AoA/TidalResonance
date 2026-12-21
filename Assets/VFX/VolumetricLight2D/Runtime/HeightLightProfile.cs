@@ -91,15 +91,27 @@ namespace TidalResonance.VFX
 
 
         [Serializable]
+        internal struct ColorMatch
+        {
+            public Color source, target;
+            public float radius;
+            public bool automatic;
+        }
+
+        public float colorVolumeStrength = 1;
+
+        [Serializable]
         internal struct DayKey
         {
             public float hour;
             public Sky light;
+            public ColorMatch[] matches;
 
             internal DayKey(float hour, Sky light)
             {
                 this.hour = hour;
                 this.light = light;
+                matches = null;
             }
         }
 
