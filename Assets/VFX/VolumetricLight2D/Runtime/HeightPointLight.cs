@@ -23,6 +23,10 @@ namespace TidalResonance.VFX
         [Min(.01f), Tooltip("手动高度，也用于自动模式无法取得灯具高度时。单位与地图坐标一致。")]
         public float height = .5f;
         [Min(.01f)] public float radius = 1.6f;
+        [Range(1, 360), Tooltip("沿局部 +Y 轴照射，360 度为普通点光源。")]
+        public float coneAngle = 360f;
+        [Range(0, 1), Tooltip("光束边缘渐隐占半张角的比例。")]
+        public float coneSoftness = .25f;
         public Color color = new Color(1, .76f, .42f);
         [Min(0)] public float intensity = 1.6f;
         [Range(0, 1)] public float shadowStrength = .92f;

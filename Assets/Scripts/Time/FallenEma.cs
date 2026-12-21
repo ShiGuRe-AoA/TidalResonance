@@ -5,7 +5,6 @@ namespace TidalResonance
 {
     public sealed class FallenEma : NpcInteractionTarget
     {
-        [SerializeField] private Sprite inspection;
         [SerializeField] private Transform plaque;
         [SerializeField] private Transform shadow;
         [SerializeField] private Vector2 hangingOffset = new(-.27f, 1.03f);
@@ -83,10 +82,7 @@ namespace TidalResonance
         public override bool Use(NpcCharacterCore actor)
         {
             if (!CanUse(actor)) return false;
-            string line = actor.CharacterId == "XiaoHe"
-                ? "这是我前几天才挂上去的绘马……怎么就给震掉了？总觉得有点不吉利。"
-                : "是小禾前几天挂上去的绘马。我们三个还手牵着手呢……竟然被震掉了，真不吉利。";
-            if (!Dialog.Show(actor.CharacterId, Emotion.Worried, line, inspection)) return false;
+            if (!Dialog.ShowByKey("Shrine.InspectEma")) return false;
             MarkUsed(actor);
             return true;
         }

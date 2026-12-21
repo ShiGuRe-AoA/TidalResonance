@@ -7,6 +7,8 @@ namespace TidalResonance.Characters
     public sealed class PlayerCharacterCore : NpcCharacterCore
     {
         [SerializeField] private PlayerInputController playerInput = null;
+        [SerializeField, Tooltip("局部 +Y 指向角色朝向，可挂接手电筒等随朝向旋转的物体。")]
+        private Transform facingPivot;
         [SerializeField] private Transform flashlight;
         public Transform Flashlight => flashlight;
         [SerializeField] private MonoBehaviour npcDriver = null;
@@ -38,6 +40,14 @@ namespace TidalResonance.Characters
                 SetPlayerControlled(true);
             else
                 SetDrivers(false);
+        }
+
+        private void LateUpdate()
+        {
+            if (!facingPivot) return;
+            Vector2 direction = Facing;
+            if (direction.sqrMagnitude > .0001f)
+                facingPivot.rotation = Quaternion.Euler(0, 0, Vector2.SignedAngle(Vector2.up, direction));
         }
 
         protected override void OnDisable()

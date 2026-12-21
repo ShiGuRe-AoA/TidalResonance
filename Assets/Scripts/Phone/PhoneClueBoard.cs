@@ -36,7 +36,7 @@ namespace TidalResonance.Phone
                 label.rectTransform.sizeDelta *= 3;
                 label.rectTransform.localScale /= 3;
             }
-            reset.onClick.AddListener(Center);
+            if (reset) reset.onClick.AddListener(Center);
             Refresh();
             Center();
         }

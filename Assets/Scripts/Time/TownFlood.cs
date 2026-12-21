@@ -12,6 +12,7 @@ namespace TidalResonance
     [DefaultExecutionOrder(-100), DisallowMultipleComponent]
     public sealed class TownFlood : MonoBehaviour
     {
+        private static readonly string[] PlayOrder = { "XiaoHe", "LLM", "SiYe" };
         private const float AdvanceScale = .5f;
         private enum Stage { Idle, Approach, Follow, Cover, Reveal }
         private Stage stage;
@@ -184,14 +185,14 @@ namespace TidalResonance
 
         private void NextMorning()
         {
-            // Cycle the three protagonists in scene hierarchy order, starting at the current one.
             var cast = FindObjectsByType<PlayerCharacterCore>(FindObjectsSortMode.None);
-            Array.Sort(cast, (a,b) => a.transform.GetSiblingIndex().CompareTo(b.transform.GetSiblingIndex()));
-            int index = Array.IndexOf(cast, PlayerCharacterCore.ActivePlayer);
-            for (int n = 1; n <= cast.Length; n++)
+            var current = PlayerCharacterCore.ActivePlayer;
+            int index = current ? Array.IndexOf(PlayOrder, current.CharacterId) : -1;
+            for (int step = 1; step <= PlayOrder.Length; step++)
             {
-                var next = cast[(index + n) % cast.Length];
-                if (!next.isActiveAndEnabled) continue;
+                string id = PlayOrder[(index + step) % PlayOrder.Length];
+                var next = Array.Find(cast, actor => actor.isActiveAndEnabled && actor.CharacterId == id);
+                if (!next) continue;
                 next.SetPlayerControlled(true);
                 break;
             }

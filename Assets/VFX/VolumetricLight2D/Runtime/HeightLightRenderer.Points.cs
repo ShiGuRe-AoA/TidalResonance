@@ -174,6 +174,17 @@ namespace TidalResonance.VFX
                 pointProperties.SetVector("_PointRect", new Vector4(center.x, center.y, span.x, span.y));
                 pointProperties.SetVector("_PointLight", new Vector4(center.x, point.groundY,
                     point.height, Mathf.Max(.01f, lamp.radius)));
+                // A zero direction bypasses cone attenuation for omnidirectional lamps.
+                Vector4 cone = Vector4.zero;
+                if (lamp.coneAngle < 360f)
+                {
+                    Vector2 forward = lamp.transform.up;
+                    float half = .5f * Mathf.Deg2Rad * lamp.coneAngle;
+                    float outer = Mathf.Cos(half);
+                    float inner = Mathf.Cos(half * (1 - lamp.coneSoftness));
+                    cone = new Vector4(forward.x, forward.y, outer, 1f / Mathf.Max(.00001f, inner - outer));
+                }
+                pointProperties.SetVector("_PointCone", cone);
                 pointProperties.SetVector("_PointColor", new Vector4(rgb.r, rgb.g, rgb.b, strength));
                 float scatter = profile ? profile.mistScatter : lamp.mistScatter;
                 float footprint = profile ? .5f * lamp.radius * profile.mistSoftness * fogPixelsPerUnit : 0;

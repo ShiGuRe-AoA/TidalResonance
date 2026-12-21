@@ -4,14 +4,14 @@ using TidalResonance.Characters;
 
 namespace TidalResonance.Phone
 {
-    using UnityEngine.Rendering.Universal;
+    using TidalResonance.VFX;
 
     public sealed class PhoneFlashlightPage : MonoBehaviour
     {
         public Button back, power;
         public Image indicator;
         public Text status;
-        private Light2D target;
+        private HeightPointLight target;
         private GameObject fixture;
         public bool IsOn { get; private set; }
         public event System.Action<bool> PowerChanged;
@@ -25,7 +25,7 @@ namespace TidalResonance.Phone
             if (fixture) fixture.SetActive(false);
             var holder = player ? player.Flashlight : null;
             fixture = holder ? holder.gameObject : null;
-            target = holder ? holder.GetComponentInChildren<Light2D>(true) : null;
+            target = holder ? holder.GetComponentInChildren<HeightPointLight>(true) : null;
             IsOn = false;
             power.interactable = target;
             Refresh();

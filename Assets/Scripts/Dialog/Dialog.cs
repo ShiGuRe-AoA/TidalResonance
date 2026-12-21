@@ -1,3 +1,4 @@
+using TidalResonance.Characters;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -8,13 +9,33 @@ namespace TidalResonance
     {
         private static DialogWindow window;
         private static DialogSettings settings;
+        private static DialogTable table;
+
+        public static bool ShowByKey(string idKey)
+        {
+            if (IsOpen) return false;
+            if (!table) table = Resources.Load<DialogTable>("DialogTable");
+            if (!table)
+            {
+                Debug.LogError("Missing Resources/DialogTable.asset");
+                return false;
+            }
+            var player = PlayerCharacterCore.ActivePlayer;
+            string playerId = player ? player.CharacterId : null;
+            if (!table.Resolve(idKey, playerId, out var line)) return false;
+            return Present(line.currentPlayer ? playerId : line.characterId?.Trim(), line.emotion,
+                line.text, line.illustration, line.charactersPerSecond);
+        }
 
         public static bool IsOpen => window && window.IsOpen;
 
         public static bool Show(string characterId = null, Emotion? emotion = null, string text = null) =>
             Show(characterId, emotion, text, null);
 
-        public static bool Show(string characterId, Emotion? emotion, string text, Sprite illustration)
+        public static bool Show(string characterId, Emotion? emotion, string text, Sprite illustration) =>
+            Present(characterId, emotion, text, illustration, 0);
+
+        private static bool Present(string characterId, Emotion? emotion, string text, Sprite illustration, float speed)
         {
             if (IsOpen) return false;
             if (!settings) settings = Resources.Load<DialogSettings>("DialogSettings");
@@ -27,7 +48,7 @@ namespace TidalResonance
             if (!IsAvailable(window))
                 window = FindOrCreateWindow();
 
-            return window.Open(settings.Resolve(characterId), emotion ?? Emotion.Neutral, text ?? string.Empty, illustration);
+            return window.Open(settings.Resolve(characterId), emotion ?? Emotion.Neutral, text ?? string.Empty, illustration, speed);
         }
 
         public static void Close()
@@ -83,6 +104,7 @@ namespace TidalResonance
         {
             window = null;
             settings = null;
+            table = null;
         }
     }
 }

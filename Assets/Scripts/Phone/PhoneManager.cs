@@ -12,7 +12,7 @@ namespace TidalResonance.Phone
         public Character_SO owner;
         public PlayerCharacterCore Player { get; private set; }
         public PhoneClueBoard board;
-        private System.IDisposable boardInput;
+        private System.IDisposable landscapeInput;
         private RectTransform Root => (RectTransform)transform;
 
         public PhoneHomePage home;
@@ -30,11 +30,16 @@ namespace TidalResonance.Phone
         public bool IsOpen { get; private set; }
         public bool IsTransitioning { get; private set; }
         private MonoBehaviour current;
+        private PhonePhotos photos;
+        private bool inPhotos;
+        private bool startInAlbum;
 
         private void Awake()
         {
             openButton.onClick.AddListener(Open);
             backButton.onClick.AddListener(Back);
+            photos = GetComponent<PhonePhotos>();
+            if (photos) photos.Initialize(this);
             home.Bind(this);
             board.back.onClick.AddListener(Back);
             messages.back.onClick.AddListener(Back);
@@ -84,7 +89,8 @@ namespace TidalResonance.Phone
         private void OnDisable()
         {
             StopAllCoroutines();
-            ReleaseBoard();
+            if (inPhotos) photos.Hide();
+            ReleaseLandscape();
             if (flashlight && flashlight.IsOn) flashlight.SetPower(false);
         }
 
@@ -128,8 +134,18 @@ namespace TidalResonance.Phone
         public void OpenClues()
         {
             if (!IsOpen || IsTransitioning || current != home || Dialog.IsOpen) return;
-            boardInput = PlayerInputBlock.Acquire();
+            landscapeInput = PlayerInputBlock.Acquire();
             Show(board);
+            StartCoroutine(Rotate(false));
+        }
+
+        internal void OpenPhotos(bool album)
+        {
+            if (!photos || !Player || !IsOpen || IsTransitioning || current != home || Dialog.IsOpen) return;
+            landscapeInput = PlayerInputBlock.Acquire();
+            inPhotos = true;
+            startInAlbum = album;
+            home.gameObject.SetActive(false);
             StartCoroutine(Rotate(false));
         }
 
@@ -138,23 +154,26 @@ namespace TidalResonance.Phone
             var screen = (RectTransform)pages.parent;
             var canvas = (RectTransform)transform.parent;
             Vector2 size = screen.rect.size;
-            float scale = Mathf.Min(canvas.rect.width / size.y, canvas.rect.height / size.x);
+            float x = canvas.rect.width / size.y, y = canvas.rect.height / size.x;
+            float scale = inPhotos ? Mathf.Max(x, y) : Mathf.Min(x, y);
             Root.localRotation = Quaternion.Euler(0, 0, -90 * t);
             Root.localScale = Vector3.one * Mathf.Lerp(1, scale, t);
             // The glass is offset towards the speaker. Center the glass, not the casing.
             Root.anchoredPosition = -t * (Vector2)(Root.localRotation * (screen.localPosition * Root.localScale.x));
         }
 
-        private void ReleaseBoard()
+        private void ReleaseLandscape()
         {
-            boardInput?.Dispose();
-            boardInput = null;
+            inPhotos = false;
+            landscapeInput?.Dispose();
+            landscapeInput = null;
         }
 
         private IEnumerator Rotate(bool returning, bool close = false)
         {
             IsTransitioning = true;
             controls.interactable = false;
+            if (inPhotos && returning) photos.Hide();
             for (float time = 0; time < .28f; time += Time.unscaledDeltaTime)
             {
                 float t = Mathf.SmoothStep(0, 1, time / .28f);
@@ -164,8 +183,14 @@ namespace TidalResonance.Phone
             Fit(returning ? 0 : 1);
             if (returning)
             {
-                ReleaseBoard();
+                ReleaseLandscape();
                 Show(home);
+            }
+            else if (inPhotos)
+            {
+                // The full-screen pages are siblings of the shell mask in this prefab.
+                Fit(0);
+                photos.Show(startInAlbum);
             }
             controls.interactable = true;
             IsTransitioning = false;
@@ -193,7 +218,7 @@ namespace TidalResonance.Phone
         public void Close()
         {
             if (!IsOpen || IsTransitioning) return;
-            if (current == board) { StartCoroutine(Rotate(true, true)); return; }
+            if (inPhotos || current == board) { StartCoroutine(Rotate(true, true)); return; }
             IsOpen = false;
             StartCoroutine(Animate("Phone", true));
         }
@@ -201,7 +226,8 @@ namespace TidalResonance.Phone
         public void Back()
         {
             if (!IsOpen || IsTransitioning) return;
-            if (current == board) StartCoroutine(Rotate(true));
+            if (inPhotos && photos.StepBack()) return;
+            if (inPhotos || current == board) StartCoroutine(Rotate(true));
             else if (current == home)
             {
                 Close();

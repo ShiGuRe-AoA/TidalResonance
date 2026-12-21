@@ -396,6 +396,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             sampler2D _TRPointSource, _PointField;
             float4 _PointRect;  // projected centre, half extents
             float4 _PointLight; // ground XY, height, radius
+            float4 _PointCone; // forward XY, cosine of outer angle, inverse fade width
             float4 _PointColor; // linear radiance, shadow strength
             float4 _PointCore;  // radius, emission, fog scattering, fixture ID
 
@@ -509,6 +510,13 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float distance2 = dot(delta,delta);
                 float range = saturate(1 - distance2 / (_PointLight.w * _PointLight.w));
                 float2 screen = world - _PointRect.xy;
+                float beam = 1;
+                if (_PointCone.w > 0)
+                {
+                    float alignment = dot(screen, _PointCone.xy) * rsqrt(max(.000001, dot(screen, screen)));
+                    if (alignment <= _PointCone.z) return 0;
+                    beam = smoothstep(0, 1, (alignment - _PointCone.z) * _PointCone.w);
+                }
                 float d2 = dot(screen, screen) / max(.000001, _PointCore.x * _PointCore.x);
                 bool fixture = _PointCore.w > 0 && receiver.a == _PointCore.w;
                 float glow = _PointCore.x > 0 && (fixture || receiver.a == 0) ?
@@ -543,7 +551,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 }
                 float scatter = _PointCore.z * haze * (.35 + .65 * haloTransmission);
                 float3 light = (diffuse + scatter) * (falloff * visibility) + glow * (1 - saturate(mist));
-                return float4(_PointColor.rgb * light, 0);
+                return float4(_PointColor.rgb * light * beam, 0);
             }
 
             float4 pointPixel(PointVertexData input) : SV_Target { return ShadePoint(input, false); }

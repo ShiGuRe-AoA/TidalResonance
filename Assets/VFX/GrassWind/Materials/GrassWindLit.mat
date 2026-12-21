@@ -44,14 +44,22 @@ Material:
     - _BandDarkness: 0.075
     - _BandEdgeSoftness: 0.528
     - _BandSpacingRandomness: 1
+    - _BladeStrength: 0.86
     - _EnableExternalAlpha: 0
+    - _GrassBlend: 0.796
+    - _PatchScale: 1
+    - _PatchStrength: 0.92
     - _PixelNoise: 0.085
     - _PixelsPerUnit: 100
+    - _TuftDensity: 0.6
     - _WindDisplacementPixels: 1.25
     - _WindFrequency: 1.5
     - _WindSpeed: 1.15
     m_Colors:
     - _Color: {r: 1, g: 1, b: 1, a: 1}
     - _Flip: {r: 1, g: 1, b: 1, a: 1}
+    - _GrassBase: {r: 0.47, g: 0.67, b: 0.29, a: 1}
+    - _GrassShade: {r: 0.21, g: 0.43, b: 0.23, a: 1}
+    - _GrassTip: {r: 0.78, g: 0.86, b: 0.4, a: 1}
     - _RendererColor: {r: 1, g: 1, b: 1, a: 1}
   m_BuildTextureStacks: []

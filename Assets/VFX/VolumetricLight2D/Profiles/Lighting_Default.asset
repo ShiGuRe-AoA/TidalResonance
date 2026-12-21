@@ -25,13 +25,13 @@ MonoBehaviour:
     prefilterShafts: 1
     cloudCover: 0.5
     cloudSpeed: 0.2
-    rayStrength: 4
+    rayStrength: 1.8
     cloudScale: 1
     minCloudScale: 0.25
     raySoftness: 0
     groundRaySoftness: 0.3
-    clearScatter: 0.3
-    fogBoost: 1.45
+    clearScatter: 0.1
+    fogBoost: 1.2
     fogExtinction: 0.55
     ambient: 0.35
     skyFill: 0.15

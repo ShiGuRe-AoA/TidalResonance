@@ -27,6 +27,7 @@ namespace TidalResonance
         private int openedFrame;
         private int characterCount;
         private float revealed;
+        private float lineSpeed;
         private bool hasPortrait;
         private float previousWidth;
         private Vector2 markPosition;
@@ -40,9 +41,10 @@ namespace TidalResonance
             if (!IsOpen) gameObject.SetActive(false);
         }
 
-        internal bool Open(Character_SO speaker, Emotion emotion, string text, Sprite picture)
+        internal bool Open(Character_SO speaker, Emotion emotion, string text, Sprite picture, float speed)
         {
             if (IsOpen || !enabled) return false;
+            lineSpeed = speed > 0 ? speed : charactersPerSecond;
             inputLease = PlayerInputBlock.Acquire();
             try
             {
@@ -122,7 +124,7 @@ namespace TidalResonance
             }
 
             // Avoid skipping a line after a slow first font upload or an app resume.
-            revealed += Mathf.Min(.1f, Time.unscaledDeltaTime) * Mathf.Max(1, charactersPerSecond);
+            revealed += Mathf.Min(.1f, Time.unscaledDeltaTime) * Mathf.Max(1, lineSpeed);
             int next = Mathf.Min(characterCount, Mathf.FloorToInt(revealed));
             if (next != body.maxVisibleCharacters) SetVisible(next);
         }
