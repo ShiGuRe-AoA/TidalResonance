@@ -22,6 +22,9 @@ namespace TidalResonance.VFX
         private readonly Vector4[] edges = new Vector4[FogPolygon.Limit];
         private readonly FogNoise noise;
         private RenderTexture mask;
+        private Texture2D edgeCurves;
+        private FogCategory curveSource;
+        private int curveRevision;
         private int edgeCount;
         private float fadeWidth;
         private Material material;
@@ -87,6 +90,35 @@ namespace TidalResonance.VFX
             };
         }
 
+        // Both multipliers share a linear lookup, including exact samples at 0, .5 and 1.
+        private void BindEdge(FogCategory category)
+        {
+            var range = category.breakupRange;
+            material.SetVector("_BreakupRange", new Vector4(range.x, range.y, 0, 0));
+            if (edgeCurves && curveSource == category && curveRevision == category.edgeRevision) return;
+
+            const int samples = 129;
+            if (!edgeCurves)
+            {
+                edgeCurves = new Texture2D(samples, 1, TextureFormat.RGBA32, false, true)
+                {
+                    filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp,
+                    hideFlags = HideFlags.HideAndDontSave, name = "Fog edge curves"
+                };
+            }
+            var pixels = edgeCurves.GetRawTextureData<Color32>();
+            for (int i = 0; i < samples; i++)
+            {
+                float t = (float)i / (samples - 1);
+                pixels[i] = new Color(Mathf.Clamp01(category.edgeDensity.Evaluate(t)),
+                    Mathf.Clamp01(category.edgeCoverage.Evaluate(t)), 0, 1);
+            }
+            edgeCurves.Apply(false);
+            material.SetTexture("_EdgeCurves", edgeCurves);
+            curveSource = category;
+            curveRevision = category.edgeRevision;
+        }
+
         private void UpdateMask(FogPolygon polygon, float border)
         {
             var points = polygon.vertices;
@@ -135,6 +167,7 @@ namespace TidalResonance.VFX
             material.SetVector("_Mist", new Vector4(p.size, p.retention, p.Bend, p.incoming));
             material.SetFloat("_HorizontalStretch", Mathf.Clamp(p.horizontalStretch, 1, 8));
             material.SetVector("_Weather", new Vector4(progress, p.patchSize, p.variation, p.border));
+            BindEdge(p);
             float refraction = Mathf.Clamp(p.refraction, .01f, .10f);
             material.SetVector("_Appearance", new Vector4(variant.density, variant.coverage, p.softness, refraction * 1.6f));
             material.SetColor("_FogTint", variant.tint);
@@ -213,6 +246,7 @@ namespace TidalResonance.VFX
             VfxResources.Release(current);
             VfxResources.Release(next);
             VfxResources.Release(material);
+            VfxResources.Release(edgeCurves);
             VfxResources.Release(mask);
         }
     }

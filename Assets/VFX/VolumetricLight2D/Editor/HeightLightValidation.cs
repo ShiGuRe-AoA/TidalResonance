@@ -112,6 +112,9 @@ namespace TidalResonance.Editor
             area.vertices.Reverse();
             Check(area.Contains(Vector2.one) && area.Contains(new Vector2(.5f,4)), "Reversed fog outline");
             type.variants.Add(new FogVariant { name = "薄雾", density = .12f });
+            type.breakupRange = new Vector2(.12f, .66f);
+            type.edgeDensity = AnimationCurve.Linear(0, 1, 1, 0);
+            type.edgeCoverage = AnimationCurve.EaseInOut(0, 1, 1, 0);
             type.preview = 1;
             var asset = ScriptableObject.CreateInstance<FogRegionProfile>();
             try
@@ -119,12 +122,106 @@ namespace TidalResonance.Editor
                 asset.Store(map);
                 var saved = asset.Read();
                 Check(saved.Valid() && saved.categories[0].Active.density == legacy.density &&
-                    saved.categories[0].variants.Count == 2, "Fog preview leaked into profile");
+                    saved.categories[0].variants.Count == 2 && saved.categories[0].breakupRange == type.breakupRange &&
+                    Mathf.Approximately(saved.categories[0].edgeDensity.Evaluate(.25f), .75f) &&
+                    Mathf.Approximately(saved.categories[0].edgeCoverage.Evaluate(.25f), .84375f),
+                    "Fog category settings or saved variant");
                 area.vertices[1] = area.vertices[0];
                 Check(!map.Valid() && saved.Valid(), "Invalid geometry or shared fog data");
             }
             finally { UnityEngine.Object.DestroyImmediate(asset); }
-            Debug.Log("多边形雾区和配置验证通过");
+            CheckFogBorder();
+            Debug.Log("多边形雾区、配置和边缘浓度与覆盖率验证通过");
+        }
+
+        private static void CheckFogBorder()
+        {
+            // Keep both side edges more than one fade width from the top-edge samples.
+            var region = new FogRegion { size = .3f, horizontalStretch = 1.5f, speed = .5f };
+            region.parts[0] = new Rect(-12, -5, 24, 10);
+            var map = FogMap.Convert(region);
+            var shader = AssetDatabase.LoadAssetAtPath<Shader>(FogSimulation.ShaderPath);
+            using var world = new FogWorld(map, shader, null);
+            const int width = 320, height = 140;
+            var pixels = new Texture2D(width, height, TextureFormat.RGBA32, false, true);
+            var target = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+            var previous = RenderTexture.active;
+            bool async = ShaderUtil.allowAsyncCompilation;
+            try
+            {
+                ShaderUtil.allowAsyncCompilation = false;
+                Color32[] Sample(int view, float dt = 0)
+                {
+                    world.Step(null, dt, force: 1);
+                    world.Composite(target, new Rect(-8, 1.5f, 16, 7), view, 0);
+                    RenderTexture.active = target;
+                    pixels.ReadPixels(new Rect(0, 0, width, height), 0, 0);
+                    return pixels.GetPixels32();
+                }
+
+                var category = map.categories[0];
+                var outline = Sample(3);
+                var fog = Sample(1);
+                category.breakupRange = new Vector2(.5f, .5f);
+                var straight = Sample(3);
+                category.breakupRange = new Vector2(0, .5f);
+                var inner = Sample(3);
+                category.breakupRange = new Vector2(.5f, 1);
+                var outer = Sample(3);
+                category.ResetEdge();
+                category.edgeDensity = AnimationCurve.Linear(0, 1, 1, 0);
+                var density = Sample(1);
+                category.ResetEdge();
+                category.edgeCoverage = AnimationCurve.Linear(0, 1, 1, 0);
+                var coverage = Sample(1);
+                category.ResetEdge();
+                var restored = Sample(1);
+                var moving = Sample(3, .25f);
+
+                int core = 0, retreats = 0, extends = 0, changed = 0;
+                int innerChanges = 0, outerChanges = 0, densityChanges = 0, coverageChanges = 0;
+                for (int y = 0; y < height; y++)
+                for (int x = 30; x < width - 30; x++)
+                {
+                    int i = y * width + x;
+                    Check(fog[i].r == restored[i].r, "Reset changed the paused fog history");
+                    if (y < 10)
+                    {
+                        Check(outline[i].r == 255 && fog[i].r == density[i].r && fog[i].r == coverage[i].r, "Fog core changed");
+                        core += fog[i].r;
+                    }
+                    if (y >= 130) Check(outline[i].r == 0 && fog[i].r == 0, "Fog outside the band");
+                    if (y < 12 || y >= 128) continue;
+                    Check(Mathf.Abs(straight[i].r / 255f - (129.5f - y) / 120) < .01f, "Collapsed interval still warped");
+                    if (y < 70)
+                    {
+                        Check(outer[i].r == straight[i].r, "Outer breakup leaked inside");
+                        if (inner[i].r != straight[i].r) innerChanges++;
+                    }
+                    else
+                    {
+                        Check(inner[i].r == straight[i].r, "Inner breakup leaked outside");
+                        if (outer[i].r != straight[i].r) outerChanges++;
+                    }
+                    if (y == 69 && outline[i].r < 128) retreats++;
+                    if (y == 70 && outline[i].r > 128) extends++;
+                    if (Mathf.Abs(moving[i].r - outline[i].r) > 5) changed++;
+                    if (Mathf.Abs(density[i].r - fog[i].r) > 3) densityChanges++;
+                    if (Mathf.Abs(coverage[i].r - fog[i].r) > 3) coverageChanges++;
+                }
+                Check(core > 0 && retreats > 0 && extends > 0 && changed > 0, "Static or uniform fog edge");
+                Check(innerChanges > 0 && outerChanges > 0, "Inactive breakup interval");
+                Check(densityChanges > 0 && coverageChanges > 0, "Inactive fog edge curve");
+                Debug.Log($"雾区边缘取样 260 列，青线内收缩 {retreats} 列，向外延伸 {extends} 列，" +
+                    $"单独调整浓度、覆盖率曲线分别改变 {densityChanges}、{coverageChanges} 个像素");
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+                RenderTexture.ReleaseTemporary(target);
+                UnityEngine.Object.DestroyImmediate(pixels);
+                ShaderUtil.allowAsyncCompilation = async;
+            }
         }
 
         private static void CheckFixtureStructure()

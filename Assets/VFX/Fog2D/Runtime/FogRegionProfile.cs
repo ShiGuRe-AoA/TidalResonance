@@ -50,6 +50,23 @@ namespace TidalResonance.VFX
     internal sealed class FogCategory : FogSettings
     {
         public string name = "默认";
+        public AnimationCurve edgeDensity;
+        public AnimationCurve edgeCoverage;
+        public Vector2 breakupRange;
+        public FogCategory() => ResetEdge();
+        [NonSerialized] internal int edgeRevision;
+
+        private static AnimationCurve DefaultEdge(float start) =>
+            new AnimationCurve(new Keyframe(0, 1), new Keyframe(start, 1), new Keyframe(1, 0));
+
+        internal void ResetEdge()
+        {
+            edgeDensity = DefaultEdge(.35f);
+            edgeCoverage = DefaultEdge(.27f);
+            breakupRange = new Vector2(.3f, .85f);
+            edgeRevision++;
+        }
+
         public List<FogVariant> variants = new List<FogVariant> { new FogVariant() };
         public int defaultVariant;
         [NonSerialized] internal int? preview;
@@ -106,7 +123,12 @@ namespace TidalResonance.VFX
         internal FogMap Read()
         {
             var result = version == 0 && region?.parts != null ? FogMap.Convert(region) : map?.Copy();
-            return result != null && result.Valid() ? result : null;
+            if (result == null || !result.Valid()) return null;
+            foreach (var category in result.categories)
+                if (category.edgeDensity == null || category.edgeDensity.length < 2 ||
+                    category.edgeCoverage == null || category.edgeCoverage.length < 2)
+                    category.ResetEdge();
+            return result;
         }
 
         internal void Store(FogMap value)

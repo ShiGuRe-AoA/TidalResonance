@@ -446,13 +446,54 @@ namespace TidalResonance.Editor
                 string.IsNullOrWhiteSpace(style.name) || style.name == "无雾" || variants.Count(v => v.name == style.name) > 1)
                 EditorGUILayout.HelpBox("大类名和同组小类名不能为空或重复。「无雾」为内置小类。", MessageType.Warning);
             EditorGUILayout.LabelField("大类共享参数", EditorStyles.boldLabel);
-            region.border = EditorGUILayout.Slider("外侧淡雾宽度", region.border, .1f, 16);
+            DrawEdge(region);
             region.rise = EditorGUILayout.Slider("起雾时长（秒）", region.rise, .5f, 60);
             region.fall = EditorGUILayout.Slider("散雾时长（秒）", region.fall, .5f, 60);
             fogOpen = EditorGUILayout.Foldout(fogOpen, "雾团与外观", true);
             if (fogOpen) DrawAppearance(region);
             motionOpen = EditorGUILayout.Foldout(motionOpen, "雾与涡流运动", true);
             if (motionOpen) DrawMotion(region);
+        }
+
+        private static void DrawEdge(FogCategory region)
+        {
+            region.border = EditorGUILayout.Slider("边界单侧宽度", region.border, .1f, 16);
+            EditorGUI.BeginChangeCheck();
+            region.edgeDensity = EdgeCurve("浓度过渡", region.edgeDensity, Color.cyan);
+            region.edgeCoverage = EdgeCurve("覆盖率过渡", region.edgeCoverage, Color.yellow);
+            if (EditorGUI.EndChangeCheck()) region.edgeRevision++;
+
+            var range = region.breakupRange;
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                EditorGUILayout.LabelField("打散区间", GUILayout.Width(65));
+                range.x = Mathf.Clamp(EditorGUILayout.FloatField(range.x, GUILayout.Width(45)), 0, range.y);
+                EditorGUILayout.MinMaxSlider(ref range.x, ref range.y, 0, 1);
+                range.y = Mathf.Clamp(EditorGUILayout.FloatField(range.y, GUILayout.Width(45)), range.x, 1);
+            }
+            region.breakupRange = range;
+            EditorGUILayout.LabelField("横轴  0 内侧 · 0.5 青线 · 1 外侧。纵轴为保留比例。仅区间内随雾纹起伏，两端重合可关闭打散。", EditorStyles.wordWrappedMiniLabel);
+            if (GUILayout.Button("重置过渡曲线和打散区间"))
+            {
+                region.ResetEdge();
+                GUI.changed = true;
+            }
+        }
+
+        private static AnimationCurve EdgeCurve(string label, AnimationCurve curve, Color color)
+        {
+            EditorGUI.BeginChangeCheck();
+            curve = EditorGUILayout.CurveField(label, curve, color, new Rect(0, 0, 1, 1));
+            if (!EditorGUI.EndChangeCheck()) return curve;
+            // Keep the core continuous and the outer limit transparent. Preserve edited tangents.
+            if (curve == null || curve.length < 2) return AnimationCurve.EaseInOut(0, 1, 1, 0);
+            var keys = curve.keys;
+            keys[0].time = 0;
+            keys[0].value = 1;
+            keys[keys.Length - 1].time = 1;
+            keys[keys.Length - 1].value = 0;
+            curve.keys = keys;
+            return curve;
         }
 
         private static float Percent(string label, float value, int min = 0, int max = 100)

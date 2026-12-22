@@ -18,7 +18,9 @@ Shader "Hidden/TidalResonance/FogPreview"
         sampler2D _MapMask;
         float4 _MapUV;
         float4 _Domain, _Viewport;   // World XY origin and dimensions
-        sampler2D _RegionMask;
+        sampler2D _RegionMask, _EdgeCurves;
+        float4 _EdgeCurves_TexelSize;
+        float2 _BreakupRange;
         float4 _Edges[64]; // Start and end, same limit as FogPolygon.Limit
         int _EdgeCount, _View;
         float4 _Shape;              // Vortex scale, stretch, strength, fine detail
@@ -63,8 +65,9 @@ Shader "Hidden/TidalResonance/FogPreview"
                 float side = e.x * p.y - e.y * p.x;
                 if ((a.y > world.y) != (b.y > world.y) && (side > 0) == (e.y > 0)) inside = !inside;
             }
-            float mask = inside ? 1 : 1 - smoothstep(0, max(.001, _Weather.w), sqrt(d2));
-            return mask.xxxx;
+            // Store signed distance in the existing R8 texture. The trigger is at 0.5.
+            float distanceIn = (inside ? 1 : -1) * sqrt(d2) / max(.001, _Weather.w);
+            return saturate(.5 + .5 * distanceIn).xxxx;
         }
 
         float2 fastTravel(float2 delta)
@@ -130,18 +133,33 @@ Shader "Hidden/TidalResonance/FogPreview"
             float2 uv = input.uv;
             float2 world = _Viewport.xy + uv * _Viewport.zw;
             float2 localUV = (world - _Domain.xy) / _Domain.zw;
-            float mask = tex2D(_RegionMask, localUV).r * (all(localUV >= 0) && all(localUV <= 1) ? 1 : 0);
-            if (_View == 3) return float4(mask.xxx, 1);
+            float field = tex2D(_RegionMask, localUV).r;
+            // Bilinear filtering can bleed a fraction of an R8 step across either limit.
+            if (field > 1 - .5 / 255) field = 1;
             if (_View == 0 && !OnMap(uv)) return tex2D(_MainTex, uv);
-            if (mask <= 0) return _View == 0 ? tex2D(_MainTex, uv) : float4(0,0,0,1);
+            if (field < .5 / 255 || any(localUV < 0) || any(localUV > 1))
+                return _View == 0 ? tex2D(_MainTex, uv) : float4(0,0,0,1);
 
             float3 cloud = tex2D(_Cloud, localUV).rgb;
-            float mid = 1 - _Appearance.y;
+            // Warp only within the selected interval. A collapsed interval is a smooth, unwarped edge.
+            float t = 1 - field;
+            float span = max(0, _BreakupRange.y - _BreakupRange.x);
+            float u = saturate((t - _BreakupRange.x) / max(.00001, span));
+            float body = smoothstep(.38, .68, dot(cloud.rb, float2(.82, .18)));
+            float envelope = 4 * u * (1 - u);
+            t += (.5 - body) * span * .375 * envelope * envelope;
+            if (_View == 3) return float4((1 - t).xxx, 1);
+
+            float sampleU = lerp(.5 * _EdgeCurves_TexelSize.x, 1 - .5 * _EdgeCurves_TexelSize.x, t);
+            float2 edge = tex2D(_EdgeCurves, float2(sampleU, .5)).rg;
+            float density = _Appearance.x * edge.r;
+            float coverage = _Appearance.y * edge.g;
+            float mid = 1 - coverage;
             float pattern = smoothstep(mid-_Appearance.z, mid+_Appearance.z, structureAt(cloud.rb));
-            float fog = mask * _Appearance.x * pattern * cloud.g * smoothstep(0,.24,_Weather.x);
+            float fog = density * pattern * cloud.g * smoothstep(0,.24,_Weather.x);
             if (_View == 1) return float4(fog.xxx, 1);
             float2 flow = vortex(world);
-            if (_View == 2) return float4(mask * float3(.5+flow, .2+length(flow)), 1);
+            if (_View == 2) return float4(edge.r * float3(.5+flow, .2+length(flow)), 1);
             float2 offset = flow * (_Appearance.w * fog) / _Viewport.zw;
             float2 distorted = saturate(uv + offset);
             float4 background = tex2D(_MainTex, OnMap(distorted) ? distorted : uv);
