@@ -69,20 +69,30 @@ namespace TidalResonance.VFX
                 bool mirror = sr.flipX ^ (matrix.m00 < 0);
                 bool transformed = Mathf.Abs(matrix.m01) > .00001f || Mathf.Abs(matrix.m10) > .00001f ||
                     (sr.flipY ^ (matrix.m11 < 0));
+                bool newOutline = transformed != obj.transformed ||
+                    (transformed && (matrix != obj.matrix || sr.flipX != obj.flipX));
                 if (!sr.sprite || sr.color.a < .2f || sr.drawMode != SpriteDrawMode.Simple ||
-                    transformed != obj.transformed || (transformed && (matrix != obj.matrix || sr.flipX != obj.flipX)))
+                    (newOutline && !obj.ground))
                 {
                     dirty = true;
                     return;
                 }
-                if (matrix == obj.matrix && sr.sprite == obj.sprite && (transformed || mirror == obj.mirror)) continue;
+                float lift = obj.ground ? Mathf.Max(0, obj.volume.GroundY(sr.bounds) - obj.ground.position.y) : obj.lift;
+                if (lift == obj.lift && matrix == obj.matrix && sr.sprite == obj.sprite && (transformed || mirror == obj.mirror)) continue;
                 if (obj.moving) MarkMoving(Footprint(obj));
                 else Promote(Footprint(obj));
 
-                if (sr.sprite != obj.sprite)
+                if (newOutline || sr.sprite != obj.sprite)
                 {
                     // Reuse the same volume cache as Scan for animation frames.
-                    if (transformed || volumes.Count >= 256) { dirty = true; return; }
+                    if ((transformed && !obj.ground) || volumes.Count >= 512) { dirty = true; return; }
+                    // Only rotated captures are private. Retire the previous frame
+                    // without invalidating the entire scene during a falling animation.
+                    if (obj.transformed && surfaceMaps.Remove(obj.volume, out var maps))
+                    {
+                        VfxResources.Release(maps.data);
+                        VfxResources.Release(maps.normal);
+                    }
                     int count = proxies.Count;
                     Register(sr, roofs);
                     if (proxies.Count == count) { dirty = true; return; }
@@ -90,7 +100,9 @@ namespace TidalResonance.VFX
                     obj = proxies[count];
                     proxies.RemoveAt(count);
                     obj.id = id;
+                    lift = obj.lift;
                 }
+                obj.lift = lift;
                 obj.moving = true;
                 obj.matrix = matrix;
                 obj.bounds = sr.bounds;

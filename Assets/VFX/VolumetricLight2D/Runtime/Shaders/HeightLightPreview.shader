@@ -194,6 +194,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     float2 ids = ignored.x != 0 ? tex2Dlod(_Owners, float4(uv, 0, 0)).rg : 0;
                     float2 blocked = Occlusion(segment, ray, softness, ids, ignored, halfRise, _MainTex, uv, neighbour);
                     float2 bottom = segment.ag; // solid underside and canopy base
+                    if (segment.g < 0 && ray < segment.a) bottom.x = -1 - segment.g;
                     if (_Moving > 0)
                     {
                         float4 moving = tex2Dlod(_MovingHeight, float4(uv, 0, 0));

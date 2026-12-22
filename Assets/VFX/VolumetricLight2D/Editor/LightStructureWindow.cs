@@ -8,9 +8,9 @@ namespace TidalResonance.Editor
 {
     internal sealed class LightStructureWindow : EditorWindow
     {
-        private static readonly string[] Types = { "建筑", "树冠", "岩石", "直立角色", "灯具" };
+        private static readonly string[] Types = { "建筑", "树冠", "岩石", "直立角色", "灯具", "镂空结构", "低矮实体", "桥面" };
         private static readonly LightShape[] Shapes =
-            { LightShape.Roof, LightShape.Tree, LightShape.Rock, LightShape.Upright, LightShape.Fixture };
+            { LightShape.Roof, LightShape.Tree, LightShape.Rock, LightShape.Upright, LightShape.Fixture, LightShape.Openwork, LightShape.Low, LightShape.Deck };
         private static readonly string[] Channels = { "原画", "表面高度", "世界法线", "纵深" };
         private static readonly string[] SurfaceChannels = { "原画", "表面高度", "世界法线", "纵深", "分面" };
         private bool showStructure = true;
@@ -94,7 +94,8 @@ namespace TidalResonance.Editor
             source = resolved;
             image = next;
             var renderer = sprite && value is GameObject obj ? obj.GetComponentInChildren<SpriteRenderer>() : null;
-            var shape = map ? LightShape.Roof : HeightLightRenderer.Classify(renderer, id);
+            var shape = map ? LightShape.Roof : HeightShapeLibrary.Lookup(sprite);
+            if (renderer || shape == LightShape.Auto) shape = HeightLightRenderer.Classify(renderer, id);
             if (sprite)
             {
                 foreach (var lamp in HeightPointLight.Active)

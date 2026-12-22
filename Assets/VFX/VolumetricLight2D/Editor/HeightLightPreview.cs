@@ -12,7 +12,7 @@ namespace TidalResonance.Editor
     internal sealed partial class HeightLightPreview : EditorWindow
     {
         private static readonly string[] Views = { "合成", "地面高度", "表面受光", "空气散射", "原图", "世界法线", "表面高度", "仅投影" };
-        internal static readonly string[] Shapes = { "自动识别", "建筑", "树冠", "岩石", "直立角色", "忽略", "灯具" };
+        internal static readonly string[] Shapes = { "自动识别", "建筑", "树冠", "岩石", "直立角色", "忽略", "灯具", "镂空结构", "低矮实体", "桥面" };
         private static readonly GUIContent AmbientLabel = new GUIContent("环境亮度", "全阴影时保留的原画比例，散射单独计算。");
         private static readonly GUIContent SkyLabel = new GUIContent("天空补光", "朝上的表面额外保留的原画比例，地面按朝上处理。");
         private static readonly GUIContent TintLabel = new GUIContent("阴影颜色");

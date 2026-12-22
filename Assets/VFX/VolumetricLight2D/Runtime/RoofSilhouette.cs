@@ -102,10 +102,10 @@ namespace TidalResonance.VFX
                 * map.orientationMatrix * map.GetTransformMatrix(cell);
         }
 
-        internal static RoofSilhouette Capture(Tilemap map, Bounds bounds, Material material, Sprite source = null, SpriteRenderer instance = null)
+        internal static RoofSilhouette Capture(Tilemap map, Bounds bounds, Material material, Sprite source = null, SpriteRenderer instance = null, Matrix4x4? cellMatrix = null)
         {
             Sprite reference = source;
-            Matrix4x4 basis = Matrix4x4.identity;
+            Matrix4x4 basis = cellMatrix ?? Matrix4x4.identity;
             if (instance)
             {
                 var flip = new Vector3(instance.flipX ? -1 : 1, instance.flipY ? -1 : 1, 1);

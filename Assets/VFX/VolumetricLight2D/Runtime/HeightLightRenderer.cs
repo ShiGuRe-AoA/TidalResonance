@@ -63,6 +63,7 @@ namespace TidalResonance.VFX
             public Sprite sprite;
             public Matrix4x4 matrix;
             public float lift;
+            public Transform ground;
         }
 
         private readonly List<Proxy> proxies = new List<Proxy>();
@@ -123,6 +124,13 @@ namespace TidalResonance.VFX
 
         internal static LightShape Classify(Renderer renderer, string spriteKey)
         {
+            var manual = renderer ? renderer.GetComponentInParent<HeightShapeOverride>() : null;
+            if (manual && manual.enabled && manual.shape != LightShape.Auto) return manual.shape;
+            if (renderer is SpriteRenderer sprite)
+            {
+                var assigned = HeightShapeLibrary.Lookup(sprite.sprite);
+                if (assigned != LightShape.Auto) return assigned;
+            }
             if (renderer is TilemapRenderer)
             {
                 string n = renderer.name;
@@ -154,12 +162,20 @@ namespace TidalResonance.VFX
             if (sr && (!sr.sprite || sr.color.a < .2f || sr.drawMode != SpriteDrawMode.Simple)) return;
             string key = sr ? spriteKey?.Invoke(sr.sprite) : null;
             bool fixture = sr && fixtures.ContainsKey(renderer);
+            var manual = renderer.GetComponentInParent<HeightShapeOverride>();
+            bool specified = manual && manual.enabled && manual.shape != LightShape.Auto;
             var shape = requested != LightShape.Auto ? requested :
-                fixture ? LightShape.Fixture : Classify(renderer, key);
-            if (shape == LightShape.Ignore && sr && buildingSprites != null &&
+                specified ? manual.shape : fixture ? LightShape.Fixture : Classify(renderer, key);
+            if (!specified && shape == LightShape.Ignore && sr && buildingSprites != null &&
+                HeightShapeLibrary.Lookup(sr.sprite) == LightShape.Auto &&
                 System.Array.IndexOf(buildingSprites, sr.sprite) >= 0) shape = LightShape.Roof;
-            if (shape == LightShape.Ignore) return;
             var map = sr ? null : renderer.GetComponent<Tilemap>();
+            if (shape == LightShape.Ignore)
+            {
+                if (map && !specified) RegisterCells(renderer, map);
+                return;
+            }
+            var ground = sr ? GroundAnchor(sr) : null;
             var b = renderer.bounds;
             bool mirror = false, transformed = false;
             if (map)
@@ -197,10 +213,54 @@ namespace TidalResonance.VFX
             {
                 id = proxies.Count + 1, fixture = fixture, bounds = b, volume = volume, mirror = mirror, selected = selected,
                 source = renderer, sprite = sr ? sr.sprite : null, matrix = renderer.localToWorldMatrix,
-                transformed = transformed, flipX = sr && sr.flipX, lift = selected ? selectionLift : 0,
-                moving = shape == LightShape.Fixture || shape == LightShape.Upright || (selected && selectionLift > 0) ||
+                transformed = transformed, flipX = sr && sr.flipX, ground = ground,
+                lift = ground ? Mathf.Max(0, volume.GroundY(b) - ground.position.y) : selected ? selectionLift : 0,
+                moving = ground || shape == LightShape.Fixture || shape == LightShape.Upright || (selected && selectionLift > 0) ||
                          (sr && sr.GetComponentInParent<Rigidbody2D>())
             });
+        }
+
+        internal static Transform GroundAnchor(SpriteRenderer sr)
+        {
+            var manual = sr.GetComponentInParent<HeightShapeOverride>();
+            if (manual && manual.enabled && manual.ground) return manual.ground;
+            var ema = sr.GetComponentInParent<FallenEma>();
+            return ema ? ema.transform : null;
+        }
+
+        // A mixed map has no single ground line. Cache one silhouette per tile art
+        // and position only explicitly assigned cells in the static field.
+        private void RegisterCells(Renderer renderer, Tilemap map)
+        {
+            var cells = map.cellBounds;
+            if (!HeightShapeLibrary.ContainsTiles(map)) return;
+            if ((long)cells.size.x * cells.size.y * cells.size.z > 100000) { skippedMaps++; return; }
+            var matrix = renderer.localToWorldMatrix;
+            foreach (var cell in cells.allPositionsWithin)
+            {
+                var sprite = map.GetSprite(cell);
+                var shape = HeightShapeLibrary.Lookup(sprite, true);
+                if (shape == LightShape.Auto || shape == LightShape.Ignore || map.color.a * map.GetColor(cell).a < .2f) continue;
+                var basis = RoofSilhouette.CellMatrix(map, cell);
+                var bounds = sprite.bounds;
+                var center = basis.MultiplyPoint3x4(bounds.center);
+                var x = basis.MultiplyVector(Vector3.right * bounds.size.x);
+                var y = basis.MultiplyVector(Vector3.up * bounds.size.y);
+                var size = new Vector3(Mathf.Abs(x.x) + Mathf.Abs(y.x), Mathf.Abs(x.y) + Mathf.Abs(y.y), 0);
+                if (size.x < .0001f || size.y < .0001f) continue;
+                var b = new Bounds(center, size);
+                bool rotated = Mathf.Abs(x.y) + Mathf.Abs(y.x) > .00001f || y.y < 0;
+                if (!volumes.TryGetValue((sprite, shape), out var volume) || rotated)
+                {
+                    var image = rotated ? RoofSilhouette.Capture(null, b, material, sprite, cellMatrix: basis)
+                                        : RoofSilhouette.Capture(null, bounds, material, sprite);
+                    if (image == null) continue;
+                    volume = new SpriteVolume(image, shape, settings.thickness, settings.ridge);
+                    if (!rotated) volumes[(sprite, shape)] = volume;
+                }
+                proxies.Add(new Proxy { id = proxies.Count + 1, bounds = b, volume = volume,
+                    sprite = sprite, source = renderer, matrix = matrix, mirror = !rotated && x.x < 0 });
+            }
         }
 
         private static bool SameImage(RoofSilhouette a, RoofSilhouette b)
@@ -264,7 +324,7 @@ namespace TidalResonance.VFX
                 var limits = volume.CasterLimits;
                 // Only the part of a column behind the wall foot can reach
                 // the ground. A projecting eave still casts as a thin shell.
-                bool fixture = volume.Shape == LightShape.Fixture;
+                bool fixture = volume.Shape == LightShape.Fixture || volume.Shape == LightShape.Openwork;
                 int groundStart = 0;
                 if (volume.ContactRows != null)
                 {

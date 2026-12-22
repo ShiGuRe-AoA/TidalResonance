@@ -44,10 +44,27 @@ namespace TidalResonance.VFX
                 RoofEdges = trace.Edges;
                 Transverse = trace.Transverse;
             }
-            else if (shape == LightShape.Fixture)
+            else if (shape == LightShape.Fixture || shape == LightShape.Openwork)
             {
-                Fixture(depth);
+                Fixture(shape == LightShape.Openwork ? depth * .55f : depth);
                 Normals();
+            }
+            else if (shape == LightShape.Low || shape == LightShape.Deck)
+            {
+                // Keep the top of a deck continuous across cell boundaries.
+                // Low props have an upright front and a receding top.
+                for (int i = 0; i < Data.Length; i++)
+                {
+                    if (!image.Has(i)) continue;
+                    int rise = Root - i / image.W;
+                    float z = shape == LightShape.Deck ? image.H * .18f :
+                        Clamp(rise, 0, image.Span * .62f);
+                    Data[i].z = z;
+                    Data[i].front = z - rise + .5f;
+                    Data[i].back = z - rise - .5f;
+                    Data[i].normal = rise < z + .5f && shape != LightShape.Deck
+                        ? Vector3.down : Vector3.forward;
+                }
             }
             else
             {
