@@ -767,11 +767,11 @@ namespace TidalResonance.VFX
         private int sceneWidth, sceneHeight;
         internal readonly SceneColorVolume colorVolume = new SceneColorVolume();
 
-        internal bool BindColorVolume()
+        internal bool BindColorVolume(Material target = null)
         {
             if (!settings.cycling || settings.colorVolumeStrength <= 0 || view != 0) return false;
             int index = DayInterval(hour, out float t, out _);
-            return colorVolume.Bind(material, settings.dayKeys, index, t, settings.colorVolumeStrength);
+            return colorVolume.Bind(target ? target : material, settings.dayKeys, index, t, settings.colorVolumeStrength);
         }
 
         internal void Composite(CommandBuffer cmd, RenderTargetIdentifier target)

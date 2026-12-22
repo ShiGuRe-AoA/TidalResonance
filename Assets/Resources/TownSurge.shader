@@ -4,7 +4,9 @@ Shader "TidalResonance/Town Surge"
     {
         [HideInInspector] _MainTex ("Lit town", 2D) = "black" {}
         _ReflectionStrength ("Reflection strength", Range(0,1)) = .38
-        [HideInInspector] _MoonWeight ("Night", Range(0,1)) = 0
+        [HideInInspector] _GradeA ("Current time LUT", 3D) = "" {}
+        [HideInInspector] _GradeB ("Next time LUT", 3D) = "" {}
+        [HideInInspector] _DayExposure ("Exposure", Float) = 1
         [HideInInspector] _FoamSpread ("Breaker spread", Range(0,1)) = 1
         _Surge ("Front, seconds, relative travel, cover", Vector) = (0,0,0,0)
     }
@@ -21,11 +23,12 @@ Shader "TidalResonance/Town Surge"
             #pragma vertex vert_img
             #pragma fragment Frag
             #include "UnityCG.cginc"
+            #include "Assets/VFX/VolumetricLight2D/Runtime/Shaders/SceneColorVolume.cginc"
             float4 _Visible, _Surge, _WaterProfile;
             float3 _ClearGain, _RainGain;
             sampler2D _WeatherMap;
             sampler2D _MainTex, _Receivers;
-            float _FoamSpread, _WeatherDifference, _HeightScale, _MoonWeight, _ReflectionStrength;
+            float _FoamSpread, _WeatherDifference, _HeightScale, _DayExposure, _ReflectionStrength;
             float Hash(float2 p)
             {
                 float3 q = frac(p.xyx * float3(.1031,.1030,.0973));
@@ -147,12 +150,17 @@ Shader "TidalResonance/Town Surge"
                 return lerp(water, reflected, _ReflectionStrength * fade * border.x * border.y);
             }
 
-            float3 Froth(float light, float moon)
+            float3 Froth(float light)
             {
                 // Stepped shadow, body and highlights keep the pixel-scale relief.
                 float shade = .46*step(.37,light) + .32*step(.54,light) + .22*step(.68,light);
-                float3 body = lerp(float3(.39,.62,.76),float3(1,1,1),shade);
-                return body + float3(.82,1.32,.74) * moon * shade;
+                return lerp(float3(.32,.44,.50),float3(.496,.605,.627),shade);
+            }
+
+            // Treat the complete unlit pixel like a sprite, including depth and foam.
+            float3 LitSea(float3 rgb, float3 gain)
+            {
+                return SceneGrade(rgb, gain, _ClearGain) * _DayExposure;
             }
 
             half4 Frag(v2f_img i) : SV_Target
@@ -160,12 +168,6 @@ Shader "TidalResonance/Town Surge"
                 float2 p = floor((_Visible.xy + i.uv * _Visible.zw) * 50) * .02;
                 float overcast = tex2D(_WeatherMap, i.uv).r * _WeatherDifference;
                 float3 gain = lerp(_ClearGain, _RainGain, overcast);
-                // The underwater pigment dominates by day. At night the surface mostly
-                // reflects diffuse skylight. Derive its energy from the same exposed sky.
-                float sky = dot(gain, float3(.213,.715,.072));
-                float3 skyLight = lerp(sky.xxx, gain, .24);
-                float3 foamLight = lerp(gain, skyLight, .75 * _MoonWeight);
-                float moon = _MoonWeight * (1 - .7 * overcast);
                 float x = p.x;
                 // Read the lit town only on dry land or at a mirrored source point.
                 float distanceBehind = _Surge.x - p.y;
@@ -192,7 +194,7 @@ Shader "TidalResonance/Town Surge"
                 {
                     // Discrete spray ahead of the lip cannot paint a dry roof.
                     if (delay == 0 && spray+chop*.36+edge*1.1 > .95)
-                        return half4(Froth(foam, moon) * foamLight,1);
+                        return half4(LitSea(Froth(foam), gain),1);
                     return tex2Dlod(_MainTex,float4(i.uv,0,0));
                 }
 
@@ -234,11 +236,10 @@ Shader "TidalResonance/Town Surge"
                 float run = max(0,level);
                 float shallow = exp2(-.15*run - 1.5*WaterHeight(run)) * (1-cover);
                 float sparkle = glint * (.36 + .64*shallow);
-                float3 day = lerp(float3(.008,.036,.09),float3(.026,.13,.24),facets)
-                    + float3(.08,.38,.36)*shallow + float3(.12,.36,.37)*sparkle;
-                float3 night = lerp(float3(.022,.10,.095),float3(.105,.30,.285),facets)
-                    + float3(.38,.87,.54)*shallow + float3(.48,.62,.68)*sparkle;
-                float3 water = lerp(day*gain, night*skyLight, _MoonWeight);
+                // Fixed linear teal palette, independent of the scene clock.
+                float3 pigment = lerp(float3(.055,.49,.43),float3(.105,.55,.48),facets);
+                // Lift the deep end more than the shallows, keeping small ripples subdued.
+                float waterLight = lerp(.225,.335,facets) + .58*shallow + .68*sparkle;
 
                 // One breaker. Vary the thickness along the crest and break its back
                 // into islands, without a second band at a fixed distance behind it.
@@ -255,11 +256,12 @@ Shader "TidalResonance/Town Surge"
                     // Shade the raised cap and the back face independently of water depth.
                     light += lip * (.14*smoothstep(.06,.12,lift) - .12*_FoamSpread);
                     light -= .16*lip*smoothstep(.16,.36,level);
-                    return half4(Froth(light, moon) * foamLight,1);
+                    return half4(LitSea(Froth(light), gain),1);
                 }
                 // A short shadow under the curling lip follows its irregular width.
                 float back = smoothstep(.65,1.15,edge/width) * (1-smoothstep(1.15,1.85,edge/width));
-                water *= 1 - .16*back*(1-cover);
+                waterLight *= 1 - .16*back*(1-cover);
+                pigment *= waterLight;
                 // The breaking foam spreads into thin connected filaments. Sample in
                 // flowing world space so only the envelope follows the crest.
                 float extent = lerp(.5,1.38+.58*drift,_FoamSpread);
@@ -277,10 +279,11 @@ Shader "TidalResonance/Town Surge"
                     float strength = film * max(lace,threads*.7);
                     if (strength > .10)
                     {
-                        float3 thin = Froth(.54+.22*spray, moon) * foamLight;
-                        return half4(lerp(water,thin,strength*(.63+.37*moon)),1);
+                        float3 thin = Froth(.54+.22*spray);
+                        return half4(LitSea(lerp(pigment,thin,strength*.70), gain),1);
                     }
                 }
+                float3 water = LitSea(pigment, gain);
                 if (cover < 1 && _ReflectionStrength > 0)
                 {
                     float2 rippleOffset = float2(streak,ripple)-.5;

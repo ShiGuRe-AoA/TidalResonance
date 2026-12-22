@@ -180,9 +180,10 @@ namespace TidalResonance.VFX
         {
             sea.SetTexture("_Receivers", surfaces);
             sea.SetFloat("_HeightScale", Mathf.Max(.01f, settings.heightScale));
-            sea.SetFloat("_MoonWeight", MoonWeight);
-            sea.SetVector("_ClearGain", AmbientGain(CurrentSkyTint) * DayExposure);
-            sea.SetVector("_RainGain", AmbientGain(CloudySky().tint) * DayExposure);
+            if (!BindColorVolume(sea)) sea.SetVector("_GradeParams", Vector4.zero);
+            sea.SetFloat("_DayExposure", DayExposure);
+            sea.SetVector("_ClearGain", AmbientGain(CurrentSkyTint));
+            sea.SetVector("_RainGain", AmbientGain(CloudySky().tint));
             sea.SetTexture("_WeatherMap", settings.weather.enabled && weatherMap ? (Texture)weatherMap : Texture2D.blackTexture);
             sea.SetFloat("_WeatherDifference", WeatherDifference);
         }

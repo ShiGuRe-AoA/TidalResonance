@@ -122,10 +122,16 @@ namespace TidalResonance.VFX
             float sky = .213f * gain.r + .715f * gain.g + .072f * gain.b;
             float blue = Mathf.SmoothStep(0, 1, (c.b - c.r) / .55f);
             float warmth = Mathf.Max(0, gain.r - gain.b);
-            float amount = moon * (.18f + .70f * blue);
+            // A dark teal swatch has little absolute blue, but the same hue as
+            // a bright one. Measure its green/blue balance relative to its value.
+            float peak = Mathf.Max(.001f, Mathf.Max(c.g, c.b));
+            float low = Mathf.Min(c.g, c.b);
+            float cyan = Mathf.SmoothStep(0, 1, (low / peak - .60f) / .17f)
+                * Mathf.SmoothStep(0, 1, (low - c.r) / (.15f * peak));
+            float amount = moon * Mathf.Lerp(.18f + .70f * blue, .95f, cyan);
             float value = .213f * c.r + .715f * c.g + .072f * c.b;
-            Color diffuse = Color.Lerp(gain, Color.white * sky, amount);
-            Color pigment = Color.Lerp(c, Color.white * value, amount * .5f + warmth * blue * .45f);
+            Color diffuse = Color.Lerp(gain, Color.white * (sky * (1 + (.35f + .4f * value) * cyan)), amount);
+            Color pigment = Color.Lerp(c, Color.white * value, amount * (.5f - .25f * cyan) + warmth * blue * .45f);
             Color target = (pigment * diffuse).gamma;
             target.a = 1;
             return target;
@@ -143,10 +149,24 @@ namespace TidalResonance.VFX
             new Color32(222,218,205,255)
         };
 
+        // TownSurge sRGB samples (facets, shallow): (0,0), (.5,0), (.5,.25),
+        // (.5,.62), (1,1), followed by the foam shadow and highlight.
+        private static readonly Color32[] WaterPalette =
+        {
+            new Color32(29,93,88,255), new Color32(41,107,100,255), new Color32(52,129,122,255),
+            new Color32(64,156,147,255), new Color32(87,188,177,255),
+            new Color32(153,177,188,255), new Color32(187,204,207,255)
+        };
+
         internal static ColorMatch[] Defaults(DayKey key)
         {
-            var result = new ColorMatch[Palette.Length];
-            for (int i = 0; i < result.Length; i++) result[i] = Match(Palette[i], key);
+            var result = new ColorMatch[Palette.Length + WaterPalette.Length];
+            for (int i = 0; i < Palette.Length; i++) result[i] = Match(Palette[i], key);
+            for (int i = 0; i < WaterPalette.Length; i++)
+            {
+                result[Palette.Length + i] = Match(WaterPalette[i], key);
+                result[Palette.Length + i].radius = .14f;
+            }
             return result;
         }
 

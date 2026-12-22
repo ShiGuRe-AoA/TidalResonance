@@ -67,6 +67,17 @@ namespace TidalResonance.Editor
                 }
                 if (flooded < 100 || clear < 100) throw new System.InvalidOperationException("缺少水面或干燥区域");
 
+                // Measure foam coverage on unlit pixels, independently of the active LUT.
+                void BindUnlit()
+                {
+                    renderer.settings.colorVolumeStrength = 0;
+                    renderer.BindSurge(sea);
+                    renderer.settings.colorVolumeStrength = 1;
+                    sea.SetVector("_ClearGain", Vector4.one);
+                    sea.SetVector("_RainGain", Vector4.one);
+                    sea.SetFloat("_DayExposure", 1);
+                }
+                BindUnlit();
                 var roof = new Texture2D(192, 128, TextureFormat.RGBAFloat, false, true) { filterMode = FilterMode.Point };
                 try
                 {
@@ -141,13 +152,16 @@ namespace TidalResonance.Editor
                     var late = Sample(Texture2D.blackTexture, center.y + 2.6f, 0);
                     var impact = Sample(Texture2D.blackTexture, center.y + 1.45f, 0);
                     sea.SetFloat("_ReflectionStrength", strength);
+                    sea.SetTexture("_Receivers", Texture2D.blackTexture);
+                    var open = Sample(Texture2D.blackTexture, center.y + 1.45f, 0);
+                    sea.SetTexture("_Receivers", roof);
                     int mirror = 0, occluded = 0;
                     for (int y = 0; y < 40; y++)
                     for (int x = 64; x < 128; x++)
                     {
                         int i = y * 192 + x;
                         if (brightRoof[i].r > darkRoof[i].r + .01f) mirror++;
-                        else if (y >= 36 && impact[i].g > .025f &&
+                        else if (y >= 36 && impact[i].r > open[i].r + .04f &&
                             Mathf.Abs(brightRoof[i].r - darkRoof[i].r) < .001f) occluded++;
                     }
                     if (mirror < 10) throw new System.InvalidOperationException("水线上方的屋顶没有倒影");
@@ -159,7 +173,6 @@ namespace TidalResonance.Editor
                     roof.Apply();
                     var high = Sample(Texture2D.blackTexture, rect.yMax + 5, 0);
                     sea.SetTexture("_Receivers", Texture2D.blackTexture);
-                    var open = Sample(Texture2D.blackTexture, center.y + 1.45f, 0);
                     var deep = Sample(Texture2D.blackTexture, rect.yMax + 7, 0);
                     int foam = 0, diagonal = 0;
                     for (int i = 0; i < impact.Length; i++)
@@ -173,7 +186,7 @@ namespace TidalResonance.Editor
                             Mathf.Abs(overtopped[i].g - deep[i].g) > .001f ||
                             Mathf.Abs(coveredRoof[i].r - deep[i].r) > .001f)
                             throw new System.InvalidOperationException("浪花超出接触带或越顶后未消退");
-                        if (impact[i].g > open[i].g + .004f)
+                        if (impact[i].r > open[i].r + .04f)
                         {
                             foam++;
                             // Four axis-aligned probes cannot reach past the corners.
@@ -192,8 +205,8 @@ namespace TidalResonance.Editor
                         for (int side = 0; side < 2; side++)
                         {
                             int i = y*192 + (side == 0 ? 64-offset : 127+offset);
-                            float gain = wet[i].g - baseline[i].g;
-                            if (offset > 11 && gain > .004f) extent++;
+                            float gain = wet[i].r - baseline[i].r;
+                            if (offset > 11 && gain > .04f) extent++;
                             if (offset <= 4) core += Mathf.Max(0, gain);
                         }
                         return (extent, core);
@@ -206,6 +219,8 @@ namespace TidalResonance.Editor
                     if (foam < 224 * 2) throw new System.InvalidOperationException("水与屋顶接触处缺少白沫");
                 }
                 finally { Object.DestroyImmediate(roof); }
+                renderer.BindSurge(sea);
+                sea.SetTexture("_Receivers", Texture2D.blackTexture);
                 var flat = Sample(Texture2D.whiteTexture, center.y, 0);
                 var flatDark = Sample(Texture2D.blackTexture, center.y, 0);
                 // No elevated objects on this flat fixture. Dry pixels retain their full
@@ -221,7 +236,7 @@ namespace TidalResonance.Editor
                     if (partial[i].g > flat[i].g + .12f) delayed++;
                 if (delayed < 10) throw new System.InvalidOperationException("物体高度没有延迟淹没");
 
-                // Compare the same deep water with and without skylight at identical midnight exposure.
+                // Compare the clear water bands under the midnight LUT.
                 sea.SetFloat("_FoamSpread", 0);
                 var compactNight = Sample(Texture2D.blackTexture, center.y, 0);
                 // Average three open-water strips 2.1, 3.9 and 5.7 units behind the
@@ -240,17 +255,13 @@ namespace TidalResonance.Editor
                 float shoal = Luminance(116), middle = Luminance(58), offshore = Luminance(0);
                 if (shoal < 1.3f * middle || middle < 1.15f * offshore || offshore <= 0)
                     throw new System.InvalidOperationException($"海面纵深色差不足 {shoal:F5}/{middle:F5}/{offshore:F5}");
-                var night = Sample(Texture2D.blackTexture, rect.yMax + 9, 0);
-                sea.SetFloat("_MoonWeight", 0);
-                var tintedDay = Sample(Texture2D.blackTexture, rect.yMax + 9, 0);
-                Color reflectedSky = Color.black, pigment = Color.black;
-                for (int i = 0; i < night.Length; i++)
+                if (SceneColorVolume.CanBake)
                 {
-                    reflectedSky += night[i];
-                    pigment += tintedDay[i];
+                    Color deep = Color.clear;
+                    for (int i = 0; i < 12 * 192; i++) deep += slope[i];
+                    if (deep.g < .6f * deep.b || deep.b < .8f * deep.g || deep.g < 1.5f * deep.r)
+                        throw new System.InvalidOperationException($"午夜深水偏离青色 {deep / (12 * 192):F4}");
                 }
-                if (reflectedSky.g * pigment.b <= pigment.g * reflectedSky.b)
-                    throw new System.InvalidOperationException("夜间深水仍沿用白天水色的蓝绿比例");
 
                 int edges = 0;
                 foreach (var edge in renderer.shores)
@@ -258,10 +269,13 @@ namespace TidalResonance.Editor
                 if (edges == 0 || !renderer.TryFoot(gate, out float foot) || foot >= center.y)
                     throw new System.InvalidOperationException("缺少桥面高度或鸟居接地点");
 
-                // In neutral daylight even a glint has red <= .24, solid foam >= .38.
-                sea.SetVector("_ClearGain", Vector4.one);
-                sea.SetVector("_RainGain", Vector4.one);
+                // Capture unlit colours. Even a glint has red < .18, solid foam >= .32.
+                BindUnlit();
+                sea.SetTexture("_Receivers", Texture2D.blackTexture);
                 var compact = Sample(Texture2D.blackTexture, center.y, 0);
+                foreach (var c in Sample(Texture2D.blackTexture, center.y + 3.9f, 0))
+                    if (c.g <= 1.1f*c.b || c.b <= 2*c.r)
+                        throw new System.InvalidOperationException($"浅滩或深水原色偏离青绿色 {c:F4}");
                 sea.SetFloat("_FoamSpread", 1);
                 var daylight = Sample(Texture2D.blackTexture, center.y, 0);
                 int strands = 0;
@@ -300,7 +314,7 @@ namespace TidalResonance.Editor
                 CheckSurgeZoom();
                 CheckSurfaceOrder();
                 int reflected = CheckBridge(renderer, water, target, read);
-                CheckColorVolume(renderer, target, read);
+                CheckColorVolume(renderer, target, read, sea, daylight);
                 for (int pass = 0; pass < water.passCount; pass++) water.SetPass(pass);
                 if (peak <= 0 || ShaderUtil.ShaderHasError(sea.shader) || ShaderUtil.ShaderHasError(water.shader) ||
                     ShaderUtil.ShaderHasError(coverage.shader)) throw new System.InvalidOperationException("水面或高度场绘制失败");
@@ -359,7 +373,8 @@ namespace TidalResonance.Editor
         }
 
         // Drive the same full-screen pass as Main with isolated, unlit swatches.
-        private static void CheckColorVolume(HeightLightRenderer renderer, RenderTexture target, Texture2D read)
+        private static void CheckColorVolume(HeightLightRenderer renderer, RenderTexture target, Texture2D read,
+            Material sea, Color[] unlit)
         {
             if (!SceneColorVolume.CanBake) return;
             var settings = renderer.settings;
@@ -412,6 +427,40 @@ namespace TidalResonance.Editor
                 if (Error(Sample(12).water, noon.water) > .00001f ||
                     Error(Sample(23.99f).water, midnight.water) > .00001f || renderer.colorVolume.BakeCount != bakes)
                     throw new System.InvalidOperationException("烘焙色体与预览不一致或重复烘焙");
+
+                // Treat the frozen surge as a sprite. Its graded pixels must match the
+                // live shader at every key and between keys, including foam and glints.
+                var sprite = new Texture2D(read.width, read.height, TextureFormat.RGBAFloat, false, true)
+                    { filterMode = FilterMode.Point };
+                try
+                {
+                    sprite.SetPixels(unlit);
+                    sprite.Apply();
+                    for (int k = 0; k <= settings.dayKeys.Length; k++)
+                    {
+                        float hour = k == settings.dayKeys.Length ? 23 : settings.dayKeys[k].hour;
+                        renderer.SetHour(hour);
+                        if (!renderer.BindColorVolume()) throw new System.InvalidOperationException("场景色体未绑定");
+                        material.SetFloat("_DayExposure", renderer.DayExposure);
+                        material.SetVector("_AmbientGain", HeightLightRenderer.AmbientGain(renderer.CurrentSkyTint));
+                        Graphics.Blit(sprite, target, material, pass);
+                        RenderTexture.active = target;
+                        read.ReadPixels(new Rect(0,0,read.width,read.height), 0,0);
+                        var expected = read.GetPixels();
+                        renderer.BindSurge(sea);
+                        sea.SetTexture("_Receivers", Texture2D.blackTexture);
+                        sea.SetFloat("_WeatherDifference", 0);
+                        Graphics.Blit(Texture2D.blackTexture, target, sea);
+                        RenderTexture.active = target;
+                        read.ReadPixels(new Rect(0,0,read.width,read.height), 0,0);
+                        var actual = read.GetPixels();
+                        for (int i = 0; i < actual.Length; i++)
+                            if (Error(actual[i], expected[i]) > .00001f)
+                                throw new System.InvalidOperationException($"海浪与场景染色不一致 {hour}h {i} {actual[i]:F4}/{expected[i]:F4}");
+                    }
+                }
+                finally { Object.DestroyImmediate(sprite); }
+                material.SetFloat("_DayExposure", 1);
 
                 var key = settings.dayKeys[0];
                 Color targetColor = new Color(.32f, .52f, .46f);

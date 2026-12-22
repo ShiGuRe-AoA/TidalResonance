@@ -176,8 +176,10 @@ namespace TidalResonance.VFX
                     if (ready) lighting.BindSurge(Surge);
                     else
                     {
-                        Surge.SetFloat("_MoonWeight", 0);
+                        Surge.SetVector("_GradeParams", Vector4.zero);
+                        Surge.SetFloat("_DayExposure", 1);
                         Surge.SetVector("_ClearGain", Vector4.one);
+                        Surge.SetVector("_RainGain", Vector4.one);
                         Surge.SetFloat("_WeatherDifference", 0);
                         Surge.SetTexture("_Receivers", Texture2D.blackTexture);
                         Surge.SetFloat("_HeightScale", 1);
