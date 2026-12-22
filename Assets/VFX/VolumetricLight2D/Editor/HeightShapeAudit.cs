@@ -41,6 +41,7 @@ namespace TidalResonance.Editor
                 foreach (var c in read.GetPixels()) if (c.r > .1f && c.a != 0) elevated++;
                 if (elevated < 20 || missing != 0) throw new System.InvalidOperationException($"elevated={elevated}, missing={missing}");
                 renderer.BindSurge(sea);
+                sea.SetVector("_WaterProfile", TownFlood.WaterProfile);
                 sea.SetVector("_Visible", new Vector4(rect.x, rect.y, rect.width, rect.height));
                 Color[] Sample(Texture background, float front, float cover)
                 {
@@ -54,38 +55,258 @@ namespace TidalResonance.Editor
                 var partial = Sample(Texture2D.whiteTexture, center.y, 0);
                 var full = Sample(Texture2D.whiteTexture, rect.yMax + 2, 1);
                 var dark = Sample(Texture2D.blackTexture, rect.yMax + 2, 1);
-                int thin = 0, clear = 0;
+                int flooded = 0, clear = 0;
                 float peak = 0;
                 for (int i = 0; i < dry.Length; i++)
                 {
                     if (dry[i].g < .99f || Mathf.Abs(full[i].g - dark[i].g) > .002f)
                         throw new System.InvalidOperationException("浪前地面或深水遮挡错误");
-                    if (partial[i].g > .15f && partial[i].g < .85f) thin++;
+                    if (partial[i].g < .15f) flooded++;
                     if (partial[i].g > .99f) clear++;
                     peak = Mathf.Max(peak, full[i].g);
                 }
-                if (thin < 100 || clear < 100) throw new System.InvalidOperationException("缺少浅水或干燥区域");
+                if (flooded < 100 || clear < 100) throw new System.InvalidOperationException("缺少水面或干燥区域");
 
-                sea.SetTexture("_Receivers", Texture2D.blackTexture);
+                var roof = new Texture2D(192, 128, TextureFormat.RGBAFloat, false, true) { filterMode = FilterMode.Point };
+                try
+                {
+                    // Upright post at the centre of the frame. R is its height and G
+                    // is its projected offset from the foot, as on a standing actor.
+                    var surface = new Color[192 * 128];
+                    for (int y = 64; y < 112; y++)
+                    {
+                        float height = (y - 64) / 32f;
+                        surface[y * 192 + 96] = new Color(height * sea.GetFloat("_HeightScale"), height, 0, 1);
+                    }
+                    roof.SetPixels(surface);
+                    roof.Apply();
+                    sea.SetTexture("_Receivers", roof);
+                    int WetRows(float advance)
+                    {
+                        var post = Sample(Texture2D.blackTexture, center.y + advance, 0);
+                        int rows = 0;
+                        for (int y = 64; y < 112; y++)
+                            if (post[y * 192 + 96].g > .001f) rows++;
+                        return rows;
+                    }
+                    int tipRows = WetRows(.75f), deepRows = WetRows(3.2f);
+                    int before = WetRows(1.7f), middleRows = WetRows(2.1f), after = WetRows(2.5f);
+                    // Sweep across the post, compensating for the broad swell at its foot.
+                    float start = -TownFlood.Crest(0, center.x, .5f);
+                    int peakRows = 0;
+                    for (int step = 1; step <= 5; step++)
+                        peakRows = Mathf.Max(peakRows, WetRows(start + step * .08f));
+                    int wakeRows = WetRows(start + .68f);
+                    // At 32 px/unit the raised foam should crest above the following
+                    // sheet without reaching high enough to hide the actor's body.
+                    if (peakRows < 4 || peakRows > 6 || wakeRows < 1 || peakRows <= wakeRows)
+                        throw new System.InvalidOperationException($"浪脊未抬高或浪后未回落 peak={peakRows} wake={wakeRows}");
+                    // Equal travel on either side of the former knee should produce similar rises.
+                    if (tipRows < 1 || tipRows > 4 || middleRows < 8 || middleRows > 11 || deepRows < 19 ||
+                        before <= tipRows || middleRows <= before || after <= middleRows || deepRows <= after ||
+                        Mathf.Abs((after - middleRows) - (middleRows - before)) > 2)
+                        throw new System.InvalidOperationException($"水深过渡异常 {tipRows}/{before}/{middleRows}/{after}/{deepRows}");
+
+                    // The dry upper part of the post must not deflect water or create foam.
+                    float strength = sea.GetFloat("_ReflectionStrength");
+                    sea.SetFloat("_ReflectionStrength", 0);
+                    var standing = Sample(Texture2D.blackTexture, center.y + 1.8f, 0);
+                    // Keep the wet base in both samples. Its splash can reach pixels
+                    // alongside the dry section even when that section is absent.
+                    for (int y = 84; y < 112; y++) surface[y * 192 + 96] = default;
+                    roof.SetPixels(surface);
+                    roof.Apply();
+                    var truncated = Sample(Texture2D.blackTexture, center.y + 1.8f, 0);
+                    sea.SetFloat("_ReflectionStrength", strength);
+                    for (int y = 0; y < 128; y++)
+                    for (int x = 65; x < 128; x++)
+                    {
+                        int i = y*192+x;
+                        if (x != 96 && Mathf.Abs(standing[i].g - truncated[i].g) > .001f)
+                            throw new System.InvalidOperationException("高出水面的轮廓产生了接触白沫或扰动");
+                    }
+
+                    // On a flat high roof the top must stay dry until overtopped.
+                    System.Array.Clear(surface, 0, surface.Length);
+                    for (int y = 40; y < 88; y++)
+                    for (int x = 64; x < 128; x++)
+                        surface[y * 192 + x] = new Color(2.5f * sea.GetFloat("_HeightScale"), 0, 0, 1);
+                    roof.SetPixels(surface);
+                    roof.Apply();
+                    sea.SetTexture("_Receivers", roof);
+                    var darkRoof = Sample(Texture2D.blackTexture, center.y + 1.45f, 0);
+                    var brightRoof = Sample(roof, center.y + 1.45f, 0);
+                    sea.SetFloat("_ReflectionStrength", 0);
+                    var early = Sample(Texture2D.blackTexture, center.y + .8f, 0);
+                    var late = Sample(Texture2D.blackTexture, center.y + 2.6f, 0);
+                    var impact = Sample(Texture2D.blackTexture, center.y + 1.45f, 0);
+                    sea.SetFloat("_ReflectionStrength", strength);
+                    int mirror = 0, occluded = 0;
+                    for (int y = 0; y < 40; y++)
+                    for (int x = 64; x < 128; x++)
+                    {
+                        int i = y * 192 + x;
+                        if (brightRoof[i].r > darkRoof[i].r + .01f) mirror++;
+                        else if (y >= 36 && impact[i].g > .025f &&
+                            Mathf.Abs(brightRoof[i].r - darkRoof[i].r) < .001f) occluded++;
+                    }
+                    if (mirror < 10) throw new System.InvalidOperationException("水线上方的屋顶没有倒影");
+                    if (occluded < 64) throw new System.InvalidOperationException("接触白沫未遮住倒影");
+                    var coveredRoof = Sample(roof, rect.yMax + 7, 0);
+                    var overtopped = Sample(Texture2D.blackTexture, rect.yMax + 7, 0);
+                    for (int i = 0; i < surface.Length; i++) surface[i].r *= 3;
+                    roof.SetPixels(surface);
+                    roof.Apply();
+                    var high = Sample(Texture2D.blackTexture, rect.yMax + 5, 0);
+                    sea.SetTexture("_Receivers", Texture2D.blackTexture);
+                    var open = Sample(Texture2D.blackTexture, center.y + 1.45f, 0);
+                    var deep = Sample(Texture2D.blackTexture, rect.yMax + 7, 0);
+                    int foam = 0, diagonal = 0;
+                    for (int i = 0; i < impact.Length; i++)
+                    {
+                        int x = i % 192, y = i / 192;
+                        if (surface[i].a > 0 && (impact[i].g > .001f || high[i].g > .001f))
+                            throw new System.InvalidOperationException("水位未到时浪花穿过屋顶");
+                        // The outer probe reaches at most .94 world units (31 pixels).
+                        bool nearRoof = x >= 33 && x < 159 && y >= 9 && y < 119;
+                        if ((!nearRoof && Mathf.Abs(impact[i].g - open[i].g) > .001f) ||
+                            Mathf.Abs(overtopped[i].g - deep[i].g) > .001f ||
+                            Mathf.Abs(coveredRoof[i].r - deep[i].r) > .001f)
+                            throw new System.InvalidOperationException("浪花超出接触带或越顶后未消退");
+                        if (impact[i].g > open[i].g + .004f)
+                        {
+                            foam++;
+                            // Four axis-aligned probes cannot reach past the corners.
+                            if ((x < 64 || x >= 128) && (y < 40 || y >= 88)) diagonal++;
+                        }
+                    }
+                    if (diagonal < 12) throw new System.InvalidOperationException("屋顶斜角缺少接触白沫");
+                    // Compare the same flanks after initial impact and later rise.
+                    // Subtract open water so the travelling breaker doesn't count.
+                    (int extent, float core) Spread(Color[] wet, Color[] baseline)
+                    {
+                        int extent = 0;
+                        float core = 0;
+                        for (int y = 56; y < 72; y++)
+                        for (int offset = 1; offset <= 32; offset++)
+                        for (int side = 0; side < 2; side++)
+                        {
+                            int i = y*192 + (side == 0 ? 64-offset : 127+offset);
+                            float gain = wet[i].g - baseline[i].g;
+                            if (offset > 11 && gain > .004f) extent++;
+                            if (offset <= 4) core += Mathf.Max(0, gain);
+                        }
+                        return (extent, core);
+                    }
+                    var initial = Spread(early, Sample(Texture2D.blackTexture, center.y + .8f, 0));
+                    var spread = Spread(late, Sample(Texture2D.blackTexture, center.y + 2.6f, 0));
+                    if (spread.extent < initial.extent + 64 || spread.core >= initial.core * .9f)
+                        throw new System.InvalidOperationException($"接触白沫未向外铺开或内圈未变淡 initial={initial} spread={spread}");
+                    // At 32 px/unit the 224 px perimeter should gain at least two rows on average.
+                    if (foam < 224 * 2) throw new System.InvalidOperationException("水与屋顶接触处缺少白沫");
+                }
+                finally { Object.DestroyImmediate(roof); }
                 var flat = Sample(Texture2D.whiteTexture, center.y, 0);
+                var flatDark = Sample(Texture2D.blackTexture, center.y, 0);
+                // No elevated objects on this flat fixture. Dry pixels retain their full
+                // background, while every wet or foamy pixel must reject it entirely.
+                for (int i = 0; i < flat.Length; i++)
+                {
+                    float transmission = flat[i].g - flatDark[i].g;
+                    if (transmission > .002f && transmission < .998f)
+                        throw new System.InvalidOperationException("海水或白沫透出了水底");
+                }
                 int delayed = 0;
                 for (int i = 0; i < flat.Length; i++)
                     if (partial[i].g > flat[i].g + .12f) delayed++;
                 if (delayed < 10) throw new System.InvalidOperationException("物体高度没有延迟淹没");
+
+                // Compare the same deep water with and without skylight at identical midnight exposure.
+                sea.SetFloat("_FoamSpread", 0);
+                var compactNight = Sample(Texture2D.blackTexture, center.y, 0);
+                // Average three open-water strips 2.1, 3.9 and 5.7 units behind the
+                // mean front. No whitecaps, reflected objects or terrain in these bands.
+                var slope = Sample(Texture2D.blackTexture, center.y + 3.9f, 0);
+                float Luminance(int firstRow)
+                {
+                    float sum = 0;
+                    for (int i = firstRow * 192; i < (firstRow + 12) * 192; i++)
+                    {
+                        Color c = slope[i];
+                        sum += .213f*c.r + .715f*c.g + .072f*c.b;
+                    }
+                    return sum / (12 * 192);
+                }
+                float shoal = Luminance(116), middle = Luminance(58), offshore = Luminance(0);
+                if (shoal < 1.3f * middle || middle < 1.15f * offshore || offshore <= 0)
+                    throw new System.InvalidOperationException($"海面纵深色差不足 {shoal:F5}/{middle:F5}/{offshore:F5}");
+                var night = Sample(Texture2D.blackTexture, rect.yMax + 9, 0);
+                sea.SetFloat("_MoonWeight", 0);
+                var tintedDay = Sample(Texture2D.blackTexture, rect.yMax + 9, 0);
+                Color reflectedSky = Color.black, pigment = Color.black;
+                for (int i = 0; i < night.Length; i++)
+                {
+                    reflectedSky += night[i];
+                    pigment += tintedDay[i];
+                }
+                if (reflectedSky.g * pigment.b <= pigment.g * reflectedSky.b)
+                    throw new System.InvalidOperationException("夜间深水仍沿用白天水色的蓝绿比例");
 
                 int edges = 0;
                 foreach (var edge in renderer.shores)
                     if (edge.rise > 0 && renderer.DeckRise(edge.bounds.center) > 0) edges++;
                 if (edges == 0 || !renderer.TryFoot(gate, out float foot) || foot >= center.y)
                     throw new System.InvalidOperationException("缺少桥面高度或鸟居接地点");
+
+                // In neutral daylight even a glint has red <= .24, solid foam >= .38.
+                sea.SetVector("_ClearGain", Vector4.one);
+                sea.SetVector("_RainGain", Vector4.one);
+                var compact = Sample(Texture2D.blackTexture, center.y, 0);
+                sea.SetFloat("_FoamSpread", 1);
+                var daylight = Sample(Texture2D.blackTexture, center.y, 0);
+                int strands = 0;
+                int breaker = 0, secondary = 0, waterSamples = 0;
+                float tip = 0, tail = 0;
+                for (int x = 0; x < 192; x++)
+                {
+                    float crest = TownFlood.Crest(center.y, rect.xMin + (x + .5f) / 32, .5f);
+                    int row = Mathf.FloorToInt((crest - rect.yMin) * 32);
+                    // Sample the first quarter unit under the crest and the old fixed
+                    // band .8 to 1.25 units behind the mean front (32 px/unit).
+                    for (int j = 1; j <= 8; j++)
+                        if (daylight[(row-j)*192+x].r > .3f) breaker++;
+                    for (int y = 24; y < 38; y++)
+                        if (daylight[y*192+x].r > .3f) secondary++;
+                    for (int j = 20; j <= 40; j++)
+                    {
+                        int i = (row-j)*192+x;
+                        if (daylight[i].r > compact[i].r + .04f) strands++;
+                    }
+                    // Compare water colour only where neither sample contains foam.
+                    int near = (row-20)*192+x, far = (row-44)*192+x;
+                    if (compact[near].r > .3f || compact[far].r > .3f) continue;
+                    tip += compactNight[near].g;
+                    tail += compactNight[far].g;
+                    waterSamples++;
+                }
+                // The outer wash should brighten part of the water while leaving gaps.
+                if (strands < 192 * 21 * .15f || strands > 192 * 21 * .8f)
+                    throw new System.InvalidOperationException($"主浪后缘缺少网状泡沫或铺得过满 strands={strands}");
+                if (breaker < 192 * 8 * .7f || secondary > 192 * 14 * .05f)
+                    throw new System.InvalidOperationException($"主浪白沫过薄或后排成线 breaker={breaker} secondary={secondary}");
+                if (waterSamples < 96 || tip <= tail)
+                    throw new System.InvalidOperationException("浅水缺少相对深水的色差");
+
                 CheckSurfaceOrder();
                 int reflected = CheckBridge(renderer, water, target, read);
                 for (int pass = 0; pass < water.passCount; pass++) water.SetPass(pass);
                 if (peak <= 0 || ShaderUtil.ShaderHasError(sea.shader) || ShaderUtil.ShaderHasError(water.shader) ||
                     ShaderUtil.ShaderHasError(coverage.shader)) throw new System.InvalidOperationException("水面或高度场绘制失败");
                 Debug.Log($"[HeightWater] OK proxies={renderer.ProxyCount} sprites={renderer.tracked.Count} " +
-                    $"elevated={elevated} peak={peak} missing={missing} shallow={thin} dry={clear} " +
-                    $"bridge={edges} delayed={delayed} reflected={reflected}");
+                    $"elevated={elevated} peak={peak} missing={missing} wet={flooded} dry={clear} " +
+                    $"bridge={edges} delayed={delayed} reflected={reflected} " +
+                    $"gradient={shoal:F5}/{middle:F5}/{offshore:F5} " +
+                    $"breaker={breaker} secondary={secondary} strands={strands} tip={tip / waterSamples:F3} tail={tail / waterSamples:F3}");
             }
             finally
             {

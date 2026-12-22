@@ -14,6 +14,10 @@ namespace TidalResonance
     {
         private static readonly string[] PlayOrder = { "XiaoHe", "LLM", "SiYe" };
         private const float AdvanceScale = .5f;
+        private const float FollowBlendSeconds = 2.6f;
+        private const float FollowDistance = 2.46f;
+        // Linear and quadratic rise per unit behind the front. Keep the camera cue independent.
+        internal static readonly Vector4 WaterProfile = new Vector4(.055f, .043f, 0, 0);
         private enum Stage { Idle, Approach, Follow, Cover, Reveal }
         private Stage stage;
         private GameClock clock;
@@ -86,17 +90,22 @@ namespace TidalResonance
             flow = age = timer = 0;
             stage = Stage.Approach;
             sea = new Material(shader);
+            sea.SetVector("_WaterProfile", WaterProfile);
             lighting.Surge = sea;
             Draw();
         }
 
         private void Draw()
         {
+            // Let the breaker fan out as the camera follows it into town.
+            float spread = stage == Stage.Follow ? Mathf.SmoothStep(0, 1, timer / FollowBlendSeconds)
+                : stage == Stage.Cover ? 1 : 0;
+            sea.SetFloat("_FoamSpread", spread);
             sea.SetVector("_Surge", new Vector4(front, age, flow,
                 stage == Stage.Cover ? Mathf.SmoothStep(0, 1, timer / .65f) : 0));
         }
 
-        // Same swell as the shader. Only the shallow spray may cross the player early.
+        // Same swell as the shader. It settles to the mean front before the deep section.
         internal static float Crest(float front, float x, float t) => front
             + (.26f + .09f * Mathf.Sin(t * 2.3f)) * Mathf.Sin(1.34f*x + .24f*Mathf.Sin(t))
             + .12f*Mathf.Sin(3.17f*x - .43f*t) + .055f*Mathf.Sin(8.2f*x + .9f*t);
@@ -150,7 +159,8 @@ namespace TidalResonance
                 // Fast across distant terrain, readable as it enters the player's view.
                 float gap = p.y - front;
                 AdvanceFront(AdvanceScale * Mathf.Clamp(gap * 1.25f, 3.6f, 28f), dt);
-                if (Crest(front, p.x, age) >= p.y + .36f) Submerge(p);
+                // At this depth the local crest has already relaxed to the mean level.
+                if (front - p.y >= FollowDistance) Submerge(p);
             }
             else if (stage == Stage.Follow)
             {
@@ -166,7 +176,7 @@ namespace TidalResonance
                 float focusX = Mathf.Lerp(0, -19.5f, Mathf.SmoothStep(0, 1, (front - 13) / 26));
                 float focusY = Mathf.Min(front + .12f * size, farBank - size - 1);
                 CameraTarget.position = Vector3.Lerp(origin, new Vector3(focusX, focusY, 0),
-                    Mathf.SmoothStep(0, 1, timer / 2.6f));
+                    Mathf.SmoothStep(0, 1, timer / FollowBlendSeconds));
                 if (front > farBank + 2.5f && timer >= 3.1f)
                 {
                     stage = Stage.Cover;

@@ -169,13 +169,14 @@ namespace TidalResonance.VFX
                     if (ready) lighting.BindSurge(Surge);
                     else
                     {
+                        Surge.SetFloat("_MoonWeight", 0);
                         Surge.SetVector("_ClearGain", Vector4.one);
                         Surge.SetFloat("_WeatherDifference", 0);
                         Surge.SetTexture("_Receivers", Texture2D.blackTexture);
                         Surge.SetFloat("_HeightScale", 1);
                     }
                     Surge.SetVector("_Visible", new Vector4(bounds.x, bounds.y, bounds.width, bounds.height));
-                    // Refraction reads the already lit town. Only allocate during the event.
+                    // Mirror exposed surfaces from the lit town. Only allocate during the event.
                     var copy = desc;
                     copy.depthBufferBits = 0;
                     copy.msaaSamples = 1;
