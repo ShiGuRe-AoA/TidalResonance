@@ -10,6 +10,9 @@ namespace TidalResonance.VFX
         [SerializeField] private Shader lightShader;
         [SerializeField] private Shader fogShader;
         [SerializeField] private Sprite[] buildingSprites;
+#if UNITY_EDITOR
+        internal Sprite[] BuildingSprites => buildingSprites;
+#endif
 
         private LightPass pass;
         public override void Create() => pass = new LightPass(this);

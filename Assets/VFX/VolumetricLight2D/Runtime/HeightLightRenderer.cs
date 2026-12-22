@@ -192,6 +192,34 @@ namespace TidalResonance.VFX
             return LightStructure.IsDemoBuilding(spriteKey) ? LightShape.Roof : LightShape.Ignore;
         }
 
+#if UNITY_EDITOR
+        private bool ignoreRoofCache;
+        internal int RoofCacheHits { get; private set; }
+        internal IEnumerable<SpriteVolume> ScanUncachedRoofs()
+        {
+            ignoreRoofCache = true;
+            material = new Material(coverage.shader) { hideFlags = HideFlags.HideAndDontSave };
+            RefreshPointFixtures();
+            Scan();
+            var seen = new HashSet<SpriteVolume>();
+            foreach (var p in proxies)
+                if (p.volume.Shape == LightShape.Roof && seen.Add(p.volume)) yield return p.volume;
+        }
+#endif
+
+        private SpriteVolume CreateVolume(RoofSilhouette image, LightShape shape)
+        {
+            bool useCache = shape == LightShape.Roof;
+#if UNITY_EDITOR
+            useCache &= !ignoreRoofCache;
+#endif
+            var cached = useCache ? RoofCache.TryLoad(image, settings.thickness, settings.ridge) : null;
+#if UNITY_EDITOR
+            if (cached != null) RoofCacheHits++;
+#endif
+            return cached ?? new SpriteVolume(image, shape, settings.thickness, settings.ridge);
+        }
+
         private void Register(Renderer renderer, Dictionary<Object, SpriteVolume> previous)
         {
             if (coverage.Excluded(renderer) || !renderer.gameObject.activeInHierarchy) return;
@@ -244,7 +272,7 @@ namespace TidalResonance.VFX
                 Object source = sr && !transformed ? (Object)sr.sprite : renderer;
                 bool autoRoof = shape == LightShape.Roof;
                 if (!autoRoof || !previous.TryGetValue(source, out volume) || !SameImage(image, volume.Image))
-                    volume = new SpriteVolume(image, shape, settings.thickness, settings.ridge);
+                    volume = CreateVolume(image, shape);
                 if (autoRoof) roofs[source] = volume;
                 if (sr && !transformed) volumes[(sr.sprite, shape)] = volume;
             }
@@ -302,7 +330,7 @@ namespace TidalResonance.VFX
                     var image = rotated ? RoofSilhouette.Capture(null, b, material, sprite, cellMatrix: basis)
                                         : RoofSilhouette.Capture(null, bounds, material, sprite);
                     if (image == null) continue;
-                    volume = new SpriteVolume(image, shape, settings.thickness, settings.ridge);
+                    volume = CreateVolume(image, shape);
                     if (!rotated) volumes[(sprite, shape)] = volume;
                 }
                 if (shape == LightShape.Deck)
@@ -530,10 +558,11 @@ namespace TidalResonance.VFX
             preparing = volume;
             // Initialize the project colour lookup on the main thread.
             LightRamp.Luminance(default);
-            preparation = Task.Run(() => SurfacePixels(volume));
+            var bytes = RoofCache.LoadSurface(volume);
+            preparation = Task.Run(() => RoofCache.DecodeSurface(volume, bytes));
         }
 
-        private static (Color[] pixels, Color[] vectors) SurfacePixels(SpriteVolume volume)
+        internal static (Color[] pixels, Color[] vectors) SurfacePixels(SpriteVolume volume)
         {
             var image = volume.Image;
             var pixels = new Color[volume.Data.Length];
@@ -593,7 +622,8 @@ namespace TidalResonance.VFX
                 preparing = null;
                 preparation = null;
             }
-            var (pixels, vectors) = pending != null ? pending.GetAwaiter().GetResult() : SurfacePixels(volume);
+            var (pixels, vectors) = pending != null ? pending.GetAwaiter().GetResult() :
+                RoofCache.DecodeSurface(volume, RoofCache.LoadSurface(volume));
             var image = volume.Image;
             var data = DataTexture(image.W, image.H, TextureFormat.RGBAFloat);
             var normal = DataTexture(image.W, image.H);

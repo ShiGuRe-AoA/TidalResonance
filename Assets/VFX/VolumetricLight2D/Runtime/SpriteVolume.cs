@@ -26,6 +26,22 @@ namespace TidalResonance.VFX
         internal readonly int[] SurfaceIds;
         internal readonly RoofTrace.CasterLimit[] CasterLimits;
         private readonly float[] trunkRadii;
+        internal readonly string cacheKey;
+
+        internal SpriteVolume(RoofSilhouette image, string key, int root, Sample[] data, int[] contacts,
+            byte[] edges, bool[] transverse, RoofTrace.CasterLimit[] limits)
+        {
+            Image = image;
+            Shape = LightShape.Roof;
+            cacheKey = key;
+            Root = root;
+            Data = data;
+            ContactRows = contacts;
+            RoofEdges = edges;
+            Transverse = transverse;
+            CasterLimits = limits;
+            Measure();
+        }
 
         internal SpriteVolume(RoofSilhouette image, LightShape shape, float depth, float pitch, bool keepFaces = false)
         {
@@ -77,6 +93,11 @@ namespace TidalResonance.VFX
                     if (shape == LightShape.Rock) RockFaces();
                 }
             }
+            Measure();
+        }
+
+        private void Measure()
+        {
             foreach (var s in Data)
             {
                 Peak = Max(Peak, s.z);

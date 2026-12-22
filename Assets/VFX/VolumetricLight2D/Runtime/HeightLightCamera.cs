@@ -15,6 +15,9 @@ namespace TidalResonance.VFX
         [SerializeField] private HeightLightProfile lightingProfile;
         [Tooltip("留空时不生成局部雾。受控角色进入雾区后起雾。")]
         [SerializeField] private FogRegionProfile fogProfile;
+#if UNITY_EDITOR
+        internal HeightLightProfile LightingProfile => lightingProfile;
+#endif
 
         internal Material Surge { get; set; }
         internal HeightLightRenderer.SurgeZoom SurgeZoom { get; set; }
