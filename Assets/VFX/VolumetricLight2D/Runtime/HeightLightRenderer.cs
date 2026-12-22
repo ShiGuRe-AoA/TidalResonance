@@ -40,6 +40,7 @@ namespace TidalResonance.VFX
         public void Dispose()
         {
             ClearSurfaceMaps();
+            ClearShore();
             ClearField();
             ReleaseMovingField();
             VfxResources.Release(weatherMap);
@@ -208,7 +209,13 @@ namespace TidalResonance.VFX
                 if (autoRoof) roofs[source] = volume;
                 if (sr && !transformed) volumes[(sr.sprite, shape)] = volume;
             }
-            if (sr) tracked.Add(sr);
+            if (sr)
+            {
+                tracked.Add(sr);
+                shoreVolumes[sr] = volume;
+            }
+            else if (map && shape == LightShape.Roof)
+                shores.Add(new WaterEdge(renderer, b, volume, false));
             proxies.Add(new Proxy
             {
                 id = proxies.Count + 1, fixture = fixture, bounds = b, volume = volume, mirror = mirror, selected = selected,
@@ -258,6 +265,15 @@ namespace TidalResonance.VFX
                     volume = new SpriteVolume(image, shape, settings.thickness, settings.ridge);
                     if (!rotated) volumes[(sprite, shape)] = volume;
                 }
+                if (shape == LightShape.Deck)
+                {
+                    var deck = new WaterEdge(renderer, b, volume, !rotated && x.x < 0);
+                    decks.Add(deck);
+                    // Only the exposed south edge can reflect. Internal seams
+                    // would otherwise repeat the whole deck beneath each row.
+                    if (HeightShapeLibrary.Lookup(map.GetSprite(cell + Vector3Int.down), true) != LightShape.Deck)
+                        shores.Add(deck);
+                }
                 proxies.Add(new Proxy { id = proxies.Count + 1, bounds = b, volume = volume,
                     sprite = sprite, source = renderer, matrix = matrix, mirror = !rotated && x.x < 0 });
             }
@@ -279,6 +295,7 @@ namespace TidalResonance.VFX
         {
             long started = Clock.GetTimestamp();
             ClearSurfaceMaps();
+            ClearShore();
             ClearField();
             tracked.Clear();
             proxies.Clear();

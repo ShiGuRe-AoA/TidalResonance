@@ -22,6 +22,7 @@ namespace TidalResonance
         bool dirty;
         static readonly List<ShoreWater> active = new List<ShoreWater>();
         static Camera capture;
+        static VFX.HeightLightCamera lightCamera;
         static RenderTexture target;
 
         MaterialPropertyBlock previous, preview;
@@ -140,6 +141,7 @@ namespace TidalResonance
             Shader.SetGlobalFloat("_TidalReady", 0);
             if (capture) capture.enabled = false;
             if (!source || !source.orthographic || (Application.isPlaying && !source.isActiveAndEnabled)) return;
+            source.TryGetComponent(out lightCamera);
             var planes = GeometryUtility.CalculateFrustumPlanes(source);
             foreach (var water in active)
                 if (water.surface.enabled && GeometryUtility.TestPlanesAABB(planes, water.surface.bounds))
@@ -201,7 +203,8 @@ namespace TidalResonance
                 hidden.Add(item);
                 item.forceRenderingOff = true;
             }
-            foreach (var water in active) water.grid.Collect(cam, water.surface);
+            var geometry = lightCamera ? lightCamera.WaterGeometry : null;
+            foreach (var water in active) water.grid.Collect(cam, water.surface, geometry);
             foreach (var water in active) water.grid.HideSprites(hidden);
         }
 
@@ -253,6 +256,7 @@ namespace TidalResonance
             ReleaseTarget();
             if (capture) Dispose(capture.gameObject);
             capture = null;
+            lightCamera = null;
             target = null;
         }
     }

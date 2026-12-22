@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
+using TidalResonance.VFX;
 using UnityEngine.Tilemaps;
 using static TidalResonance.ShoreWater;
 
@@ -93,7 +94,8 @@ namespace TidalResonance
         struct Reflection
         {
             public SpriteRenderer sprite;
-            public float foot;
+            public HeightLightRenderer.WaterEdge edge;
+            public float foot, drop;
             public int layer, order, childOrder;
         }
 
@@ -101,14 +103,17 @@ namespace TidalResonance
         static int rootCount;
         static double nextScan;
         readonly List<Reflection> sprites = new List<Reflection>();
-        readonly List<SpriteRenderer> sources = new List<SpriteRenderer>();
+        readonly List<Renderer> sources = new List<Renderer>();
+        MaterialPropertyBlock tileProperties;
+        HeightLightRenderer geometry;
         RenderTexture projected;
         static readonly int HasSprites = Shader.PropertyToID("_HasSprites");
         static readonly int Projected = Shader.PropertyToID("_ProjectedSprites");
         static readonly int Projection = Shader.PropertyToID("_TidalProjection");
 
-        public void Collect(Camera camera, Renderer surface)
+        public void Collect(Camera camera, Renderer surface, HeightLightRenderer lighting)
         {
+            geometry = lighting;
             sprites.Clear();
             sources.Clear();
             Material material = surface.sharedMaterial;
@@ -126,8 +131,30 @@ namespace TidalResonance
             var rect = Shader.GetGlobalVector("_TidalRect");
             var view = Shader.GetGlobalVector("_TidalView");
             float drop = material.GetFloat("_WaterDrop");
+            float compression = material.GetFloat("_ReflectionScale");
             float margin = material.GetFloat("_Amplitude");
             Bounds water = surface.bounds;
+            if (geometry != null && material.FindPass("ReflectTile") >= 0)
+            {
+                foreach (var edge in geometry.shores)
+                {
+                    var source = edge.source;
+                    // Decks live on mixed terrain which is already excluded from
+                    // the bank capture. Respect exclusions on individual roofs.
+                    if (!source || !source.enabled || !source.gameObject.activeInHierarchy ||
+                        (source.forceRenderingOff && edge.rise == 0) ||
+                        (camera.cullingMask & (1 << source.gameObject.layer)) == 0) continue;
+                    if (edge.rise == 0) sources.Add(source);
+                    var b = edge.bounds;
+                    float offset = drop + edge.rise;
+                    float y = edge.foot - 2 * offset - (b.center.y - edge.foot) * compression;
+                    if (Mathf.Abs(b.center.x - view.x) > view.z * .5f + b.extents.x + margin ||
+                        Mathf.Abs(y - view.y) > view.w * .5f + b.extents.y + margin ||
+                        !OverlapsWater(b, y, margin)) continue;
+                    sprites.Add(new Reflection { edge = edge, foot = edge.foot, drop = offset,
+                        layer = SortingLayer.GetLayerValueFromID(source.sortingLayerID), order = source.sortingOrder });
+                }
+            }
             foreach (var sprite in candidates)
             {
                 if (!sprite || !sprite.enabled || sprite.forceRenderingOff || !sprite.gameObject.activeInHierarchy ||
@@ -140,6 +167,8 @@ namespace TidalResonance
                 // Even a fully occluded sprite must stay out of the terrain capture,
                 // otherwise the bank shader would create a second, sliding image.
                 sources.Add(sprite);
+                // Also hide decals from the background capture to prevent a second mirror.
+                if (sprite.name.Contains("Shadow")) continue;
                 if (Mathf.Abs(b.center.x - water.center.x) > water.extents.x + b.extents.x + margin) continue;
                 // The character root is stable even when animation changes the bounds.
                 // Trees use a low trunk pivot, centred sprites use their lower edge.
@@ -147,17 +176,20 @@ namespace TidalResonance
                 float foot = b.min.y;
                 if (group && group.isActiveAndEnabled && group.TryGetComponent<Rigidbody2D>(out _))
                     foot = group.transform.position.y;
+                else if (geometry != null && geometry.TryFoot(sprite, out float baseY))
+                    foot = baseY;
                 else if (sprite.sprite.pivot.y <= sprite.sprite.rect.height * .25f && !sprite.flipY)
                     foot = sprite.transform.position.y;
                 // Orthographic projection preserves lengths. A ground point and its
                 // reflection are twice the projected ground-to-water drop apart.
-                float reflectedY = 2 * (foot - drop) - b.center.y;
+                float fall = drop + (geometry?.DeckRise(new Vector2(b.center.x, foot)) ?? 0);
+                float reflectedY = foot - 2 * fall - (b.center.y - foot) * compression;
                 if (Mathf.Abs(reflectedY - view.y) > view.w * .5f + b.extents.y + margin ||
                     Mathf.Abs(reflectedY - water.center.y) > water.extents.y + b.extents.y + margin ||
                     !OverlapsWater(b, reflectedY, margin)) continue;
                 sprites.Add(new Reflection
                 {
-                    sprite = sprite, foot = foot,
+                    sprite = sprite, foot = foot, drop = fall,
                     layer = SortingLayer.GetLayerValueFromID(group ? group.sortingLayerID : sprite.sortingLayerID),
                     order = group ? group.sortingOrder : sprite.sortingOrder,
                     childOrder = sprite.sortingOrder
@@ -208,13 +240,15 @@ namespace TidalResonance
             {
                 cmd.SetRenderTarget(projected);
                 cmd.ClearRenderTarget(false, true, Color.clear);
-                float drop = material.GetFloat("_WaterDrop"), reach = material.GetFloat("_Reach");
+                float reach = material.GetFloat("_Reach");
+                int tilePass = material.FindPass("ReflectTile");
                 int pass = material.FindPass("ReflectSprite");
                 sprites.Sort(Compare);
                 foreach (var item in sprites)
                 {
-                    cmd.SetGlobalVector(Projection, new Vector4(item.foot, drop, reach, 0));
-                    cmd.DrawRenderer(item.sprite, material, 0, pass);
+                    cmd.SetGlobalVector(Projection, new Vector4(item.foot, item.drop, reach, 0));
+                    if (item.sprite) cmd.DrawRenderer(item.sprite, material, 0, pass);
+                    else if (item.edge.source) DrawTile(cmd, material, tilePass, geometry, item.edge);
                 }
                 Graphics.ExecuteCommandBuffer(cmd);
                 if (preview != null) preview.SetTexture(Projected, projected);
@@ -227,9 +261,22 @@ namespace TidalResonance
             }
         }
 
+        internal void DrawTile(CommandBuffer cmd, Material material, int pass,
+            HeightLightRenderer lighting, HeightLightRenderer.WaterEdge edge)
+        {
+            var b = edge.bounds;
+            tileProperties ??= new MaterialPropertyBlock();
+            tileProperties.SetTexture("_ShoreArt", lighting.ShoreArt(edge.volume.Image));
+            tileProperties.SetVector("_ShoreBounds", new Vector4(edge.mirror ? b.max.x : b.min.x,
+                b.max.y, edge.mirror ? -b.size.x : b.size.x, b.size.y));
+            cmd.DrawProcedural(Matrix4x4.identity, material, pass, MeshTopology.Triangles, 6, 1, tileProperties);
+        }
+
         public void Release()
         {
             candidates = null;
+            geometry = null;
+            tileProperties = null;
             sources.Clear();
             sprites.Clear();
             Dispose(rows);

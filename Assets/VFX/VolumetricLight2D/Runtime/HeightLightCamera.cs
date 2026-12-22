@@ -17,6 +17,7 @@ namespace TidalResonance.VFX
         [SerializeField] private FogRegionProfile fogProfile;
 
         internal Material Surge { get; set; }
+        internal HeightLightRenderer WaterGeometry => isActiveAndEnabled && !reload ? lighting : null;
         private HeightLightRenderer lighting;
         private MapCoverage coverage;
         private FogWorld fog;
