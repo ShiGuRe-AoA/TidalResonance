@@ -365,7 +365,7 @@ namespace TidalResonance.VFX
 
         // World Y increases north, source rows increase south. Keep the
         // projected surface and ground field on their own sampling grids.
-        private void Rasterize(Proxy obj, Rect region, int nx, int ny, float gain)
+        private static void Rasterize(Proxy obj, Rect region, int nx, int ny, float gain, Color[] field, Vector2[] casterIds)
         {
             var volume = obj.volume;
             var a = volume.Image;
@@ -496,7 +496,7 @@ namespace TidalResonance.VFX
             return Mathf.Max(dx, dy);
         }
 
-        private void PrepareNearbyRoof(Rect visible)
+        private void PrepareNearbySurface(Rect visible)
         {
 #if !UNITY_WEBGL || UNITY_EDITOR
             if (preparation != null)
@@ -504,14 +504,16 @@ namespace TidalResonance.VFX
                 if (!preparation.IsCompleted) return;
                 SurfaceMap(preparing);
             }
-            // One pending roof per camera. Upload on the render thread, even
-            // if a teleport makes the pending roof visible before completion.
+            // During the zoom, dense tree crowns can cost as much as a roof.
+            // Prepare one surface at a time, nearest first. Upload on the main thread.
             SpriteVolume closest = null;
-            float distance = visible.height * .5f;
+            float distance = Mathf.Max(visible.height * .5f, surgeZoom.far * 2);
             foreach (var obj in proxies)
             {
                 var volume = obj.volume;
-                if (obj.moving || volume.Shape != LightShape.Roof || surfaceMaps.ContainsKey(volume)) continue;
+                if (obj.moving || (volume.Shape != LightShape.Roof &&
+                    !(surgeZoom.far > 0 && volume.Shape == LightShape.Tree))) continue;
+                if (surfaceMaps.ContainsKey(volume)) continue;
                 float gap = ViewGap(visible, obj.bounds);
                 if (gap < 0 || gap >= distance) continue;
                 closest = volume;
@@ -604,7 +606,7 @@ namespace TidalResonance.VFX
 
         internal void DrawSurfaces(Rect visible, int rw, int rh)
         {
-            PrepareNearbyRoof(visible);
+            PrepareNearbySurface(visible);
             var format = proxies.Count <= 2048 ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.ARGBFloat;
             if (!surfaces || surfaces.width != rw || surfaces.height != rh || surfaces.format != format ||
                 !surfaces.IsCreated() || !normals || !normals.IsCreated())
@@ -712,6 +714,8 @@ namespace TidalResonance.VFX
                 lastBounds = visible;
                 dirty = rebake = false;
             }
+            else if (surgeZoom.far > 0) PrepareNearbySurface(visible);
+            if (surgeZoom.far > 0 || stagedSpan > 0) WarmSurge(visible);
             material.SetTexture("_Receivers", surfaces);
             material.SetTexture("_Owners", owners);
             material.SetTexture("_Normals", normals);

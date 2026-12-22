@@ -17,6 +17,7 @@ namespace TidalResonance.VFX
         [SerializeField] private FogRegionProfile fogProfile;
 
         internal Material Surge { get; set; }
+        internal HeightLightRenderer.SurgeZoom SurgeZoom { get; set; }
         internal HeightLightRenderer WaterGeometry => isActiveAndEnabled && !reload ? lighting : null;
         private static readonly int FloodSource = Shader.PropertyToID("_FloodSource");
         private HeightLightRenderer lighting;
@@ -154,6 +155,7 @@ namespace TidalResonance.VFX
             }
             using (AdvanceMarker.Auto()) Advance();
             var bounds = HeightLightRenderer.VisibleBounds(camera);
+            lighting.surgeZoom = Surge ? SurgeZoom : default;
             bool ready = lighting.Render(bounds, desc.width, desc.height);
             // RenderOverlay reads the fog density first. Record the visible fog before the light blend.
             using (CompositeMarker.Auto())

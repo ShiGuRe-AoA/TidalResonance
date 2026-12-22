@@ -36,6 +36,7 @@ namespace TidalResonance.VFX
         // its old static cells including the halo so it cannot reappear on return.
         private void Promote(Rect old)
         {
+            if (stagedSpan > 0) DropStaging();
             expired.Clear();
             foreach (var key in tiles.Keys)
                 if (old.Overlaps(new Rect(key.x * tileSpan, key.y * tileSpan, tileSpan, tileSpan)))
@@ -167,7 +168,7 @@ namespace TidalResonance.VFX
                 var area = new Rect(key.x * tileSpan, key.y * tileSpan, tileSpan, tileSpan);
                 foreach (var obj in proxies)
                     if (obj.moving && area.Overlaps(Footprint(obj)))
-                        Rasterize(obj, area, TileSize, TileSize, Gain(obj));
+                        Rasterize(obj, area, TileSize, TileSize, Gain(obj), field, casterIds);
 
                 long start = Clock.GetTimestamp();
                 heightPatch.SetPixels(field);

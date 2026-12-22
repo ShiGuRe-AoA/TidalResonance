@@ -297,6 +297,7 @@ namespace TidalResonance.Editor
                 if (waterSamples < 96 || tip <= tail)
                     throw new System.InvalidOperationException("浅水缺少相对深水的色差");
 
+                CheckSurgeZoom();
                 CheckSurfaceOrder();
                 int reflected = CheckBridge(renderer, water, target, read);
                 for (int pass = 0; pass < water.passCount; pass++) water.SetPass(pass);
@@ -316,6 +317,25 @@ namespace TidalResonance.Editor
                 Object.DestroyImmediate(water);
                 Object.DestroyImmediate(read);
                 ShaderUtil.allowAsyncCompilation = async;
+            }
+        }
+
+        private static void CheckSurgeZoom()
+        {
+            const float start = 1.71f, aspect = 16f / 9;
+            foreach (float end in new[] { 8.6f, 10.2f / aspect })
+            {
+                var approach = new HeightLightRenderer.SurgeZoom(start, end, aspect, false);
+                var follow = new HeightLightRenderer.SurgeZoom(start, end, aspect, true);
+                if (approach.Size(start, out float middle) != start || middle <= start || middle >= end)
+                    throw new System.InvalidOperationException("海浪到达前的预热档位错误");
+                for (int i = 1; i <= 114; i++)
+                {
+                    float size = Mathf.SmoothStep(start, end, i / 114f);
+                    float active = follow.Size(size, out float next);
+                    if (active != (size <= middle ? middle : end) || next != (size <= middle ? end : 0))
+                        throw new System.InvalidOperationException($"海啸缩放出现额外档位 frame={i}");
+                }
             }
         }
 

@@ -30,7 +30,147 @@ namespace TidalResonance.VFX
         internal int builtTiles;
         internal RenderTexture heights, owners;
 
+        internal readonly struct SurgeZoom
+        {
+            internal readonly float middle, far, aspect;
+            internal readonly bool following;
+            internal SurgeZoom(float start, float target, float aspect, bool following)
+            {
+                middle = Mathf.Sqrt(start * target);
+                far = target;
+                this.aspect = aspect;
+                this.following = following;
+            }
+
+            internal float Size(float size, out float nextSize)
+            {
+                nextSize = 0;
+                if (far <= 0) return size;
+                if (!following)
+                {
+                    nextSize = middle;
+                    return size;
+                }
+                if (size <= middle)
+                {
+                    nextSize = far;
+                    return middle;
+                }
+                return Mathf.Max(size, far);
+            }
+        }
+
+        internal SurgeZoom surgeZoom;
+        private readonly Dictionary<Vector2Int, FieldTile> staged = new Dictionary<Vector2Int, FieldTile>();
+        private float stagedSpan;
+        private RectInt warmArea;
+        private int warmIndex;
+        private static readonly ProfilerMarker WarmMarker = new ProfilerMarker("HeightLight.WarmSurge");
+
+        // Each worker owns its scratch buffers. Only the main thread publishes textures.
+        private sealed class TileJob
+        {
+            internal readonly Color[] heights = new Color[TileSize * TileSize];
+            internal readonly Vector2[] ids = new Vector2[TileSize * TileSize];
+            internal Vector2Int key;
+            internal System.Threading.Tasks.Task<bool> work;
+        }
+
+        private TileJob[] jobs;
+        private Proxy[] staticCasters;
+
+        private void DropStaging()
+        {
+            foreach (var tile in staged.Values) tile?.Release();
+            staged.Clear();
+            stagedSpan = 0;
+            warmArea = default;
+            warmIndex = 0;
+            // In-flight jobs finish privately. No result is published after invalidation.
+            jobs = null;
+            staticCasters = null;
+        }
+
+        private static RectInt TileBounds(Rect bounds, float step)
+        {
+            float size = step * TileSize;
+            return new RectInt(Mathf.FloorToInt((bounds.xMin - step) / size),
+                Mathf.FloorToInt((bounds.yMin - step) / size),
+                Mathf.CeilToInt((bounds.width + 2 * step) / size) + 1,
+                Mathf.CeilToInt((bounds.height + 2 * step) / size) + 1);
+        }
+
+        private void WarmSurge(Rect visible)
+        {
+#if !UNITY_WEBGL || UNITY_EDITOR
+            surgeZoom.Size(visible.height * .5f, out float nextSize);
+            if (nextSize <= 0)
+            {
+                if (stagedSpan > 0) DropStaging();
+                return;
+            }
+            using var marker = WarmMarker.Auto();
+            long start = Clock.GetTimestamp();
+            float aspect = surgeZoom.aspect;
+            Vector2 half = new Vector2(aspect, 1) * nextSize;
+            // Centre the next grid slightly north of the camera, along the flood route.
+            Vector2 center = visible.center + Vector2.up * (nextSize * .32f);
+            Rect future = new Rect(center - half, 2 * half);
+            float span = 2 * nextSize * Mathf.Max(1, aspect);
+            float step = FieldStep(span, future, settings.quality);
+            float size = step * TileSize;
+            if (size == tileSpan) return;
+            if (size != stagedSpan || !warmArea.Contains(Vector2Int.FloorToInt(future.min / size)) ||
+                !warmArea.Contains(Vector2Int.FloorToInt(future.max / size)))
+            {
+                DropStaging();
+                stagedSpan = size;
+                float savedCeiling = ceiling;
+                Rect needed = LightBounds(future, out _);
+                ceiling = savedCeiling;
+                needed.min -= Vector2.one * size;
+                needed.max += Vector2.one * size;
+                warmArea = TileBounds(needed, step);
+                staticCasters = proxies.ToArray();
+                jobs = new TileJob[4];
+                for (int n = 0; n < jobs.Length; n++) jobs[n] = new TileJob();
+            }
+
+            // Budget main-thread texture uploads. Never block the active view on a job.
+            for (int i = 0; i < jobs.Length; i++)
+            {
+                var job = jobs[i];
+                if (job.work != null)
+                {
+                    if (!job.work.IsCompleted) continue;
+                    if (job.work.IsFaulted) Debug.LogException(job.work.Exception);
+                    else staged.Add(job.key, job.work.Result ? UploadTile(job.heights, job.ids) : null);
+                    job.work = null;
+                }
+                if (warmIndex < warmArea.width * warmArea.height)
+                {
+                    job.key = new Vector2Int(warmArea.x + warmIndex % warmArea.width,
+                        warmArea.y + warmIndex / warmArea.width);
+                    warmIndex++;
+                    var worker = job;
+                    var area = new Rect(job.key.x * size, job.key.y * size, size, size);
+                    var casters = staticCasters;
+                    float scale = settings.heightScale, selected = selectionScale;
+                    job.work = System.Threading.Tasks.Task.Run(() =>
+                        RasterizeTile(casters, area, scale, selected, worker.heights, worker.ids));
+                }
+                if (Elapsed(start) >= 1.5) break;
+            }
+#endif
+        }
+
         private void ClearField()
+        {
+            DropStaging();
+            ClearActive();
+        }
+
+        private void ClearActive()
         {
             foreach (var tile in tiles.Values) tile?.Release();
             tiles.Clear();
@@ -65,31 +205,44 @@ namespace TidalResonance.VFX
         {
             using var sampleScope = TileMarker.Auto();
             var area = new Rect(key.x * tileSpan, key.y * tileSpan, tileSpan, tileSpan);
+            if (!RasterizeTile(proxies, area, settings.heightScale, selectionScale, field, casterIds)) return null;
+            builtTiles++;
+            long start = Clock.GetTimestamp();
+            var tile = UploadTile(field, casterIds);
+            uploadMs += Elapsed(start);
+            return tile;
+        }
+
+        private static bool RasterizeTile(IReadOnlyList<Proxy> casters, Rect area, float scale, float selected,
+            Color[] pixels, Vector2[] ids)
+        {
             bool empty = true;
-            foreach (var obj in proxies)
+            for (int i = 0; i < casters.Count; i++)
             {
+                var obj = casters[i];
                 if (obj.moving || !area.Overlaps(Footprint(obj))) continue;
                 if (empty)
                 {
-                    System.Array.Clear(field, 0, field.Length);
-                    System.Array.Clear(casterIds, 0, casterIds.Length);
+                    System.Array.Clear(pixels, 0, pixels.Length);
+                    System.Array.Clear(ids, 0, ids.Length);
                     empty = false;
                 }
-                Rasterize(obj, area, TileSize, TileSize, Gain(obj));
+                Rasterize(obj, area, TileSize, TileSize, scale * (obj.selected ? selected : 1), pixels, ids);
             }
-            if (empty) return null;
-            builtTiles++;
-            long start = Clock.GetTimestamp();
+            return !empty;
+        }
+
+        private static FieldTile UploadTile(Color[] pixels, Vector2[] ids)
+        {
             var tile = new FieldTile
             {
                 height = DataTexture(TileSize, TileSize),
                 owner = DataTexture(TileSize, TileSize, TextureFormat.RGFloat)
             };
-            tile.height.SetPixels(field);
+            tile.height.SetPixels(pixels);
             tile.height.Apply(false, true);
-            tile.owner.SetPixelData(casterIds, 0);
+            tile.owner.SetPixelData(ids, 0);
             tile.owner.Apply(false, true);
-            uploadMs += Elapsed(start);
             return tile;
         }
 
@@ -193,22 +346,31 @@ namespace TidalResonance.VFX
             Rect needed = LightBounds(visible, out float southMargin);
             float previousStep = visible.size == lastBounds.size && cachedQuality == settings.quality
                 ? tileSpan / TileSize : 0;
-            float step = FieldStep(Mathf.Max(visible.width, visible.height), needed, settings.quality, previousStep);
+            float span = Mathf.Max(visible.width, visible.height);
+            if (surgeZoom.following)
+                span = surgeZoom.Size(visible.height * .5f, out _) * 2 * Mathf.Max(1, surgeZoom.aspect);
+            float step = FieldStep(span, needed, settings.quality, previousStep);
             float size = step * TileSize;
             int southRows = Mathf.Min(6, 1 + Mathf.CeilToInt(southMargin / size));
-            if (tileSpan != size || cachedHeight != settings.heightScale || cachedSelection != selectionScale)
+            bool invalid = cachedHeight != settings.heightScale || cachedSelection != selectionScale ||
+                cachedQuality != settings.quality;
+            if (invalid) DropStaging();
+            if (tileSpan != size || invalid)
             {
-                ClearField();
+                ClearActive();
+                if (size == stagedSpan)
+                {
+                    foreach (var pair in staged) tiles.Add(pair.Key, pair.Value);
+                    staged.Clear();
+                    DropStaging();
+                }
                 tileSpan = size;
                 cachedQuality = settings.quality;
                 cachedHeight = settings.heightScale;
                 cachedSelection = selectionScale;
             }
             // Extra border keeps edge clamping outside the last shadow sample.
-            var next = new RectInt(Mathf.FloorToInt((needed.xMin - step) / size),
-                Mathf.FloorToInt((needed.yMin - step) / size),
-                Mathf.CeilToInt((needed.width + 2 * step) / size) + 1,
-                Mathf.CeilToInt((needed.height + 2 * step) / size) + 1);
+            var next = TileBounds(needed, step);
             extent = new Rect(next.x * size, next.y * size, next.width * size, next.height * size);
             viewport = new Vector4((visible.x - extent.x) / extent.width, (visible.y - extent.y) / extent.height,
                 visible.width / extent.width, visible.height / extent.height);
@@ -236,9 +398,11 @@ namespace TidalResonance.VFX
             }
 
             // Keep the reverse-travel halo and any rows prefetched for nearby roofs.
+            int halo = surgeZoom.following ? 6 : 1;
             expired.Clear();
             foreach (var key in tiles.Keys)
-                if (key.x < next.xMin - 1 || key.x > next.xMax || key.y < next.yMin - southRows || key.y > next.yMax)
+                if (key.x < next.xMin - halo || key.x >= next.xMax + halo ||
+                    key.y < next.yMin - Mathf.Max(southRows, halo) || key.y >= next.yMax + halo)
                     expired.Add(key);
             foreach (var key in expired)
             {

@@ -22,12 +22,13 @@ namespace TidalResonance
         private Stage stage;
         private GameClock clock;
         private CinemachineVirtualCamera rig;
+        private Camera townCamera;
         private Material sea;
         private VFX.HeightLightCamera lighting;
         private Image curtain;
         private IDisposable input;
         private PhoneManager phone;
-        private float flow, front, age, timer, farBank, startSize, endSize;
+        private float flow, front, age, timer, farBank, startSize, endSize, zoomLimit;
         private Vector3 origin;
         private bool restarting;
         internal Transform CameraTarget { get; private set; }
@@ -65,8 +66,8 @@ namespace TidalResonance
             if (record.Id != "World.Tsunami" || record.Result != WorldResult.Executed || stage != Stage.Idle) return;
             var player = PlayerCharacterCore.ActivePlayer;
             if (!player) return;
-            var camera = Camera.main;
-            if (!camera || !camera.TryGetComponent(out lighting) || !lighting.isActiveAndEnabled)
+            townCamera = Camera.main;
+            if (!townCamera || !townCamera.TryGetComponent(out lighting) || !lighting.isActiveAndEnabled)
             {
                 Debug.LogError("The town camera needs HeightLightCamera for the tide.", this);
                 return;
@@ -87,6 +88,7 @@ namespace TidalResonance
             farBank = Mathf.Max(farBank, player.Position.y + 1);
             startSize = rig.m_Lens.OrthographicSize;
             endSize = Mathf.Max(startSize, 8.6f);
+            zoomLimit = ZoomLimit(player.Position.y);
             flow = age = timer = 0;
             stage = Stage.Approach;
             sea = new Material(shader);
@@ -101,6 +103,8 @@ namespace TidalResonance
             float spread = stage == Stage.Follow ? Mathf.SmoothStep(0, 1, timer / FollowBlendSeconds)
                 : stage == Stage.Cover ? 1 : 0;
             sea.SetFloat("_FoamSpread", spread);
+            lighting.SurgeZoom = new VFX.HeightLightRenderer.SurgeZoom(startSize, zoomLimit,
+                townCamera.aspect, stage != Stage.Approach);
             sea.SetVector("_Surge", new Vector4(front, age, flow,
                 stage == Stage.Cover ? Mathf.SmoothStep(0, 1, timer / .65f) : 0));
         }
@@ -118,6 +122,10 @@ namespace TidalResonance
             flow += .18f * travel + .32f * dt;
             Draw();
         }
+
+        // The northern route never opens to the full town width.
+        private float ZoomLimit(float y) => y + FollowDistance >= 39 ? ShrineSize() : endSize;
+        private float ShrineSize() => Mathf.Clamp(10.2f / townCamera.aspect, startSize, endSize);
 
         private void Submerge(Vector2 position)
         {
@@ -156,6 +164,7 @@ namespace TidalResonance
             {
                 var player = PlayerCharacterCore.ActivePlayer;
                 Vector2 p = player ? player.Position : (Vector2)rig.transform.position;
+                zoomLimit = ZoomLimit(p.y);
                 // Fast across distant terrain, readable as it enters the player's view.
                 float gap = p.y - front;
                 AdvanceFront(AdvanceScale * Mathf.Clamp(gap * 1.25f, 3.6f, 28f), dt);
@@ -170,8 +179,7 @@ namespace TidalResonance
                 // The painted north bank narrows around the shrine. Frame its grounds
                 // without exposing the empty corners beyond the tilemap.
                 float north = Mathf.SmoothStep(0, 1, (front - 29) / 10);
-                float shrineSize = Mathf.Clamp(10.2f / lighting.GetComponent<Camera>().aspect, startSize, endSize);
-                float size = Mathf.Lerp(startSize, Mathf.Lerp(endSize, shrineSize, north), zoom);
+                float size = Mathf.Lerp(startSize, Mathf.Lerp(endSize, ShrineSize(), north), zoom);
                 rig.m_Lens.OrthographicSize = size;
                 float focusX = Mathf.Lerp(0, -19.5f, Mathf.SmoothStep(0, 1, (front - 13) / 26));
                 float focusY = Mathf.Min(front + .12f * size, farBank - size - 1);
@@ -234,7 +242,11 @@ namespace TidalResonance
                     rig.PreviousStateIsValid = false;
                 }
             }
-            if (lighting && lighting.Surge == sea) lighting.Surge = null;
+            if (lighting && lighting.Surge == sea)
+            {
+                lighting.Surge = null;
+                lighting.SurgeZoom = default;
+            }
             if (sea) { Destroy(sea); sea = null; }
         }
 
