@@ -106,6 +106,7 @@ namespace TidalResonance.VFX
                 obj.moving = true;
                 obj.matrix = matrix;
                 obj.bounds = sr.bounds;
+                obj.order = new SurfaceOrder(sr, obj.bounds);
                 obj.mirror = mirror;
                 if (obj.bounds.size.x < .0001f || obj.bounds.size.y < .0001f) { dirty = true; return; }
                 proxies[i] = obj;

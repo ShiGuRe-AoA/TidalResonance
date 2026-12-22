@@ -78,6 +78,7 @@ namespace TidalResonance.Editor
                     if (edge.rise > 0 && renderer.DeckRise(edge.bounds.center) > 0) edges++;
                 if (edges == 0 || !renderer.TryFoot(gate, out float foot) || foot >= center.y)
                     throw new System.InvalidOperationException("缺少桥面高度或鸟居接地点");
+                CheckSurfaceOrder();
                 int reflected = CheckBridge(renderer, water, target, read);
                 for (int pass = 0; pass < water.passCount; pass++) water.SetPass(pass);
                 if (peak <= 0 || ShaderUtil.ShaderHasError(sea.shader) || ShaderUtil.ShaderHasError(water.shader) ||
@@ -94,6 +95,32 @@ namespace TidalResonance.Editor
                 Object.DestroyImmediate(water);
                 Object.DestroyImmediate(read);
                 ShaderUtil.allowAsyncCompilation = async;
+            }
+        }
+
+        private static void CheckSurfaceOrder()
+        {
+            // A padded wall extends below the actor's feet, while its sorting root is behind them.
+            var wall = EditorUtility.CreateGameObjectWithHideFlags("Wall", HideFlags.HideAndDontSave,
+                typeof(SortingGroup), typeof(SpriteRenderer));
+            var actor = EditorUtility.CreateGameObjectWithHideFlags("Actor", HideFlags.HideAndDontSave,
+                typeof(SortingGroup), typeof(SpriteRenderer));
+            try
+            {
+                var building = new HeightLightRenderer.SurfaceOrder(wall.GetComponent<SpriteRenderer>(),
+                    new Bounds(Vector3.zero, Vector3.one * 2));
+                var visual = actor.GetComponent<SpriteRenderer>();
+                actor.transform.position = Vector3.down * .1f;
+                var front = new HeightLightRenderer.SurfaceOrder(visual, new Bounds(Vector3.up * .1f, Vector3.one * .4f));
+                actor.transform.position = Vector3.up * .1f;
+                var back = new HeightLightRenderer.SurfaceOrder(visual, new Bounds(Vector3.up * .3f, Vector3.one * .4f));
+                if (front.CompareTo(building) <= 0 || back.CompareTo(building) >= 0)
+                    throw new System.InvalidOperationException("角色和墙面的高度场遮挡顺序与排序组不符");
+            }
+            finally
+            {
+                Object.DestroyImmediate(actor);
+                Object.DestroyImmediate(wall);
             }
         }
 

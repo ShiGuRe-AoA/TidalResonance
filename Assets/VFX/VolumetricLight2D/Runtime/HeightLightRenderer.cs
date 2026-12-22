@@ -57,6 +57,7 @@ namespace TidalResonance.VFX
         private struct Proxy
         {
             public int id;
+            public SurfaceOrder order;
             public Bounds bounds;
             public SpriteVolume volume;
             public bool selected, mirror, moving, transformed, flipX, fixture;
@@ -65,6 +66,43 @@ namespace TidalResonance.VFX
             public Matrix4x4 matrix;
             public float lift;
             public Transform ground;
+        }
+
+        // Renderer2D sorts along world Y. A sorting group uses its root position
+        // even when a wall tile or an animation frame extends below that origin.
+        internal readonly struct SurfaceOrder : System.IComparable<SurfaceOrder>
+        {
+            private readonly int layer, order, childLayer, childOrder;
+            private readonly float y, childY;
+
+            internal SurfaceOrder(Renderer source, Bounds bounds)
+            {
+                var group = source.GetComponentInParent<SortingGroup>();
+                while (group && !group.sortAtRoot && group.transform.parent)
+                {
+                    var parent = group.transform.parent.GetComponentInParent<SortingGroup>();
+                    if (!parent) break;
+                    group = parent;
+                }
+                bool grouped = group && group.isActiveAndEnabled;
+                childLayer = SortingLayer.GetLayerValueFromID(source.sortingLayerID);
+                childOrder = source.sortingOrder;
+                childY = source is SpriteRenderer sr && sr.spriteSortPoint == SpriteSortPoint.Pivot
+                    ? source.transform.position.y : bounds.center.y;
+                layer = grouped ? SortingLayer.GetLayerValueFromID(group.sortingLayerID) : childLayer;
+                order = grouped ? group.sortingOrder : childOrder;
+                y = grouped ? group.transform.position.y : childY;
+            }
+
+            public int CompareTo(SurfaceOrder other)
+            {
+                if (layer != other.layer) return layer.CompareTo(other.layer);
+                if (order != other.order) return order.CompareTo(other.order);
+                if (y != other.y) return other.y.CompareTo(y);
+                if (childLayer != other.childLayer) return childLayer.CompareTo(other.childLayer);
+                if (childOrder != other.childOrder) return childOrder.CompareTo(other.childOrder);
+                return other.childY.CompareTo(childY);
+            }
         }
 
         private readonly List<Proxy> proxies = new List<Proxy>();
@@ -219,6 +257,7 @@ namespace TidalResonance.VFX
             proxies.Add(new Proxy
             {
                 id = proxies.Count + 1, fixture = fixture, bounds = b, volume = volume, mirror = mirror, selected = selected,
+                order = new SurfaceOrder(renderer, b),
                 source = renderer, sprite = sr ? sr.sprite : null, matrix = renderer.localToWorldMatrix,
                 transformed = transformed, flipX = sr && sr.flipX, ground = ground,
                 lift = ground ? Mathf.Max(0, volume.GroundY(b) - ground.position.y) : selected ? selectionLift : 0,
@@ -275,6 +314,7 @@ namespace TidalResonance.VFX
                         shores.Add(deck);
                 }
                 proxies.Add(new Proxy { id = proxies.Count + 1, bounds = b, volume = volume,
+                    order = new SurfaceOrder(renderer, b),
                     sprite = sprite, source = renderer, matrix = matrix, mirror = !rotated && x.x < 0 });
             }
         }
@@ -314,7 +354,11 @@ namespace TidalResonance.VFX
 
         private void SortProxies()
         {
-            proxies.Sort((a, b) => b.bounds.min.y.CompareTo(a.bounds.min.y));
+            proxies.Sort((a, b) =>
+            {
+                int result = a.order.CompareTo(b.order);
+                return result != 0 ? result : a.id.CompareTo(b.id);
+            });
             for (int i = 0; i < proxies.Count; i++)
                 if (proxies[i].fixture) fixtures[proxies[i].source] = i;
         }

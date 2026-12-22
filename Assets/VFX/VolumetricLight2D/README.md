@@ -54,6 +54,8 @@
 
 在 `Assets/Resources/HeightShapes.asset` 中按 Sprite 子资源指定分类。Objects 用于独立精灵，Tiles 只匹配混合地图中实际使用的格子。Openwork 对应鸟居、围栏等留有空隙的结构，Low 对应矮墙和家具，Deck 对应桥面。相同图集中的地板、地毯、遮罩和路面不自动投影。原有整栋建筑 Tilemap 仍按一个屋顶捕获。
 
+可见高度和法线按 2D 排序层、层内顺序和世界 Y 轴绘制。带 Sorting Group 的角色和建筑使用组根节点的世界 Y 坐标决定前后关系，避免建筑瓦片下方的留白或动画帧尺寸改变遮挡顺序。角色移动或换帧时同步更新，投影仍使用原来的物体接地点。
+
 在物体或父级使用 Height Shape Override 可覆盖资源分类。Ground 可选，用于指定悬空物件下方的接地点。调整后刷新光影预览，在运行中更换配置可调用 HeightLightCamera.RefreshScene()。在 Tools → Tidal Resonance 运行「选中未分类的光影物件」检查候选项，其中可能包含故意留平的地形。「验证高度与水面」在 Main 离屏绘制鸟居附近的高度和夜间海啸，不保存场景。
 
 ShoreWater 材质的 Water Drop 代表画面中岸面到水面的落差，脚底到对应镜像的距离为其两倍。Reflection Scale 只影响脚底以上的倒影长度。海啸在光照之后合成，沿用当帧环境色、曝光和天气权重。调整波峰要同步修改 TownFlood.Crest 和 TownSurge 的公式。
