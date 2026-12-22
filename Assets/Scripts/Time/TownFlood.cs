@@ -23,7 +23,7 @@ namespace TidalResonance
         private Image curtain;
         private IDisposable input;
         private PhoneManager phone;
-        private float front, age, timer, farBank, startSize, endSize;
+        private float flow, front, age, timer, farBank, startSize, endSize;
         private Vector3 origin;
         private bool restarting;
         internal Transform CameraTarget { get; private set; }
@@ -83,7 +83,7 @@ namespace TidalResonance
             farBank = Mathf.Max(farBank, player.Position.y + 1);
             startSize = rig.m_Lens.OrthographicSize;
             endSize = Mathf.Max(startSize, 8.6f);
-            age = timer = 0;
+            flow = age = timer = 0;
             stage = Stage.Approach;
             sea = new Material(shader);
             lighting.Surge = sea;
@@ -92,14 +92,23 @@ namespace TidalResonance
 
         private void Draw()
         {
-            // The surge is composited after lighting. Follow the same clock overrides.
-            float night = Mathf.InverseLerp(5f, 8f, Mathf.Abs(clock.LightingHour - 12f));
-            sea.SetVector("_Surge", new Vector4(front, age, night, 0));
+            sea.SetVector("_Surge", new Vector4(front, age, flow,
+                stage == Stage.Cover ? Mathf.SmoothStep(0, 1, timer / .65f) : 0));
         }
 
         // Same swell as the shader. Only the shallow spray may cross the player early.
-        private float Crest(float x) => front + .31f*Mathf.Sin(1.34f*x + 2.3f*age)
-            + .14f*Mathf.Sin(3.17f*x - 3.9f*age) + .055f*Mathf.Sin(8.2f*x + age*5);
+        internal static float Crest(float front, float x, float t) => front
+            + (.26f + .09f * Mathf.Sin(t * 2.3f)) * Mathf.Sin(1.34f*x + .24f*Mathf.Sin(t))
+            + .12f*Mathf.Sin(3.17f*x - .43f*t) + .055f*Mathf.Sin(8.2f*x + .9f*t);
+
+        private void AdvanceFront(float speed, float dt)
+        {
+            float travel = speed * dt;
+            front += travel;
+            // Integrate relative travel so camera acceleration never reverses the current.
+            flow += .18f * travel + .32f * dt;
+            Draw();
+        }
 
         private void Submerge(Vector2 position)
         {
@@ -140,16 +149,14 @@ namespace TidalResonance
                 Vector2 p = player ? player.Position : (Vector2)rig.transform.position;
                 // Fast across distant terrain, readable as it enters the player's view.
                 float gap = p.y - front;
-                front += dt * AdvanceScale * Mathf.Clamp(gap * 1.25f, 3.6f, 28f);
-                Draw();
-                if (Crest(p.x) >= p.y + .36f) Submerge(p);
+                AdvanceFront(AdvanceScale * Mathf.Clamp(gap * 1.25f, 3.6f, 28f), dt);
+                if (Crest(front, p.x, age) >= p.y + .36f) Submerge(p);
             }
             else if (stage == Stage.Follow)
             {
                 float zoom = Mathf.SmoothStep(0, 1, timer / 1.9f);
                 float speed = Mathf.Lerp(2.4f, 6.6f, zoom);
-                front += speed * dt * AdvanceScale;
-                Draw();
+                AdvanceFront(speed * AdvanceScale, dt);
                 // The painted north bank narrows around the shrine. Frame its grounds
                 // without exposing the empty corners beyond the tilemap.
                 float north = Mathf.SmoothStep(0, 1, (front - 29) / 10);

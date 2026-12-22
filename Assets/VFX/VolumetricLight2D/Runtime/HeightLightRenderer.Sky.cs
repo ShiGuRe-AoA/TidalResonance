@@ -175,6 +175,16 @@ namespace TidalResonance.VFX
         internal float DifferenceAt(float time) => Mathf.Clamp01(DifferenceCurve.Evaluate(time));
         internal float WeatherDifference => settings.cycling ? DifferenceAt(hour) : 1f;
 
+        internal void BindSurge(Material sea)
+        {
+            sea.SetTexture("_Receivers", surfaces);
+            sea.SetFloat("_HeightScale", Mathf.Max(.01f, settings.heightScale));
+            sea.SetVector("_ClearGain", AmbientGain(CurrentSkyTint) * DayExposure);
+            sea.SetVector("_RainGain", AmbientGain(CloudySky().tint) * DayExposure);
+            sea.SetTexture("_WeatherMap", settings.weather.enabled && weatherMap ? (Texture)weatherMap : Texture2D.blackTexture);
+            sea.SetFloat("_WeatherDifference", WeatherDifference);
+        }
+
         internal void BindOvercast(Sky cloudy)
         {
             material.SetFloat("_WeatherDifference", WeatherDifference);

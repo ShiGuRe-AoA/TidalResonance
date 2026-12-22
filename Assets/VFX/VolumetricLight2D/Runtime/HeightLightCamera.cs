@@ -18,6 +18,7 @@ namespace TidalResonance.VFX
 
         internal Material Surge { get; set; }
         internal HeightLightRenderer WaterGeometry => isActiveAndEnabled && !reload ? lighting : null;
+        private static readonly int FloodSource = Shader.PropertyToID("_FloodSource");
         private HeightLightRenderer lighting;
         private MapCoverage coverage;
         private FogWorld fog;
@@ -165,8 +166,24 @@ namespace TidalResonance.VFX
                 // Draw the surge last so submerged buildings cannot cast shadows onto the sea.
                 if (Surge)
                 {
+                    if (ready) lighting.BindSurge(Surge);
+                    else
+                    {
+                        Surge.SetVector("_ClearGain", Vector4.one);
+                        Surge.SetFloat("_WeatherDifference", 0);
+                        Surge.SetTexture("_Receivers", Texture2D.blackTexture);
+                        Surge.SetFloat("_HeightScale", 1);
+                    }
                     Surge.SetVector("_Visible", new Vector4(bounds.x, bounds.y, bounds.width, bounds.height));
-                    cmd.Blit(Texture2D.whiteTexture, target, Surge, 0);
+                    // Refraction reads the already lit town. Only allocate during the event.
+                    var copy = desc;
+                    copy.depthBufferBits = 0;
+                    copy.msaaSamples = 1;
+                    copy.bindMS = false;
+                    cmd.GetTemporaryRT(FloodSource, copy, FilterMode.Point);
+                    cmd.Blit(target, FloodSource);
+                    cmd.Blit(FloodSource, target, Surge, 0);
+                    cmd.ReleaseTemporaryRT(FloodSource);
                 }
             }
         }
