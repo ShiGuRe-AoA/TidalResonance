@@ -92,6 +92,7 @@ namespace TidalResonance.Editor
                 spriteKey = LightStructure.Key,
                 densitySource = FogPreviewWindow.DensitySource
             };
+            lighting.colorVolume.PreviewProfile(loadedProfile);
             lastTick = EditorApplication.timeSinceStartup;
             EditorApplication.update += TickDay;
             EditorApplication.update += UpdateGpu;
@@ -168,6 +169,7 @@ namespace TidalResonance.Editor
         }
 
         [SerializeField] private HeightLightProfile profile;
+        [SerializeField] private HeightLightProfile loadedProfile;
 
         private void DrawProfileControls()
         {
@@ -179,6 +181,8 @@ namespace TidalResonance.Editor
                 {
                     settings.orbit = null;
                     JsonUtility.FromJsonOverwrite(JsonUtility.ToJson(profile.settings), settings);
+                    loadedProfile = profile;
+                    lighting.colorVolume.PreviewProfile(loadedProfile);
                     LightStructure.SetBuildingDetail(settings.buildingDetail);
                     playing = editZone = false;
                     selectedZone = lighting.view = 0;
@@ -206,14 +210,19 @@ namespace TidalResonance.Editor
                     return;
                 }
                 path = AssetDatabase.GenerateUniqueAssetPath(path);
-                profile = CreateInstance<HeightLightProfile>();
             }
+            else path = AssetDatabase.GetAssetPath(profile);
+            var volumes = SceneColorBaker.Bake(path, settings, create ? loadedProfile : profile);
+            if (create) profile = CreateInstance<HeightLightProfile>();
             else Undo.RecordObject(profile, "更新运行时光影配置");
+            profile.volumes = volumes;
             settings.buildingDetail = LightStructure.BuildingDetail;
             profile.settings = JsonUtility.FromJson<HeightLightSettings>(JsonUtility.ToJson(settings));
             if (create) AssetDatabase.CreateAsset(profile, path);
             EditorUtility.SetDirty(profile);
             AssetDatabase.SaveAssetIfDirty(profile);
+            loadedProfile = profile;
+            lighting.colorVolume.PreviewProfile(loadedProfile);
             EditorGUIUtility.PingObject(profile);
             ShowNotification(new GUIContent("已保存光影和天气配置"));
         }

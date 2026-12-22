@@ -5,13 +5,100 @@ using static TidalResonance.VFX.HeightLightSettings;
 
 namespace TidalResonance.VFX
 {
-    // The two active knots share a residency window independent of camera motion.
     internal sealed class SceneColorVolume : IDisposable
     {
-        internal const int Size = 64, Limit = 16;
-        internal static bool Supported => SystemInfo.supportsComputeShaders && SystemInfo.supports3DTextures &&
-            SystemInfo.supports3DRenderTextures && SystemInfo.SupportsRandomWriteOnRenderTextureFormat(RenderTextureFormat.ARGBHalf)
-            && QualitySettings.activeColorSpace == ColorSpace.Linear;
+        internal const int Size = 64;
+        internal static bool Supported => SystemInfo.supports3DTextures &&
+            SystemInfo.SupportsTextureFormat(TextureFormat.RGBAHalf) && QualitySettings.activeColorSpace == ColorSpace.Linear;
+
+        private Texture3D[] volumes;
+
+        internal static string FileName(float hour)
+        {
+            int minutes = Mathf.RoundToInt(hour * 60);
+            return $"LUT_{minutes / 60:00}{minutes % 60:00}";
+        }
+
+        // Shared imported assets. Never release these with the camera's temporary render targets.
+        internal void UseBaked(Texture3D[] stored)
+        {
+#if UNITY_EDITOR
+            previewKeys = null;
+#endif
+            volumes = stored;
+            if (volumes != null && volumes.Length > 0) return;
+            volumes = new Texture3D[DefaultDayKeys.Length];
+            for (int i = 0; i < volumes.Length; i++)
+                volumes[i] = Resources.Load<Texture3D>("SceneColorLUT/" + FileName(DefaultDayKeys[i].hour));
+        }
+
+        internal bool Bind(Material material, DayKey[] keys, int index, float t, float strength)
+        {
+            if (!Supported) return false;
+            int other = (index + 1) % keys.Length;
+#if UNITY_EDITOR
+            if (next.key == index || current.key == other) (current, next) = (next, current);
+#endif
+            Texture a = Lookup(keys, index, false), b = Lookup(keys, other, true);
+            if (!a || !b) return false;
+            material.SetTexture("_GradeA", a);
+            material.SetTexture("_GradeB", b);
+            material.SetVector("_GradeParams", new Vector4(t, Mathf.Clamp01(strength), (Size-1f)/Size, .5f/Size));
+            return true;
+        }
+
+        private Texture Lookup(DayKey[] keys, int index, bool second)
+        {
+#if UNITY_EDITOR
+            // A game camera always calls UseBaked. Only unsaved preview edits need GPU dispatch.
+            if (previewKeys != null && (keys[index].matches == null || keys[index].matches.Length == 0))
+                keys[index].matches = Defaults(keys[index]);
+            if (volumes == null || (previewKeys != null && !SameMapping(keys[index], previewKeys[index])))
+                return Preview(keys, index, second);
+#endif
+            return volumes != null && volumes.Length == keys.Length ? volumes[index] : null;
+        }
+
+        public void Dispose()
+        {
+#if UNITY_EDITOR
+            VfxResources.Release(current.texture);
+            VfxResources.Release(next.texture);
+            current.texture = next.texture = null;
+#endif
+        }
+
+#if UNITY_EDITOR
+        internal const int Limit = 16;
+        internal static bool CanBake => Supported && SystemInfo.supportsComputeShaders &&
+            SystemInfo.supports3DRenderTextures && SystemInfo.SupportsRandomWriteOnRenderTextureFormat(RenderTextureFormat.ARGBHalf);
+
+        private DayKey[] previewKeys;
+
+        internal void PreviewProfile(HeightLightProfile profile)
+        {
+            UseBaked(profile ? profile.volumes : null);
+            previewKeys = (DayKey[])(profile ? profile.settings.dayKeys : DefaultDayKeys).Clone();
+            for (int i = 0; i < previewKeys.Length; i++)
+                if (previewKeys[i].matches == null || previewKeys[i].matches.Length == 0)
+                    previewKeys[i].matches = Defaults(previewKeys[i]);
+        }
+
+        internal static bool SameMapping(DayKey a, DayKey b)
+        {
+            if (a.hour != b.hour || a.light.tint != b.light.tint) return false;
+            if (a.matches == null || a.matches.Length == 0) a.matches = Defaults(a);
+            if (b.matches == null || b.matches.Length == 0) b.matches = Defaults(b);
+            if (a.matches.Length != b.matches.Length) return false;
+            for (int i = 0; i < a.matches.Length; ++i)
+            {
+                var x = a.matches[i];
+                var y = b.matches[i];
+                if (x.source != y.source || x.radius != y.radius || x.automatic != y.automatic ||
+                    (!x.automatic && x.target != y.target)) return false;
+            }
+            return true;
+        }
 
         private sealed class Slot
         {
@@ -24,13 +111,6 @@ namespace TidalResonance.VFX
         private bool unavailable;
         private readonly Vector4[] centers = new Vector4[Limit], offsets = new Vector4[Limit];
         internal int BakeCount { get; private set; }
-
-        public void Dispose()
-        {
-            VfxResources.Release(current.texture);
-            VfxResources.Release(next.texture);
-            current.texture = next.texture = null;
-        }
 
         // Author in sRGB. Targets are the desired ambient colours before exposure,
         // cast shadows and local lights. Suppress double tinting of already blue art.
@@ -121,23 +201,17 @@ namespace TidalResonance.VFX
             return true;
         }
 
-        internal bool Bind(Material material, DayKey[] keys, int index, float t, float strength)
+        internal RenderTexture Preview(DayKey[] keys, int index, bool second = false)
         {
-            if (unavailable) return false;
-            if (!bake && Supported) bake = Resources.Load<ComputeShader>("SceneColorVolume");
-            int other = (index + 1) % keys.Length;
-            if (next.key == index || current.key == other) (current, next) = (next, current);
-            if (!bake || !Prepare(current, index, ref keys[index]) || !Prepare(next, other, ref keys[other]))
-            {
-                unavailable = true;
-                Dispose();
-                Debug.LogWarning("当前设备无法生成三维色体，已沿用环境色乘算。");
-                return false;
-            }
-            material.SetTexture("_GradeA", current.texture);
-            material.SetTexture("_GradeB", next.texture);
-            material.SetVector("_GradeParams", new Vector4(t, Mathf.Clamp01(strength), (Size-1f)/Size, .5f/Size));
-            return true;
+            if (unavailable) return null;
+            if (!bake && CanBake) bake = Resources.Load<ComputeShader>("SceneColorVolume");
+            var slot = second ? next : current;
+            if (bake && Prepare(slot, index, ref keys[index])) return slot.texture;
+            unavailable = true;
+            Dispose();
+            Debug.LogWarning("无法生成预览色体，已沿用环境色乘算。");
+            return null;
         }
+#endif
     }
 }

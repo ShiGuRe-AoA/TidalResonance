@@ -321,10 +321,47 @@ namespace TidalResonance.Editor
             }
         }
 
+        [MenuItem("Tools/Tidal Resonance/验证默认昼夜色体")]
+        private static void CheckBakedVolumes()
+        {
+            if (!SceneColorVolume.CanBake) throw new System.InvalidOperationException("当前设备无法生成对照色体");
+            var keys = new HeightLightSettings().dayKeys;
+            using var live = new SceneColorVolume();
+            using var stored = new SceneColorVolume();
+            stored.UseBaked(null);
+            var material = new Material(AssetDatabase.LoadAssetAtPath<Shader>(RoofSilhouette.ShaderPath));
+            float peak = 0;
+            try
+            {
+                for (int i = 0; i < keys.Length; i++)
+                {
+                    if (!stored.Bind(material, keys, i, .5f, 1) || stored.BakeCount != 0)
+                        throw new System.InvalidOperationException("未能直接使用已烘焙色体");
+                    var a = material.GetTexture("_GradeA") as Texture3D;
+                    var b = material.GetTexture("_GradeB") as Texture3D;
+                    if (!a || !b || a.name != SceneColorVolume.FileName(keys[i].hour) ||
+                        b.name != SceneColorVolume.FileName(keys[(i + 1) % keys.Length].hour) ||
+                        a.isReadable || a.mipmapCount != 1 || a.filterMode != FilterMode.Bilinear || a.wrapMode != TextureWrapMode.Clamp)
+                        throw new System.InvalidOperationException($"色体导入或绑定异常 {a} / {b}");
+                    var lhs = SceneColorBaker.Read(live.Preview(keys, i));
+                    var rhs = SceneColorBaker.Read(a);
+                    for (int j = 0; j < lhs.Length; j++)
+                    {
+                        Color d = lhs[j] - rhs[j];
+                        peak = Mathf.Max(peak, Mathf.Max(Mathf.Abs(d.r), Mathf.Max(Mathf.Abs(d.g), Mathf.Abs(d.b))));
+                        if (!(peak <= .001f))
+                            throw new System.InvalidOperationException($"{a.name} 格点 {j} 与默认值不符 {lhs[j]:F6} / {rhs[j]:F6}");
+                    }
+                }
+                Debug.Log($"[LUT] 默认色体验证通过，时刻 {keys.Length}，最大 OKLab 通道误差 {peak}，运行时烘焙 {stored.BakeCount}");
+            }
+            finally { Object.DestroyImmediate(material); }
+        }
+
         // Drive the same full-screen pass as Main with isolated, unlit swatches.
         private static void CheckColorVolume(HeightLightRenderer renderer, RenderTexture target, Texture2D read)
         {
-            if (!SceneColorVolume.Supported) return;
+            if (!SceneColorVolume.CanBake) return;
             var settings = renderer.settings;
             var material = renderer.material;
             var tile = new Texture2D(2, 1, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Point };
@@ -369,6 +406,12 @@ namespace TidalResonance.Editor
                     throw new System.InvalidOperationException($"昼夜色体或缓存异常 noon={noon.water:F4} night={midnight.water:F4}");
                 if (Error(Sample(23.99f).water, midnight.water) > .00001f || renderer.colorVolume.BakeCount != bakes + 1)
                     throw new System.InvalidOperationException("午夜色体过渡不连续");
+
+                renderer.colorVolume.PreviewProfile(null);
+                bakes = renderer.colorVolume.BakeCount;
+                if (Error(Sample(12).water, noon.water) > .00001f ||
+                    Error(Sample(23.99f).water, midnight.water) > .00001f || renderer.colorVolume.BakeCount != bakes)
+                    throw new System.InvalidOperationException("烘焙色体与预览不一致或重复烘焙");
 
                 var key = settings.dayKeys[0];
                 Color targetColor = new Color(.32f, .52f, .46f);

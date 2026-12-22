@@ -90,6 +90,8 @@ namespace TidalResonance.VFX
                 densitySource = DensitySource,
                 buildingSprites = buildings
             };
+            if (settings.cycling && settings.colorVolumeStrength > 0 && SceneColorVolume.Supported)
+                lighting.colorVolume.UseBaked(lightingProfile ? lightingProfile.volumes : null);
             if (!fogProfile) return;
             fogMap ??= fogProfile.Read();
             if (fogMap == null || !fogShader || !fogShader.isSupported)

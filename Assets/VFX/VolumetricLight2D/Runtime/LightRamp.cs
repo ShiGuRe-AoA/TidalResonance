@@ -30,7 +30,7 @@ namespace TidalResonance.VFX
                 .02590404f*l + .78277177f*m - .80867577f*s);
         }
 
-        private static Color ToLinear(Vector3 lab)
+        internal static Color ToLinear(Vector3 lab)
         {
             float l = lab.x + .39633778f*lab.y + .21580376f*lab.z;
             float m = lab.x - .10556135f*lab.y - .06385417f*lab.z;

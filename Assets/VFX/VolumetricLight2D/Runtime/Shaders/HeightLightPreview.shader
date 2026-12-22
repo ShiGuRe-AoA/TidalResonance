@@ -13,6 +13,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
         _Openings ("Cloud transmission on ground plane", 2D) = "white" {}
         _MapMask ("Map coverage", 2D) = "white" {}
         _LightRamp ("OKLab color and tone", 2D) = "white" {}
+        [HideInInspector] _GradeA ("Current time LUT", 3D) = "" {}
+        [HideInInspector] _GradeB ("Next time LUT", 3D) = "" {}
     }
     SubShader
     {

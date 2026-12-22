@@ -7,6 +7,7 @@ namespace TidalResonance.VFX
     public sealed class HeightLightProfile : ScriptableObject
     {
         [SerializeField, HideInInspector] internal HeightLightSettings settings = new HeightLightSettings();
+        [SerializeField, HideInInspector] internal Texture3D[] volumes;
     }
 
     // Only authored values belong in the asset. Camera caches and playback time stay per instance.

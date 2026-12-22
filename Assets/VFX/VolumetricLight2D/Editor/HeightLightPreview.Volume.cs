@@ -16,8 +16,8 @@ namespace TidalResonance.Editor
         {
             showVolume = EditorGUILayout.Foldout(showVolume, "三维色体 · 原色与目标色", true);
             if (!showVolume) return;
-            if (!SceneColorVolume.Supported)
-                EditorGUILayout.HelpBox("当前图形设备或色彩空间不支持色体，预览使用环境色乘算。", MessageType.Warning);
+            if (!SceneColorVolume.CanBake)
+                EditorGUILayout.HelpBox("当前设备无法烘焙，未保存的调色预览将沿用环境色乘算。", MessageType.Warning);
             settings.colorVolumeStrength = EditorGUILayout.Slider("全局强度", settings.colorVolumeStrength, 0, 1);
             int index = EditableKey();
             int pick = EditorGUILayout.Popup("编辑时刻", index + 1, AtmosphereTimes) - 1;
