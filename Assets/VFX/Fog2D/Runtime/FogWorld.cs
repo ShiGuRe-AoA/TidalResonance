@@ -10,22 +10,17 @@ namespace TidalResonance.VFX
     }
 
     // All active polygons share immutable noise, but keep independent advection histories.
-    internal sealed class FogNoise : IDisposable
+    internal sealed class FogNoise
     {
-        private Texture2D flow, mist;
+        private readonly Texture2D flow = Resources.Load<Texture2D>("FogNoise/Flow");
+        private readonly Texture2D mist = Resources.Load<Texture2D>("FogNoise/Mist");
 
-        internal void Bind(Material material)
+        internal bool Bind(Material material)
         {
-            if (!flow) flow = FogFlow.Create();
-            if (!mist) mist = FogFlow.CreateMist();
+            if (!flow || !mist) return false;
             material.SetTexture("_Flow", flow);
             material.SetTexture("_MistNoise", mist);
-        }
-
-        public void Dispose()
-        {
-            VfxResources.Release(flow);
-            VfxResources.Release(mist);
+            return true;
         }
     }
 
@@ -124,7 +119,6 @@ namespace TidalResonance.VFX
         public void Dispose()
         {
             foreach (var layer in layers) layer.simulation?.Dispose();
-            noise.Dispose();
         }
     }
 }

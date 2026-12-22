@@ -1,3 +1,4 @@
+#if UNITY_EDITOR
 using System;
 using UnityEngine;
 using Complex = System.Numerics.Complex;
@@ -11,11 +12,10 @@ namespace TidalResonance.VFX
 
         // Same five octaves as the dual-speed HTML preview. Keep the large tile
         // independent of the FFT so changing the mist cannot change the vortex.
-        internal static Texture2D CreateMist()
+        internal static Texture2D CreateMist(uint seed)
         {
             const int size = 1024;
             var values = new float[size * size];
-            uint seed = 127;
             for (int cells = 16, weight = 16; cells <= 256; cells *= 2, weight /= 2)
             {
                 var grid = new float[cells * cells];
@@ -49,17 +49,16 @@ namespace TidalResonance.VFX
             var texture = new Texture2D(size, size, TextureFormat.R8, true, true)
             {
                 name = "Fog dual-speed mist", wrapMode = TextureWrapMode.Repeat,
-                filterMode = FilterMode.Bilinear, hideFlags = HideFlags.HideAndDontSave
+                filterMode = FilterMode.Bilinear
             };
             texture.SetPixelData(pixels, 0);
             texture.Apply(true, true);
             return texture;
         }
 
-        internal static Texture2D Create()
+        internal static Texture2D Create(uint seed)
         {
             var spectrum = new Complex[N * N];
-            uint seed = 137;
             for (int y = 0; y < N; y++)
             for (int x = 0; x < N; x++)
             {
@@ -95,8 +94,7 @@ namespace TidalResonance.VFX
             }
             var field = new Texture2D(N, N, TextureFormat.RGBA32, false, true)
             {
-                name = "Fog FFT", wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Bilinear,
-                hideFlags = HideFlags.HideAndDontSave
+                name = "Fog FFT", wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Bilinear
             };
             field.SetPixels32(pixels);
             field.Apply(false, true);
@@ -129,3 +127,4 @@ namespace TidalResonance.VFX
         }
     }
 }
+#endif

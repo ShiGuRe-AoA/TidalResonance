@@ -4,6 +4,10 @@
 
 运行时只有 `PlayerCharacterCore.ActivePlayer` 进入多边形范围才会起雾。离开或失去受控角色会散雾。未绑定雾区时保留基础空气散射。
 
+## 固定流场和雾纹
+
+Unity 导入 `Assets/Resources/FogNoise/Flow.fognoise` 与 `Mist.fognoise` 时，按文件中的种子生成 256² RGBA32 流场和带 mip 的 1024² R8 雾纹。游戏相机和预览共享这两张只读贴图，每个雾区独立更新自己的模拟历史。修改生成算法后递增 `FogNoiseImporter` 的导入版本。使用「Tools → Tidal Resonance → 验证雾气烘焙纹理」逐层对照原始种子 137 和 127，使用「验证多边形雾区」复测边界与过渡。
+
 ## 编辑共享配置
 
 1. 将 `Assets/VFX/Fog2D/Profiles/Fog_Default.asset` 或其他雾区配置拖入「雾区配置」，点击「读取」。读取会替换面板中未保存的调整。窗口不会自动读取相机上的配置。

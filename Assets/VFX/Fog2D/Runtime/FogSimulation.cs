@@ -54,7 +54,13 @@ namespace TidalResonance.VFX
                     return false;
                 }
                 material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
-                noise.Bind(material);
+                if (!noise.Bind(material))
+                {
+                    VfxResources.Release(material);
+                    material = null;
+                    Error = "缺少雾效烘焙纹理，请检查 Assets/Resources/FogNoise";
+                    return false;
+                }
             }
 
             if (domain != area || !current || !next || !current.IsCreated() || !next.IsCreated())
