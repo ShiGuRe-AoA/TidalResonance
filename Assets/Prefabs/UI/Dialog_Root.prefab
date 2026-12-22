@@ -557,10 +557,10 @@ RectTransform:
   m_Children: []
   m_Father: {fileID: 2574157968391574361}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
-  m_AnchorMin: {x: 0.683, y: 0}
-  m_AnchorMax: {x: 0.965, y: 0.86}
+  m_AnchorMin: {x: 0.824, y: 0}
+  m_AnchorMax: {x: 0.824, y: 0}
   m_AnchoredPosition: {x: 0, y: 0}
-  m_SizeDelta: {x: 0, y: 0}
+  m_SizeDelta: {x: 451.82, y: 930.7}
   m_Pivot: {x: 0.5, y: 0}
 --- !u!222 &2899352036933516149
 CanvasRenderer:
@@ -957,6 +957,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   portrait: {fileID: 3794552751986553345}
+  portraitScale: 0.82
   namePanel: {fileID: 7897783546115460890}
   speakerName: {fileID: 3785323665250469808}
   illustration: {fileID: 7623405266525779986}

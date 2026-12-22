@@ -13,7 +13,7 @@ MonoBehaviour:
   m_Name: LLM
   m_EditorClassIdentifier:
   characterId: LLM
-  displayName: "溜溜梅"
+  displayName: "島 绯世"
   animationController: {fileID: 9100000, guid: c76afad48f824d069dbda8a1b9e2a082, type: 2}
   emotionSprites: []
   portraitSprites:

@@ -12,6 +12,7 @@ namespace TidalResonance
     {
         [Header("Speaker")]
         [SerializeField] private Image portrait;
+        [SerializeField, Min(0.01f)] private float portraitScale = 0.82f;
         [SerializeField] private GameObject namePanel;
         [SerializeField] private TMP_Text speakerName;
 
@@ -73,6 +74,8 @@ namespace TidalResonance
             namePanel.SetActive(speaker && !string.IsNullOrWhiteSpace(speakerName.text));
             portrait.sprite = sprite;
             hasPortrait = sprite != null;
+            if (hasPortrait)
+                portrait.rectTransform.sizeDelta = sprite.rect.size * portraitScale;
             portrait.gameObject.SetActive(hasPortrait);
 
             if (illustration)
