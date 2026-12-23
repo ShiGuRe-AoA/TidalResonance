@@ -7,6 +7,7 @@ Shader "TidalResonance/Town Surge"
         [HideInInspector] _GradeA ("Current time LUT", 3D) = "" {}
         [HideInInspector] _GradeB ("Next time LUT", 3D) = "" {}
         [HideInInspector] _DayExposure ("Exposure", Float) = 1
+        _BreakerScale ("Main breaker width", Range(1,3)) = 2
         [HideInInspector] _FoamSpread ("Breaker spread", Range(0,1)) = 1
         _Surge ("Front, seconds, relative travel, cover", Vector) = (0,0,0,0)
     }
@@ -28,7 +29,7 @@ Shader "TidalResonance/Town Surge"
             float3 _ClearGain, _RainGain;
             sampler2D _WeatherMap;
             sampler2D _MainTex, _Receivers;
-            float _FoamSpread, _WeatherDifference, _HeightScale, _DayExposure, _ReflectionStrength;
+            float _BreakerScale, _FoamSpread, _WeatherDifference, _HeightScale, _DayExposure, _ReflectionStrength;
             float Hash(float2 p)
             {
                 float3 q = frac(p.xyx * float3(.1031,.1030,.0973));
@@ -85,7 +86,8 @@ Shader "TidalResonance/Town Surge"
 
             // A raised silhouette can occlude the wave without touching it.
             // Limit foam and deflection to the part close to the local waterline.
-            float Barrier(float2 uv, float level)
+            // X drives deflection and impact. Y also includes foam left by a submerged edge.
+            float2 Barrier(float2 uv, float level, float centerHeight, float persistence)
             {
                 uv = saturate(uv);
                 float2 surface = tex2Dlod(_Receivers, float4(uv,0,0)).rg;
@@ -94,7 +96,77 @@ Shader "TidalResonance/Town Surge"
                 float delay = Clearance(surface, lift);
                 float waterHeight = WaterHeight(max(0, level + surface.g));
                 float contact = 1-smoothstep(.08,.32,surface.g - waterHeight - lift);
-                return contact * smoothstep(.015,.13,delay) * smoothstep(-.025,.14,delay - level);
+                float barrier = smoothstep(-.025,.14,delay - level);
+                // Only the water side of a height step retains foam. A submerged
+                // roof must not turn white across its entire flat interior.
+                float stepUp = (surface.r - centerHeight) / max(.01, _HeightScale);
+                float duration = lerp(persistence,1.12,smoothstep(.15,.55,surface.r / max(.01,_HeightScale)));
+                float remnant = smoothstep(.005,.065,stepUp) * (1-smoothstep(0,duration,level-delay));
+                return contact * smoothstep(.015,.13,delay) * float2(barrier, max(barrier,remnant));
+            }
+
+            // Spread a step in the projected wall over nearby columns. At an
+            // open corner only the existing wave may lap up the end of the wall.
+            float2 WallStep(float4 side, float4 center, float level, float rise)
+            {
+                // Follow the higher breaking wave around the corner at first contact.
+                if (side.a == 0) return float2(lerp(.36,.22,smoothstep(.15,.8,level))*rise,0);
+                if (abs(side.a) != abs(center.a)) return 0;
+                // A lower foot also sees deeper water. Only bridge the remaining drop.
+                float slope = _WaterProfile.x + _WaterProfile.y * (2*level + center.g + side.g);
+                float delta = clamp((center.g-side.g)*saturate(1-slope),-.43,.43);
+                return max(0,float2(delta,-delta));
+            }
+
+            // Anchor the sheet at the projected foot, so its top does not flicker
+            // independently on successive rows of the same column.
+            // X is the dense rim, Y the thinning film on the wetted surface.
+            float2 SurfaceFoam(float2 uv, float4 surface, float x, float level, float lift, float crestDistance)
+            {
+                [branch] if (surface.r <= 0 || surface.a == 0) return 0;
+                // At first impact follow the continuous swell across a wall. Individual
+                // spray pixels should not cut notches through the rolling cap.
+                float front = max(level, min(.10,crestDistance + min(.10,surface.g)));
+                if (front <= 0) return 0;
+                lift += FrontLift(front) - FrontLift(level);
+                level = front;
+                float scale = max(.01,_HeightScale);
+                float height = surface.r / scale;
+                float water = WaterHeight(max(0,level + surface.g)) + lift;
+                float gap = height - water;
+                [branch] if (gap > .54 || gap < -1.15 || abs(surface.g-height) > .18) return 0;
+                float4 above = tex2Dlod(_Receivers,float4(uv + float2(0,.20/_Visible.w),0,0));
+                float rise = abs(above.a) == abs(surface.a) ? smoothstep(.05,.14,(above.r-surface.r)/scale) : 0;
+                // A roof can be almost level or end just above the water. On these
+                // faces the depth profile, not the wall slope, moves the contact line.
+                // Keep the old slope test near the ground so a submerged fence
+                // does not acquire a second horizontal stripe.
+                float projected = smoothstep(.18,.48,height);
+                float slope = _WaterProfile.x + 2*_WaterProfile.y * (level + surface.g);
+                float behind = -gap / lerp(clamp(slope,.45,1),1,rise);
+                float trail = projected * saturate((1.15-behind) / (1.15-.17));
+                [branch] if (gap < -.54) return float2(0,trail);
+
+                float2 dx = float2(1/_Visible.z,0);
+                float2 bend = 0;
+                [unroll] for (int k = 0; k < 6; k++)
+                {
+                    float2 offset = (.04+.058*k)*dx;
+                    float4 left = tex2Dlod(_Receivers,float4(saturate(uv-offset),0,0));
+                    float4 right = tex2Dlod(_Receivers,float4(saturate(uv+offset),0,0));
+                    if (k == 0 && abs(left.a) != abs(surface.a) && abs(right.a) != abs(surface.a)) return 0;
+                    // Six weights from 15/75 down to 10/75 sum to one.
+                    bend += ((15-k)/75.0) * max(WallStep(left,surface,level,rise), WallStep(right,surface,level,rise));
+                }
+                float foot = _Visible.y + uv.y * _Visible.w - surface.g;
+                float wash = Noise(float2(3.05*x,foot*1.6-_Surge.y*1.55));
+                float crest = .11 * smoothstep(.35,.86,wash) * (1-.60*smoothstep(1.2,2.5,level));
+                float top = (crest*max(rise,projected) + bend.x) * smoothstep(0,.09,level);
+                float support = max(max(rise,projected),smoothstep(.06,.18,max(bend.x,bend.y)));
+                float width = .12 + .09*wash + .77*bend.y;
+                // Keep the last wet row opaque even at the trough of the cap.
+                float rim = support * (1-smoothstep(.72*width,width,behind)) * (1-smoothstep(top,top+.006,gap));
+                return float2(rim,trail);
             }
 
             float Crest(float x)
@@ -209,8 +281,11 @@ Shader "TidalResonance/Town Surge"
                 float delay = Clearance(receiver.rg, lift);
                 float depth = Depth(level, delay);
                 float foam = chop*.61 + spray*.39;
+                float2 face = SurfaceFoam(i.uv,receiver,x,level,lift,d) * (1-cover);
                 if (depth <= 0)
                 {
+                    if (face.x > .5)
+                        return half4(LitSea(Froth(foam),gain),1);
                     // Discrete spray ahead of the lip cannot paint a dry roof.
                     if (delay == 0 && spray+chop*.36+edge*1.1 > .95)
                         return half4(LitSea(Froth(foam), gain),1);
@@ -220,10 +295,14 @@ Shader "TidalResonance/Town Surge"
                 // Deflect nearby ripples away from the obstacle, leaving the main swell continuous.
                 // Local water rise measures the advance since this part of town was hit.
                 float spread = smoothstep(.42,2.2,level);
-                float contact = 0;
+                float contact = 0, core = 0, contactFilm = 0;
                 if (cover < 1)
                 {
                     float reach = .15 + .14*chop + .05*drift + spread*(.32+.28*drift);
+                    // A submerged edge breaks into patches instead of outlining both
+                    // sides of a low fence for the same length of time.
+                    float patch = smoothstep(.35,.73,.55*drift + .45*chop);
+                    float persistence = lerp(.14,1.12,patch);
                     // A spiral avoids projecting four copies of a narrow post. Rotate
                     // smoothly with the current so adjacent pixels share similar probes.
                     float2 axis;
@@ -232,15 +311,23 @@ Shader "TidalResonance/Town Surge"
                     [unroll] for (int n = 0; n < 12; n++)
                     {
                         float t = (n+.5)/12;
-                        float2 delta = axis * (reach * (.12+.88*t));
-                        float hit = Barrier(i.uv + delta/_Visible.zw, level - delta.y) * (1-.46*t*t);
-                        contact = max(contact, hit);
-                        push -= axis * hit;
+                        // Extend only the outer probes so the core stays connected.
+                        float radius = reach * (.12+.88*t) + .23*spread*t*t*t;
+                        float2 delta = axis * radius;
+                        float2 hit = Barrier(i.uv + delta/_Visible.zw, level - delta.y, receiver.r, persistence);
+                        contactFilm = max(contactFilm,hit.y * saturate((1.15-radius) / (1.15-.22)));
+                        hit *= 1-.46*t*t;
+                        contact = max(contact, hit.x);
+                        // Keep an opaque rim at the waterline as the outer lace expands.
+                        core = max(core, hit.y * (1-smoothstep(.15,.32,radius)));
+                        push -= axis * hit.x;
                         // Golden angle between consecutive samples.
                         axis = mul(float2x2(-.737369,-.675490,.675490,-.737369),axis);
                     }
                     float impact = smoothstep(0,.03,depth) * (1-cover);
                     contact *= impact;
+                    contactFilm = max(contactFilm * impact, face.y);
+                    core = max(core * impact, face.x);
                     flow += push * (.036*impact);
                 }
 
@@ -260,46 +347,59 @@ Shader "TidalResonance/Town Surge"
                 // Lift the deep end more than the shallows, keeping small ripples subdued.
                 float waterLight = lerp(.225,.335,facets) + .58*shallow + .68*sparkle;
 
-                // One breaker. Vary the thickness along the crest and break its back
-                // into islands, without a second band at a fixed distance behind it.
+                // Scale only the main breaker's footprint behind the crest.
+                // Wetting, contact foam and pore spacing use unscaled world distances.
+                float foamEdge = edge / _BreakerScale;
                 float width = .07 + .28*drift + .17*chop;
-                float lip = 1-smoothstep(width*.42, width*1.6, edge);
+                float lip = 1-smoothstep(width*.42, width*1.6, foamEdge);
                 float bubbles = smoothstep(.48,.76,.65*spray+.35*chop);
-                float remnants = bubbles * (1-smoothstep(.12,1.24,edge));
+                float remnants = bubbles * (1-smoothstep(.12,1.24,foamEdge));
                 float breaker = max(lip,remnants) * (1-cover);
-                float density = max(breaker, contact * (1-.86*spread));
-                // The dense core stays opaque. Only coverage breaks up at the edges.
-                if (density > .82 - .63*foam)
-                {
-                    float light = .45*chop + .55*spray + .26*(density-.72);
-                    // Shade the raised cap and the back face independently of water depth.
-                    light += lip * (.14*smoothstep(.06,.12,lift) - .12*_FoamSpread);
-                    light -= .16*lip*smoothstep(.16,.36,level);
-                    return half4(LitSea(Froth(light), gain),1);
-                }
+                // The crest and the rim replenish the same film that drains in their wake.
+                float fresh = max(breaker, max(core, contact * (1-.86*spread)));
+                float extent = lerp(.5,1.62+.66*drift,_FoamSpread);
+                float wakeReach = saturate((extent-foamEdge) / (extent-.14));
+                float wash = smoothstep(0,1,wakeReach) * (1-cover);
+                // Pore coverage can stay dense near a contact even as its colour recedes.
+                float residue = max(sqrt(smoothstep(0,.85,contactFilm)), wash * (.58+.42*wash*wash));
+                float amount = max(.52*residue, fresh);
+
                 // A short shadow under the curling lip follows its irregular width.
-                float back = smoothstep(.65,1.15,edge/width) * (1-smoothstep(1.15,1.85,edge/width));
+                float back = smoothstep(.65,1.15,foamEdge/width) * (1-smoothstep(1.15,1.85,foamEdge/width));
                 waterLight *= 1 - .16*back*(1-cover);
                 pigment *= waterLight;
-                // The breaking foam spreads into thin connected filaments. Sample in
-                // flowing world space so only the envelope follows the crest.
-                float extent = lerp(.5,1.38+.58*drift,_FoamSpread);
-                float wash = (1-smoothstep(.16,extent,edge)) * (1-cover);
-                float film = max(.78*contact * spread, wash*.66);
-                if (film > .05)
+                if (amount > .03)
                 {
-                    // Interleave two curved contours on different grids. Thin threads
-                    // follow the main cells instead of tracing horizontal/vertical noise.
-                    float2 stream = flow * float2(4.2,3.1);
-                    float a = Noise(mul(float2x2(.8,-.6,.6,.8),stream) + .32*float2(chop,spray));
+                    // Keep the pores on the water as the breaker passes over them.
+                    float t = _Surge.y;
+                    float2 wake = p - float2(0,.045*t);
+                    float2 current = float2(Noise(wake*1.15 + float2(.92,-.68)*t),
+                                            Noise(wake*1.35 - float2(.72,.95)*t)) - .5;
+                    float2 cell = wake + float2(.17,.18)*current;
+                    float2 grain = float2(Noise(cell * float2(5,6)), Noise(cell * float2(19,21)));
+                    float2 stream = cell * float2(4.65,5.75);
+                    float a = Noise(mul(float2x2(.8,-.6,.6,.8),stream) + .32*grain);
                     float b = Noise(mul(float2x2(1.87,.82,-.82,1.87),stream) + a);
-                    float lace = 1-smoothstep(.025,.122,abs(.68*a+.32*b-.5));
-                    float threads = 1-smoothstep(.014,.069,abs(b+.32*(a-.5)-.5));
-                    float strength = film * max(lace,threads*.7);
-                    if (strength > .10)
+
+                    // As the film thins, small holes grow and merge. The ridges
+                    // between them survive longest and finally break into flecks.
+                    float pore = 3.1*abs(.66*a+.34*b-.5) + .54*abs(b-.5);
+                    float threshold = clamp(pore + dot(.5-grain,float2(.22,.49)),.08,.86);
+                    float coverage = smoothstep(threshold-.14,threshold+.14,amount);
+                    // Measure the wake linearly from the rim (1) to the outer edge (0).
+                    // A tangent over [-pi/4, pi/4] falls fastest at both ends.
+                    float proximity = max(contactFilm,wakeReach * (1-cover));
+                    float fade = .5 + .5*tan((proximity-.5)*1.57079633);
+                    // Soften just the start of the thin film, leaving the dense rim intact.
+                    fade *= 1 - .20*smoothstep(.67,1,proximity);
+                    float opacity = coverage * max(smoothstep(0,.63,fresh),fade);
+                    if (opacity > .01)
                     {
-                        float3 thin = Froth(.54+.22*spray);
-                        return half4(LitSea(lerp(pigment,thin,strength*.70), gain),1);
+                        float light = lerp(dot(grain,float2(.45,.55)) + .07, .45*chop + .55*spray, fresh);
+                        light += .26*(amount-.72);
+                        light += lip * (.14*smoothstep(.06,.12,lift) - .12*_FoamSpread);
+                        light -= .16*lip*smoothstep(.16,.36,level);
+                        return half4(LitSea(lerp(pigment,Froth(light),opacity),gain),1);
                     }
                 }
                 float3 water = LitSea(pigment, gain);
