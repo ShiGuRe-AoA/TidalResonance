@@ -57,6 +57,20 @@ Shader "TidalResonance/Town Surge"
                 return run * (_WaterProfile.x + _WaterProfile.y * run);
             }
 
+            // Sample at the projected foot so a vertical column sees one moving waterline.
+            // Fade the short chop in first and leave the leading sheet undisturbed.
+            float SurfaceLift(float2 uv, float2 surface, float level)
+            {
+                float lip = FrontLift(level);
+                if (surface.r <= 0) return lip;
+                float2 foot = _Visible.xy + uv * _Visible.zw - float2(0, surface.g);
+                float depth = WaterHeight(max(0, _Surge.x - foot.y));
+                float swell = sin(dot(foot, float2(1.83, 1.48)) - 4.1 * _Surge.y);
+                float chop = sin(dot(foot, float2(-7.3, 5.25)) - 8.7 * _Surge.y);
+                return lip + .076 * smoothstep(.06,.52,depth) * swell
+                           + .028 * smoothstep(.04,.24,depth) * chop;
+            }
+
             // Distance the front must travel past this screen position to clear the surface.
             float Clearance(float2 surface, float lift)
             {
@@ -73,8 +87,10 @@ Shader "TidalResonance/Town Surge"
             // Limit foam and deflection to the part close to the local waterline.
             float Barrier(float2 uv, float level)
             {
-                float2 surface = tex2Dlod(_Receivers, float4(saturate(uv),0,0)).rg;
-                float lift = FrontLift(level);
+                uv = saturate(uv);
+                float2 surface = tex2Dlod(_Receivers, float4(uv,0,0)).rg;
+                if (surface.r <= 0) return 0;
+                float lift = SurfaceLift(uv, surface, level);
                 float delay = Clearance(surface, lift);
                 float waterHeight = WaterHeight(max(0, level + surface.g));
                 float contact = 1-smoothstep(.08,.32,surface.g - waterHeight - lift);
@@ -118,7 +134,8 @@ Shader "TidalResonance/Town Surge"
                     float2 q = uv + float2(0, high / _Visible.w);
                     if (q.y >= 1) return water;
                     float level = WaterLevel(edge-high, behind-high);
-                    float barrier = Clearance(tex2Dlod(_Receivers, float4(q,0,0)).rg, FrontLift(level));
+                    float2 surface = tex2Dlod(_Receivers, float4(q,0,0)).rg;
+                    float barrier = Clearance(surface, SurfaceLift(q, surface, level));
                     if (level <= barrier) break;
                     low = high;
                 }
@@ -128,7 +145,8 @@ Shader "TidalResonance/Town Surge"
                     float mid = (high+low)*.5;
                     float2 q = uv + float2(0, mid / _Visible.w);
                     float level = WaterLevel(edge-mid, behind-mid);
-                    float barrier = Clearance(tex2Dlod(_Receivers, float4(q,0,0)).rg, FrontLift(level));
+                    float2 surface = tex2Dlod(_Receivers, float4(q,0,0)).rg;
+                    float barrier = Clearance(surface, SurfaceLift(q, surface, level));
                     if (level <= barrier) high = mid;
                     else low = mid;
                 }
@@ -143,7 +161,8 @@ Shader "TidalResonance/Town Surge"
                 float dist = _Surge.x - p.y;
                 float lip = FrontEdge(p.x, Crest(p.x)-p.y, dist, chop, spray);
                 float sourceLevel = WaterLevel(lip,dist);
-                if (Depth(sourceLevel, Clearance(source.rg, FrontLift(sourceLevel))) > 0) return water;
+                float sourceLift = SurfaceLift(mirror, source.rg, sourceLevel);
+                if (Depth(sourceLevel, Clearance(source.rg, sourceLift)) > 0) return water;
                 float fade = 1-smoothstep(.12,reach,high);
                 float2 border = saturate(min(mirror, 1-mirror) * 64);
                 float3 reflected = tex2Dlod(_MainTex,float4(mirror,0,0)).rgb * float3(.68,.84,.94);
@@ -186,7 +205,7 @@ Shader "TidalResonance/Town Surge"
                 float edge = FrontEdge(x, d, distanceBehind, chop, spray);
                 // Start at zero depth and relax towards the mean water level behind the lip.
                 float level = WaterLevel(edge, distanceBehind);
-                float lift = FrontLift(level);
+                float lift = SurfaceLift(i.uv, receiver.rg, level);
                 float delay = Clearance(receiver.rg, lift);
                 float depth = Depth(level, delay);
                 float foam = chop*.61 + spray*.39;

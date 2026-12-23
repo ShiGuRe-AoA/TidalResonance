@@ -13,6 +13,8 @@ namespace TidalResonance.Editor
         [MenuItem("Tools/Tidal Resonance/验证高度与水面")]
         internal static void Validate()
         {
+            if (Application.isBatchMode && string.IsNullOrEmpty(UnityEngine.SceneManagement.SceneManager.GetActiveScene().path))
+                UnityEditor.SceneManagement.EditorSceneManager.OpenScene("Assets/Scenes/Main.unity");
             var previous = RenderTexture.active;
             bool async = ShaderUtil.allowAsyncCompilation;
             var sea = new Material(Resources.Load<Shader>("TownSurge"));
@@ -43,9 +45,9 @@ namespace TidalResonance.Editor
                 renderer.BindSurge(sea);
                 sea.SetVector("_WaterProfile", TownFlood.WaterProfile);
                 sea.SetVector("_Visible", new Vector4(rect.x, rect.y, rect.width, rect.height));
-                Color[] Sample(Texture background, float front, float cover)
+                Color[] Sample(Texture background, float front, float cover, float seconds = .5f)
                 {
-                    sea.SetVector("_Surge", new Vector4(front, .5f, .4f, cover));
+                    sea.SetVector("_Surge", new Vector4(front, seconds, .4f, cover));
                     Graphics.Blit(background, target, sea);
                     RenderTexture.active = target;
                     read.ReadPixels(new Rect(0, 0, 192, 128), 0, 0);
@@ -100,8 +102,7 @@ namespace TidalResonance.Editor
                             if (post[y * 192 + 96].g > .001f) rows++;
                         return rows;
                     }
-                    int tipRows = WetRows(.75f), deepRows = WetRows(3.2f);
-                    int before = WetRows(1.7f), middleRows = WetRows(2.1f), after = WetRows(2.5f);
+                    int tipRows = WetRows(.75f);
                     // Sweep across the post, compensating for the broad swell at its foot.
                     float start = -TownFlood.Crest(0, center.x, .5f);
                     int peakRows = 0;
@@ -112,11 +113,6 @@ namespace TidalResonance.Editor
                     // sheet without reaching high enough to hide the actor's body.
                     if (peakRows < 4 || peakRows > 6 || wakeRows < 1 || peakRows <= wakeRows)
                         throw new System.InvalidOperationException($"浪脊未抬高或浪后未回落 peak={peakRows} wake={wakeRows}");
-                    // Equal travel on either side of the former knee should produce similar rises.
-                    if (tipRows < 1 || tipRows > 4 || middleRows < 8 || middleRows > 11 || deepRows < 19 ||
-                        before <= tipRows || middleRows <= before || after <= middleRows || deepRows <= after ||
-                        Mathf.Abs((after - middleRows) - (middleRows - before)) > 2)
-                        throw new System.InvalidOperationException($"水深过渡异常 {tipRows}/{before}/{middleRows}/{after}/{deepRows}");
 
                     // The dry upper part of the post must not deflect water or create foam.
                     float strength = sea.GetFloat("_ReflectionStrength");
@@ -136,6 +132,51 @@ namespace TidalResonance.Editor
                         if (x != 96 && Mathf.Abs(standing[i].g - truncated[i].g) > .001f)
                             throw new System.InvalidOperationException("高出水面的轮廓产生了接触白沫或扰动");
                     }
+
+                    // Widen the post into a wall. The mean should follow the original slope
+                    // while the waterline moves across the wall even at fixed front position.
+                    for (int y = 64; y < 112; y++)
+                    {
+                        float height = (y - 64) / 32f;
+                        var row = new Color(height * sea.GetFloat("_HeightScale"), height, 0, 1);
+                        for (int x = 0; x < 192; x++) surface[y * 192 + x] = row;
+                    }
+                    roof.SetPixels(surface);
+                    roof.Apply();
+                    float WallRows(float advance, float seconds, int[] rows = null)
+                    {
+                        var wall = Sample(Texture2D.blackTexture, center.y + advance, 0, seconds);
+                        int total = 0;
+                        for (int x = 0; x < 192; x++)
+                        {
+                            int count = 0;
+                            for (int y = 64; y < 112; y++)
+                            {
+                                if (wall[y * 192 + x].g <= .001f) continue;
+                                if (count != y - 64) throw new System.InvalidOperationException($"墙面水线断裂 x={x} y={y}");
+                                count++;
+                            }
+                            if (rows != null) rows[x] = count;
+                            total += count;
+                        }
+                        return total / 192f;
+                    }
+                    float before = WallRows(1.7f, .5f), middleRows = WallRows(2.1f, .5f), after = WallRows(2.5f, .5f);
+                    var first = new int[192];
+                    var second = new int[192];
+                    float deepRows = WallRows(3.2f, .5f, first);
+                    WallRows(3.2f, .9f, second);
+                    int range = Mathf.Max(first) - Mathf.Min(first);
+                    int moved = 0;
+                    for (int x = 0; x < first.Length; x++)
+                        if (Mathf.Abs(first[x] - second[x]) >= 2) moved++;
+                    if (range < 4 || range > 9 || moved < 48)
+                        throw new System.InvalidOperationException($"墙面水线起伏异常 range={range} moved={moved}");
+                    if (tipRows < 1 || tipRows > 4 || middleRows < 8 || middleRows > 11 || deepRows < 19 ||
+                        before <= tipRows || middleRows <= before || after <= middleRows || deepRows <= after ||
+                        Mathf.Abs((after - middleRows) - (middleRows - before)) > 2)
+                        throw new System.InvalidOperationException($"水深过渡异常 {tipRows}/{before}/{middleRows}/{after}/{deepRows}");
+                    Debug.Log($"[HeightWater] wall range={range} moved={moved}/192 mean={deepRows:F2}");
 
                     // On a flat high roof the top must stay dry until overtopped.
                     System.Array.Clear(surface, 0, surface.Length);
