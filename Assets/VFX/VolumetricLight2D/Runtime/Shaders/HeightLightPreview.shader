@@ -33,9 +33,23 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             sampler2D _WeatherMap;
             sampler2D _MapMask;
             float4 _MapUV;
+            float _HasSurge, _HasCreek;
+            float4 _FloodProfile; // front, scaled linear/quadratic rise, final cover
+
+            // Negative blue encodes water and foam. A creek is a ground tile
+            // and must never override an elevated receiver such as a bridge.
+            bool IsWater(float2 uv, float4 receiver)
+            {
+                if (receiver.b < 0) return true;
+                if (_HasCreek == 0 || receiver.a != 0) return false;
+                float2 p = _MapUV.xy + uv * _MapUV.zw;
+                return all(p >= 0) && all(p < 1) && tex2Dlod(_MapMask, float4(p,0,0)).g > .5;
+            }
+
             float MapCoverage(float2 uv)
             {
                 float2 p = _MapUV.xy + uv * _MapUV.zw;
+                if (_HasSurge > 0 && tex2Dlod(_Receivers, float4(uv,0,0)).b < 0) return 1;
                 if (any(p < 0) || any(p >= 1)) return 0;
                 return tex2Dlod(_MapMask, float4(p, 0, 0)).r;
             }
@@ -488,6 +502,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             {
                 float2 uv = _PointWindow.xy + input.uv * _PointWindow.zw;
                 float4 receiver = tex2Dlod(_Receivers, float4(uv,0,0));
+                if (IsWater(uv, receiver)) return float4(1,0,-65000,0);
                 float2 foot = _RayBounds.xy + uv * _RayBounds.zw - float2(0, receiver.g);
                 float3 delta = _PointLight.xyz - float3(foot, receiver.r);
                 if (dot(delta,delta) >= _PointLight.w * _PointLight.w)
@@ -526,13 +541,16 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     _PointCore.y * (exp2(-2.5 * d2) + .1 * exp2(-.65 * d2)) : 0;
                 if ((range <= 0 && glow < .0001) || (receiver.a == 0 && MapCoverage(uv) < .5)) return 0;
                 float4 surface = tex2Dlod(_Normals, float4(uv,0,0));
-                float3 normal = receiver.a == 0 ? float3(0,0,1) : surface.xyz * 2 - 1;
+                bool sea = receiver.b < 0;
+                float3 normal = receiver.a == 0 && !sea ? float3(0,0,1) : surface.xyz * 2 - 1;
                 float facing = saturate(dot(normal, delta) * rsqrt(max(.000001, distance2)));
                 float2 start = _Viewport.xy + uv * _Viewport.zw - float2(0, receiver.g * _Field.y);
                 float2 local = (uv - _PointWindow.xy) / _PointWindow.zw;
-                float2 shadow = soft
-                    ? FilterPenumbra(_TRPointHorizontal, local, float2(0,_PointFilter.y), _PointShadow.w).rg
-                    : PointVisibility(start, receiver.r, delta, ShadowOwners(receiver.a, surface.a));
+                float2 shadow = float2(1,0);
+                [branch] if (!IsWater(uv, receiver))
+                    shadow = soft
+                        ? FilterPenumbra(_TRPointHorizontal, local, float2(0,_PointFilter.y), _PointShadow.w).rg
+                        : PointVisibility(start, receiver.r, delta, ShadowOwners(receiver.a, surface.a));
                 float visibility = shadow.x;
                 if (_PointDebug > 0)
                     return float4(1 - visibility, 0, soft ? shadow.y / MaxRadius : 0, 0) * step(.00001, range);
@@ -542,6 +560,16 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float transmission = exp(-_FogExtinction * along * sqrt(distance2));
                 float3 artwork = tex2Dlod(_TRPointSource, float4(uv,0,0)).rgb;
                 float3 diffuse = artwork * facing * transmission;
+                if (sea)
+                {
+                    float run = max(0, _FloodProfile.x - _PointLight.y);
+                    float rise = run * (_FloodProfile.y + run * _FloodProfile.z);
+                    beam *= (1 - _FloodProfile.w) * smoothstep(-.12, .08, _PointLight.z - rise);
+                    float foam = saturate(-1 - receiver.b);
+                    float3 halfDir = normalize(delta * rsqrt(max(.000001, distance2)) + float3(0,0,1.001));
+                    float glint = pow(saturate(dot(normal, halfDir)), 32) * facing;
+                    diffuse = lerp(.32 * diffuse + .16 * transmission * glint, diffuse, foam);
+                }
                 // Use the same optical path for the halo, without imprinting
                 // high-frequency eddies on the receiver through its attenuation.
                 float haze = mist, haloTransmission = transmission;
@@ -634,19 +662,21 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
 
                 // The isolated shadow view includes the footprint hidden
                 // behind sprites, matching the HTML ground projection.
+                float4 receiver = tex2D(_Receivers, input.uv);
+                bool water = IsWater(input.uv, receiver);
+                bool sea = receiver.b < 0;
                 if (_Control.z == 7)
                 {
-                    float ground = lerp(1, Shadow(input.uv, uv, 0, 0, overcast), _ShadowStrength.x);
+                    float ground = water ? 1 : lerp(1, Shadow(input.uv, uv, 0, 0, overcast), _ShadowStrength.x);
                     if (daylight > 0) ground *= lerp(1, CloudTransmission(world, 0) * FogTransmission(world, 0), saturate(daylight));
                     return float4(ground.xxx, 1);
                 }
 
-                float4 receiver = tex2D(_Receivers, input.uv);
                 float2 baseUV = uv - float2(0, receiver.g * _Field.y);
                 float z = receiver.r;
                 float4 surface = tex2D(_Normals, input.uv);
                 float3 N = surface.xyz * 2 - 1;
-                if (_Control.z == 5) return float4(receiver.a != 0 ? N * .5 + .5 : float3(0,0,0), 1);
+                if (_Control.z == 5) return float4(receiver.a != 0 || sea ? N * .5 + .5 : float3(0,0,0), 1);
                 if (_Control.z == 6) return float4((z / _Field.z).xxx, 1);
                 float air = 0;
                 float density = lerp(_Control.y, _CloudLight.y, overcast);
@@ -670,12 +700,14 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                     shaft = daylight * _RayCloud.w * tex2Dlod(_ShaftLight, float4(input.uv, 0, 0)).r;
                 if (_Control.z == 3) return float4(airColor * (air + shaft), 1);
 
-                float visibility = transmission * Shadow(input.uv, baseUV, z, ShadowOwners(receiver.a, surface.a), overcast);
+                float visibility = transmission;
+                [branch] if (!water)
+                    visibility *= Shadow(input.uv, baseUV, z, ShadowOwners(receiver.a, surface.a), overcast);
                 float facing = 1;
                 float3 L = normalize(float3(_Sun.xy, _Sun.z));
                 // Ground has no stored normal. Preserve its direct visibility
                 // and use an upward normal for the sky term only.
-                if (receiver.a != 0)
+                if (receiver.a != 0 || sea)
                 {
                     N = normalize(N);
                     facing = saturate(dot(L, N));
@@ -694,18 +726,25 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float shade = lerp(_Control.x, _CloudLight.x, overcast) * (1 - fill);
                 float tint = lerp((1 - ramp.a) * shade, 1, ramp.a * lerp(_RampParams.x, _CloudLight.z, overcast));
                 float ink = _RampParams.y > 0 && receiver.a != 0 ? saturate(.12 + 3.2 * receiver.b) : 1;
+                float foam = saturate(-1 - receiver.b);
+                if (sea) ink = lerp(.32, 1, foam);
                 float opacity = lerp(shade, tint, visibility) * ink;
                 float3 pigment = lerp(_ShadowTint * shade, ramp.rgb * tint, visibility) * ink;
 
                 // Change the amplitude even on the flat ends of the two-tone ramp.
                 // Ground has no receiver and its synthetic facing of 1 must not boost it.
-                float response = receiver.a != 0 ? (2 * facing - 1) * lerp(_RampParams.z, _CloudLight.w, overcast) : 0;
+                float response = receiver.a != 0 || sea ? (2 * facing - 1) * lerp(_RampParams.z, _CloudLight.w, overcast) : 0;
                 float darken = max(0, -response);
                 // Retain ambient light on both the artwork and the shadow tint.
                 opacity += max(0, 1 - fill - opacity) * darken;
                 pigment *= 1 - (1 - fill) * darken;
                 // Weight highlights by source luminance so ink lines stay dark.
-                float lift = max(0, response) * visibility * .32 * saturate(3.2 * receiver.b);
+                float lift = max(0, response) * visibility * .32 * (sea ? foam : saturate(3.2 * receiver.b));
+                if (sea)
+                {
+                    float glint = pow(saturate(dot(N, normalize(L + float3(0,0,1)))), 40);
+                    lift += .2 * shade * visibility * glint * (1 - foam);
+                }
                 opacity = lerp(opacity, 1, lift);
                 pigment = lerp(pigment, 1, lift);
 
@@ -766,7 +805,10 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
 
             float4 shadowMask(v2f_img input) : SV_Target
             {
-                float4 receiver = _Control.z == 7 ? 0 : tex2D(_Receivers, input.uv);
+                float4 receiver = tex2D(_Receivers, input.uv);
+                // Give water a separate filter group so it cannot brighten adjacent land.
+                if (IsWater(input.uv, receiver)) return float4(1,0,-65000,0);
+                if (_Control.z == 7) receiver = 0;
                 float2 start = _Viewport.xy + _Viewport.zw * input.uv - float2(0, receiver.g * _Field.y);
                 float surface = receiver.a == 0 ? 0 : tex2Dlod(_Normals, float4(input.uv, 0, 0)).a;
                 float2 hit = Visibility(start, receiver.r, 384, ShadowOwners(receiver.a, surface));
@@ -1163,10 +1205,13 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #pragma vertex vert_img
             #pragma fragment mapSilhouette
             sampler2D _MaskSprite;
+            float _MaskWater;
             float4 mapSilhouette(v2f_img input) : SV_Target
             {
-                clip(tex2D(_MaskSprite, input.uv).a - .05);
-                return 1;
+                float4 tile = tex2D(_MaskSprite, input.uv);
+                clip(tile.a - .05);
+                float wet = _MaskWater < 0 ? 0 : lerp(1, smoothstep(.025,.15,tile.b-tile.r), _MaskWater);
+                return float4(1, wet, 0, 1);
             }
             ENDCG
         }

@@ -45,10 +45,19 @@ namespace TidalResonance.Editor
                 renderer.BindSurge(sea);
                 sea.SetVector("_WaterProfile", TownFlood.WaterProfile);
                 sea.SetVector("_Visible", new Vector4(rect.x, rect.y, rect.width, rect.height));
+                // Isolate the sea in the shared grading pass. Dry test pixels must
+                // retain their exact background for the opacity comparisons below.
+                RenderTexture.active = renderer.overlay;
+                GL.Clear(false, true, Color.clear);
+                renderer.material.SetTexture("_GradeOverlay", renderer.overlay);
+                renderer.material.SetTexture("_MapMask", Texture2D.blackTexture);
+                renderer.material.SetFloat("_WeatherDifference", 0);
+                renderer.material.SetFloat("_DayExposure", renderer.DayExposure);
+                bool unlit = false;
                 Color[] Sample(Texture background, float front, float cover, float seconds = .5f, float flow = .4f)
                 {
                     sea.SetVector("_Surge", new Vector4(front, seconds, flow, cover));
-                    Graphics.Blit(background, target, sea);
+                    DrawSample(renderer, sea, background, target, !unlit);
                     RenderTexture.active = target;
                     read.ReadPixels(new Rect(0, 0, 192, 128), 0, 0);
                     return read.GetPixels();
@@ -72,12 +81,8 @@ namespace TidalResonance.Editor
                 // Measure foam coverage on unlit pixels, independently of the active LUT.
                 void BindUnlit()
                 {
-                    renderer.settings.colorVolumeStrength = 0;
+                    unlit = true;
                     renderer.BindSurge(sea);
-                    renderer.settings.colorVolumeStrength = 1;
-                    sea.SetVector("_ClearGain", Vector4.one);
-                    sea.SetVector("_RainGain", Vector4.one);
-                    sea.SetFloat("_DayExposure", 1);
                 }
                 BindUnlit();
                 float breakerScale = sea.GetFloat("_BreakerScale");
@@ -275,6 +280,7 @@ namespace TidalResonance.Editor
 
                     // Compare the same strip behind the roof's moving waterline under
                     // the midnight grade. Net openings must still show the water.
+                    unlit = false;
                     renderer.BindSurge(sea);
                     sea.SetTexture("_Receivers", roof);
                     var nightRidge = Sample(Texture2D.blackTexture, ridgeFront, 0);
@@ -443,6 +449,7 @@ namespace TidalResonance.Editor
                     if (foam < 224 * 2) throw new System.InvalidOperationException("水与屋顶接触处缺少白沫");
                 }
                 finally { Object.DestroyImmediate(roof); }
+                unlit = false;
                 renderer.BindSurge(sea);
                 sea.SetTexture("_Receivers", Texture2D.blackTexture);
                 var flat = Sample(Texture2D.whiteTexture, center.y, 0);
@@ -561,6 +568,7 @@ namespace TidalResonance.Editor
                 CheckSurfaceOrder();
                 int reflected = CheckBridge(renderer, water, target, read);
                 CheckColorVolume(renderer, target, read, sea, daylight);
+                CheckWaterLight(renderer, target, read, sea, rect);
                 for (int pass = 0; pass < water.passCount; pass++) water.SetPass(pass);
                 if (peak <= 0 || ShaderUtil.ShaderHasError(sea.shader) || ShaderUtil.ShaderHasError(water.shader) ||
                     ShaderUtil.ShaderHasError(coverage.shader)) throw new System.InvalidOperationException("水面或高度场绘制失败");
@@ -616,6 +624,25 @@ namespace TidalResonance.Editor
                 Debug.Log($"[LUT] 默认色体验证通过，时刻 {keys.Length}，最大 OKLab 通道误差 {peak}，运行时烘焙 {stored.BakeCount}");
             }
             finally { Object.DestroyImmediate(material); }
+        }
+
+        private static void DrawSample(HeightLightRenderer renderer, Material sea, Texture background,
+            RenderTexture target, bool grade)
+        {
+            renderer.BuildSurge(sea, target.width, target.height);
+            Graphics.Blit(background, target);
+            using var cmd = new CommandBuffer();
+            HeightLightRenderer.PaintSurge(cmd, target, sea);
+            if (grade && renderer.BindColorVolume())
+            {
+                int source = Shader.PropertyToID("_WaterAuditSource");
+                cmd.GetTemporaryRT(source, target.descriptor, FilterMode.Point);
+                cmd.Blit(target, source);
+                cmd.Blit(source, target, renderer.material, renderer.material.FindPass("SceneColorVolume"));
+                cmd.ReleaseTemporaryRT(source);
+            }
+            HeightLightRenderer.ReflectSurge(cmd, target, target.descriptor, sea);
+            Graphics.ExecuteCommandBuffer(cmd);
         }
 
         // Drive the same full-screen pass as Main with isolated, unlit swatches.
@@ -696,7 +723,7 @@ namespace TidalResonance.Editor
                         renderer.BindSurge(sea);
                         sea.SetTexture("_Receivers", Texture2D.blackTexture);
                         sea.SetFloat("_WeatherDifference", 0);
-                        Graphics.Blit(Texture2D.blackTexture, target, sea);
+                        DrawSample(renderer, sea, Texture2D.blackTexture, target, true);
                         RenderTexture.active = target;
                         read.ReadPixels(new Rect(0,0,read.width,read.height), 0,0);
                         var actual = read.GetPixels();
@@ -727,6 +754,106 @@ namespace TidalResonance.Editor
                 if (renderer.BindColorVolume()) throw new System.InvalidOperationException("关闭色体后仍在查表");
             }
             finally { Object.DestroyImmediate(tile); }
+        }
+
+        private static void CheckWaterLight(HeightLightRenderer renderer, RenderTexture target, Texture2D read,
+            Material sea, Rect rect)
+        {
+            var m = renderer.material;
+            void Read(Texture texture)
+            {
+                if (texture != target) Graphics.Blit(texture, target);
+                RenderTexture.active = target;
+                read.ReadPixels(new Rect(0, 0, target.width, target.height), 0, 0);
+            }
+
+            // Exercise the camera order, including the no-LUT fallback and the
+            // transition back to the same cached dry town after the event.
+            using var cmd = new CommandBuffer();
+            sea.SetVector("_Surge", new Vector4(rect.center.y, .5f, .4f, 0));
+            renderer.Render(rect, target.width, target.height, sea);
+            Read(m.GetTexture("_Receivers"));
+            int water = 0, foam = 0, dry = 0;
+            foreach (var c in read.GetPixels())
+            {
+                if (c.b >= 0) dry++;
+                else if (c.b < -1) foam++;
+                else if (c.r > 0) water++;
+            }
+            if (water == 0 || foam == 0 || dry == 0)
+                throw new System.InvalidOperationException($"海面受光数据缺失 water={water} foam={foam} dry={dry}");
+            Graphics.Blit(Texture2D.blackTexture, target);
+            HeightLightRenderer.PaintSurge(cmd, target, sea);
+            renderer.Composite(cmd, target);
+            HeightLightRenderer.ReflectSurge(cmd, target, target.descriptor, sea);
+            Graphics.ExecuteCommandBuffer(cmd);
+            Read(target);
+            if (!(read.GetPixel(96, 2).g > 0)) throw new System.InvalidOperationException("夜间海面未合成");
+            renderer.Render(rect, target.width, target.height);
+            if (m.GetTexture("_Receivers") != renderer.surfaces || m.GetFloat("_HasSurge") != 0)
+                throw new System.InvalidOperationException("退水后仍使用海面高度");
+            Read(m.GetTexture("_MapMask"));
+            int stream = 0, land = 0;
+            foreach (var c in read.GetPixels())
+                if (c.r > .5f) { if (c.g > .5f) stream++; else land++; }
+            if (m.GetFloat("_HasCreek") == 0 || stream == 0 || land == 0)
+                throw new System.InvalidOperationException($"地图缺少溪流或陆地 stream={stream} land={land}");
+
+            // Five equal strips under a fully blocked light. Only sea, foam and
+            // open creek should receive it. The bridge shares the creek tile.
+            var receivers = new Texture2D(5, 1, TextureFormat.RGBAFloat, false, true) { filterMode = FilterMode.Point };
+            var tiles = new Texture2D(5, 1, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Point };
+            try
+            {
+                receivers.SetPixels(new[] { new Color(.1f,0,-1,0), new Color(.1f,0,-2,0),
+                    Color.clear, new Color(.2f,0,0,1), Color.clear });
+                tiles.SetPixels(new[] { Color.black, Color.black, Color.white, Color.white, Color.red });
+                receivers.Apply();
+                tiles.Apply();
+                m.SetTexture("_Receivers", receivers);
+                m.SetTexture("_Normals", Texture2D.normalTexture);
+                m.SetTexture("_MapMask", tiles);
+                m.SetVector("_MapUV", new Vector4(0,0,1,1));
+                m.SetFloat("_HasSurge", 1);
+                m.SetVector("_FloodProfile", Vector4.zero);
+                m.SetVector("_RayCloud", Vector4.zero);
+                m.SetVector("_Sun", new Vector4(0,0,1,1));
+                m.SetVector("_Control", new Vector4(1,0,2,1));
+                m.SetTexture("_ShadowMask", Texture2D.blackTexture);
+                void Check(string light)
+                {
+                    Read(target);
+                    for (int i = 0; i < 5; i++)
+                    {
+                        float v = read.GetPixel((2*i + 1) * target.width / 10, target.height / 2).r;
+                        if (!(i < 3 ? v > .1f : v < .001f))
+                            throw new System.InvalidOperationException($"{light} 水陆投影错误 strip={i} value={v}");
+                    }
+                }
+                Graphics.Blit(renderer.heights, target, m, 0);
+                Check("方向光");
+                m.SetTexture("_TRPointHorizontal", Texture2D.blackTexture);
+                m.SetTexture("_TRPointSource", Texture2D.whiteTexture);
+                m.SetVector("_RayBounds", new Vector4(0,0,1,1));
+                m.SetVector("_PointWindow", new Vector4(0,0,1,1));
+                m.SetVector("_PointRect", new Vector4(.5f,.5f,.5f,.5f));
+                m.SetVector("_PointLight", new Vector4(.5f,.5f,1,5));
+                m.SetVector("_PointColor", Vector4.one);
+                m.SetVector("_PointCore", Vector4.zero);
+                m.SetFloat("_FogExtinction", 0);
+                cmd.Clear();
+                cmd.SetRenderTarget(target);
+                cmd.ClearRenderTarget(false, true, Color.clear);
+                cmd.DrawProcedural(Matrix4x4.identity, m, m.FindPass("pointSoft"), MeshTopology.Triangles, 6);
+                Graphics.ExecuteCommandBuffer(cmd);
+                Check("点光");
+                Debug.Log($"[HeightWater] lighting water={water} foam={foam} creek={stream} land={land}");
+            }
+            finally
+            {
+                Object.DestroyImmediate(receivers);
+                Object.DestroyImmediate(tiles);
+            }
         }
 
         private static void CheckSurgeZoom()

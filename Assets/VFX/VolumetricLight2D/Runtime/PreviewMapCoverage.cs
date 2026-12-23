@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.Tilemaps;
 using Object = UnityEngine.Object;
@@ -11,7 +12,7 @@ namespace TidalResonance.VFX
         internal Shader shader;
         internal int cullingMask = -1;
         internal System.Func<GameObject, bool> hidden;
-        private bool dirty = true, hasTilemaps;
+        private bool dirty = true, hasTilemaps, hasWater;
         private RenderTexture mask;
         private Rect area;
 
@@ -33,6 +34,7 @@ namespace TidalResonance.VFX
             // Sprite-only scenes have no tile boundary to clip against.
             var fallback = hasTilemaps ? Texture2D.blackTexture : Texture2D.whiteTexture;
             material.SetTexture("_MapMask", mask ? (Texture)mask : fallback);
+            material.SetFloat("_HasCreek", mask && hasWater ? 1 : 0);
             material.SetVector("_MapUV", mask ? new Vector4((view.x - area.x) / area.width,
                 (view.y - area.y) / area.height, view.width / area.width, view.height / area.height)
                 : new Vector4(0, 0, 1, 1));
@@ -40,7 +42,8 @@ namespace TidalResonance.VFX
 
         private void Rebuild()
         {
-            var batches = new Dictionary<Sprite, List<Matrix4x4>>();
+            var batches = new Dictionary<(int layer, int order, Sprite sprite, float water), List<Matrix4x4>>();
+            hasWater = false;
             Bounds bounds = default;
             var renderers = Object.FindObjectsByType<TilemapRenderer>(FindObjectsSortMode.None);
             hasTilemaps = false;
@@ -50,6 +53,10 @@ namespace TidalResonance.VFX
                 hasTilemaps = true;
                 var map = renderer.GetComponent<Tilemap>();
                 if (!map || map.color.a <= 0 || map.GetUsedTilesCount() == 0) continue;
+                var shore = renderer.GetComponent<ShoreWater>();
+                float water = shore && shore.isActiveAndEnabled ? shore.TileWaterMask : -1;
+                hasWater |= water >= 0;
+                int layer = SortingLayer.GetLayerValueFromID(renderer.sortingLayerID);
                 // Range queries skip empty cells even on sparsely painted maps.
                 var first = map.cellBounds.min;
                 var last = map.cellBounds.max - Vector3Int.one;
@@ -69,8 +76,9 @@ namespace TidalResonance.VFX
                     bounds.Encapsulate(matrix.MultiplyPoint3x4(b.max));
                     bounds.Encapsulate(matrix.MultiplyPoint3x4(new Vector3(b.min.x, b.max.y)));
                     bounds.Encapsulate(matrix.MultiplyPoint3x4(new Vector3(b.max.x, b.min.y)));
-                    if (!batches.TryGetValue(sprite, out var instances))
-                        batches[sprite] = instances = new List<Matrix4x4>();
+                    var key = (layer, renderer.sortingOrder, sprite, water);
+                    if (!batches.TryGetValue(key, out var instances))
+                        batches[key] = instances = new List<Matrix4x4>();
                     instances.Add(matrix);
                 }
             }
@@ -82,8 +90,11 @@ namespace TidalResonance.VFX
             if (!shader || !shader.isSupported) return;
             area = new Rect(bounds.min, bounds.size);
             float scale = Mathf.Min(64, Mathf.Min(4096, SystemInfo.maxTextureSize) / Mathf.Max(area.width, area.height));
+            var format = !hasWater ? RenderTextureFormat.R8 :
+                SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RG16)
+                    ? RenderTextureFormat.RG16 : RenderTextureFormat.ARGB32;
             mask = new RenderTexture(Mathf.CeilToInt(area.width * scale), Mathf.CeilToInt(area.height * scale),
-                0, RenderTextureFormat.R8, RenderTextureReadWrite.Linear)
+                0, format, RenderTextureReadWrite.Linear)
             {
                 filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, hideFlags = HideFlags.HideAndDontSave
             };
@@ -96,9 +107,11 @@ namespace TidalResonance.VFX
                 GL.Clear(false, true, Color.black);
                 GL.LoadOrtho();
                 int pass = stamp.FindPass("MapSilhouette");
-                foreach (var batch in batches)
+                // Opaque tiles above the stream replace its green channel with dry land.
+                foreach (var batch in batches.OrderBy(b => b.Key.layer).ThenBy(b => b.Key.order))
                 {
-                    var sprite = batch.Key;
+                    var sprite = batch.Key.sprite;
+                    stamp.SetFloat("_MaskWater", batch.Key.water);
                     var vertices = sprite.vertices;
                     var uv = sprite.uv;
                     var triangles = sprite.triangles;

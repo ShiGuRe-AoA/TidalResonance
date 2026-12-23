@@ -42,6 +42,7 @@ namespace TidalResonance.VFX
             ClearSurfaceMaps();
             ClearShore();
             ClearField();
+            ReleaseSurge();
             ReleaseMovingField();
             VfxResources.Release(weatherMap);
             VfxResources.Release(material);
@@ -700,7 +701,7 @@ namespace TidalResonance.VFX
             bakeMs = Elapsed(started);
         }
 
-        internal bool Render(Rect visible, int pixelWidth, int pixelHeight)
+        internal bool Render(Rect visible, int pixelWidth, int pixelHeight, Material surge = null)
         {
             if (visible.width <= 0 || visible.height <= 0 || pixelWidth <= 0 || pixelHeight <= 0) return false;
             if (!material)
@@ -758,6 +759,13 @@ namespace TidalResonance.VFX
             using (OverlayMarker.Auto())
             {
                 BindWeatherMap(visible, (rw + 1) / 2, (rh + 1) / 2);
+                if (surge)
+                {
+                    BindSurge(surge);
+                    surge.SetVector("_Visible", new Vector4(visible.x, visible.y, visible.width, visible.height));
+                    BuildSurge(surge, pixelWidth, pixelHeight);
+                }
+                else ReleaseSurge();
                 RenderOverlay(overlay, visible);
             }
             submitMs = Elapsed(submit);
@@ -767,11 +775,11 @@ namespace TidalResonance.VFX
         private int sceneWidth, sceneHeight;
         internal readonly SceneColorVolume colorVolume = new SceneColorVolume();
 
-        internal bool BindColorVolume(Material target = null)
+        internal bool BindColorVolume()
         {
             if (!settings.cycling || settings.colorVolumeStrength <= 0 || view != 0) return false;
             int index = DayInterval(hour, out float t, out _);
-            return colorVolume.Bind(target ? target : material, settings.dayKeys, index, t, settings.colorVolumeStrength);
+            return colorVolume.Bind(material, settings.dayKeys, index, t, settings.colorVolumeStrength);
         }
 
         internal void Composite(CommandBuffer cmd, RenderTargetIdentifier target)
@@ -825,7 +833,7 @@ namespace TidalResonance.VFX
 
         private void RenderOverlay(RenderTexture target, Rect bounds)
         {
-            if (view == 0) coverage.Bind(material, bounds);
+            if (view == 0 || view == 2 || view == 7) coverage.Bind(material, bounds);
             float a = CurrentDirection * Mathf.Deg2Rad;
             float slope = Mathf.Tan(Mathf.Min(CurrentElevation, 89.99f) * Mathf.Deg2Rad);
             Vector2 sunDirection = new Vector2(Mathf.Sin(a), Mathf.Cos(a));

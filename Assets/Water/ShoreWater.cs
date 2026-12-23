@@ -17,6 +17,9 @@ namespace TidalResonance
         static readonly List<Renderer> hidden = new List<Renderer>();
         Renderer surface;
         Material original, instance;
+        // Match the untinted tile mask used by the reflection shader.
+        internal float TileWaterMask => instance && (!shoreline || shoreline == transform)
+            ? instance.GetFloat("_BlueTileMask") : 0;
         Tilemap map;
         readonly ShoreGrid grid = new ShoreGrid();
         bool dirty;

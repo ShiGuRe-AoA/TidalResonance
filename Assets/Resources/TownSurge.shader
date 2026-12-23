@@ -4,9 +4,7 @@ Shader "TidalResonance/Town Surge"
     {
         [HideInInspector] _MainTex ("Lit town", 2D) = "black" {}
         _ReflectionStrength ("Reflection strength", Range(0,1)) = .38
-        [HideInInspector] _GradeA ("Current time LUT", 3D) = "" {}
-        [HideInInspector] _GradeB ("Next time LUT", 3D) = "" {}
-        [HideInInspector] _DayExposure ("Exposure", Float) = 1
+        [HideInInspector] _WaterProfile ("Depth coefficients", Vector) = (0,0,0,0)
         _BreakerScale ("Main breaker width", Range(1,3)) = 2
         [HideInInspector] _FoamSpread ("Breaker spread", Range(0,1)) = 1
         _Surge ("Front, seconds, relative travel, cover", Vector) = (0,0,0,0)
@@ -14,22 +12,32 @@ Shader "TidalResonance/Town Surge"
     SubShader
     {
         Tags { "Queue"="Transparent+50" "RenderType"="Transparent" "RenderPipeline"="UniversalPipeline" }
+        Cull Off ZWrite Off ZTest Always
+        CGINCLUDE
+        #include "UnityCG.cginc"
+        float4 _Visible, _Surge;
+        sampler2D _SurgePaint;
+        v2f_img Fullscreen(uint id : SV_VertexID)
+        {
+            v2f_img o = (v2f_img)0;
+            o.uv = float2((id << 1) & 2, id & 2);
+            o.pos = float4(o.uv * 2 - 1,0,1);
+            #if UNITY_UV_STARTS_AT_TOP
+                o.pos.y = -o.pos.y;
+            #endif
+            return o;
+        }
+        ENDCG
         Pass
         {
-            Tags { "LightMode"="Universal2D" }
-            Cull Off ZWrite Off ZTest Always
-            Blend Off
+            Name "SurgeSurface"
             CGPROGRAM
             #pragma target 3.5
-            #pragma vertex vert_img
-            #pragma fragment Frag
-            #include "UnityCG.cginc"
-            #include "Assets/VFX/VolumetricLight2D/Runtime/Shaders/SceneColorVolume.cginc"
-            float4 _Visible, _Surge, _WaterProfile;
-            float3 _ClearGain, _RainGain;
-            sampler2D _WeatherMap;
-            sampler2D _MainTex, _Receivers;
-            float _BreakerScale, _FoamSpread, _WeatherDifference, _HeightScale, _DayExposure, _ReflectionStrength;
+            #pragma vertex Fullscreen
+            #pragma fragment Surface
+            float4 _WaterProfile;
+            sampler2D _WeatherMap, _Receivers, _DryNormals;
+            float _BreakerScale, _FoamSpread, _WeatherDifference, _HeightScale;
             float Hash(float2 p)
             {
                 float3 q = frac(p.xyx * float3(.1031,.1030,.0973));
@@ -194,53 +202,6 @@ Shader "TidalResonance/Town Surge"
                 return lerp(edge, behind, smoothstep(0,1.65,edge));
             }
 
-            // Find the first dry surface upscreen. The pivot moves with the contact line,
-            // including when the water climbs an exposed wall below the main front.
-            float3 ReflectTown(float2 uv, float edge, float behind, float2 ripple, float3 water)
-            {
-                const float reach = 1.4;
-                float low = 0, high = 0;
-                [loop] for (int n = 1; n <= 8; n++)
-                {
-                    high = n * (reach / 8);
-                    float2 q = uv + float2(0, high / _Visible.w);
-                    if (q.y >= 1) return water;
-                    float level = WaterLevel(edge-high, behind-high);
-                    float2 surface = tex2Dlod(_Receivers, float4(q,0,0)).rg;
-                    float barrier = Clearance(surface, SurfaceLift(q, surface, level));
-                    if (level <= barrier) break;
-                    low = high;
-                }
-                if (low >= high) return water;
-                [unroll] for (int j = 0; j < 3; j++)
-                {
-                    float mid = (high+low)*.5;
-                    float2 q = uv + float2(0, mid / _Visible.w);
-                    float level = WaterLevel(edge-mid, behind-mid);
-                    float2 surface = tex2Dlod(_Receivers, float4(q,0,0)).rg;
-                    float barrier = Clearance(surface, SurfaceLift(q, surface, level));
-                    if (level <= barrier) high = mid;
-                    else low = mid;
-                }
-                float2 offset = float2(0, high * (1 + 1/.88)) + ripple * float2(.046,.015);
-                float2 mirror = uv + offset / _Visible.zw;
-                if (any(mirror <= 0) || any(mirror >= 1)) return water;
-                float4 source = tex2Dlod(_Receivers, float4(mirror,0,0));
-                if (source.r <= .001) return water;
-                // Recheck at the actual rippled source. The crest may differ across a thin post.
-                float2 p = floor((_Visible.xy + mirror * _Visible.zw) * 50) * .02;
-                float chop, spray;
-                float dist = _Surge.x - p.y;
-                float lip = FrontEdge(p.x, Crest(p.x)-p.y, dist, chop, spray);
-                float sourceLevel = WaterLevel(lip,dist);
-                float sourceLift = SurfaceLift(mirror, source.rg, sourceLevel);
-                if (Depth(sourceLevel, Clearance(source.rg, sourceLift)) > 0) return water;
-                float fade = 1-smoothstep(.12,reach,high);
-                float2 border = saturate(min(mirror, 1-mirror) * 64);
-                float3 reflected = tex2Dlod(_MainTex,float4(mirror,0,0)).rgb * float3(.68,.84,.94);
-                return lerp(water, reflected, _ReflectionStrength * fade * border.x * border.y);
-            }
-
             float3 Froth(float light)
             {
                 // Stepped shadow, body and highlights keep the pixel-scale relief.
@@ -248,24 +209,43 @@ Shader "TidalResonance/Town Surge"
                 return lerp(float3(.32,.44,.50),float3(.496,.605,.627),shade);
             }
 
-            // Treat the complete unlit pixel like a sprite, including depth and foam.
-            float3 LitSea(float3 rgb, float3 gain)
+            // The lighting renderer keeps the dry receiver maps for wetting tests.
+            // Only the frame's visible surfaces are replaced by water.
+            struct Layers
             {
-                return SceneGrade(rgb, gain, _ClearGain) * _DayExposure;
+                float4 paint : SV_Target0;
+                float4 receiver : SV_Target1;
+                float4 normal : SV_Target2;
+            };
+
+            Layers Dry(float2 uv)
+            {
+                Layers o;
+                o.paint = 0;
+                o.receiver = tex2Dlod(_Receivers,float4(uv,0,0));
+                o.normal = tex2Dlod(_DryNormals,float4(uv,0,0));
+                return o;
             }
 
-            half4 Frag(v2f_img i) : SV_Target
+            Layers Wet(float3 rgb, float foam, float2 slope, float height, float offset)
+            {
+                Layers o;
+                o.paint = float4(rgb,1);
+                // Negative B identifies water and carries foam coverage. Zero owner
+                // prevents the submerged sprite from being treated as a light fixture.
+                o.receiver = float4(max(0,height)*_HeightScale,offset,-1-foam,0);
+                o.normal = float4(normalize(float3(slope,1))*.5+.5,0);
+                return o;
+            }
+
+            Layers Surface(v2f_img i)
             {
                 float2 p = floor((_Visible.xy + i.uv * _Visible.zw) * 50) * .02;
-                float overcast = tex2D(_WeatherMap, i.uv).r * _WeatherDifference;
-                float3 gain = lerp(_ClearGain, _RainGain, overcast);
                 float x = p.x;
-                // Read the lit town only on dry land or at a mirrored source point.
                 float distanceBehind = _Surge.x - p.y;
                 float d = Crest(x) - p.y;
-                // Only the end-of-day curtain may override a roof still above the water.
                 float cover = _Surge.w;
-                if (d < -.54 && cover == 0) return tex2Dlod(_MainTex,float4(i.uv,0,0));
+                if (d < -.54 && cover == 0) return Dry(i.uv);
 
                 // Projected height delays wetting, never the phase of the wave or foam.
                 float4 receiver = tex2Dlod(_Receivers, float4(i.uv,0,0));
@@ -282,14 +262,16 @@ Shader "TidalResonance/Town Surge"
                 float depth = Depth(level, delay);
                 float foam = chop*.61 + spray*.39;
                 float2 face = SurfaceFoam(i.uv,receiver,x,level,lift,d) * (1-cover);
+                // Use the same foot and rise as the contact line, then release
+                // the projection once the wall is under water.
+                float attached = 1-smoothstep(0,1.15,depth);
+                float offset = receiver.g * attached;
+                float height = WaterHeight(max(0,level+offset)) + lerp(FrontLift(level),lift,attached);
                 if (depth <= 0)
                 {
-                    if (face.x > .5)
-                        return half4(LitSea(Froth(foam),gain),1);
-                    // Discrete spray ahead of the lip cannot paint a dry roof.
-                    if (delay == 0 && spray+chop*.36+edge*1.1 > .95)
-                        return half4(LitSea(Froth(foam), gain),1);
-                    return tex2Dlod(_MainTex,float4(i.uv,0,0));
+                    if (face.x > .5 || (delay == 0 && spray+chop*.36+edge*1.1 > .95))
+                        return Wet(Froth(foam),1,float2(chop,spray)-.5,height,offset);
+                    return Dry(i.uv);
                 }
 
                 // Deflect nearby ripples away from the obstacle, leaving the main swell continuous.
@@ -334,8 +316,11 @@ Shader "TidalResonance/Town Surge"
                 // Break up the reflected sky into broad facets and short horizontal glints.
                 float streak = Noise(flow * float2(2,11) + .32*drift);
                 float ripple = Noise(flow * float2(6,32) + .48*drift);
+                float2 slope = (float2(streak,ripple)-.5)*float2(.75,1.05);
+                slope.y += .26 * (1-smoothstep(0,.45,edge));
                 float facets = floor(saturate(drift*.52 + streak*.35 + ripple*.2)*6)/6;
                 float facing = streak*.7 + ripple*.3;
+                float overcast = tex2Dlod(_WeatherMap, float4(i.uv,0,0)).r * _WeatherDifference;
                 float glint = smoothstep(.77,.85,facing) * (.32 + .68*drift) * (1 - .7*overcast);
                 // Shade the continuous surface. Reusing the wetting delay here
                 // would paint a bright copy of each submerged roof on the sea.
@@ -399,16 +384,75 @@ Shader "TidalResonance/Town Surge"
                         light += .26*(amount-.72);
                         light += lip * (.14*smoothstep(.06,.12,lift) - .12*_FoamSpread);
                         light -= .16*lip*smoothstep(.16,.36,level);
-                        return half4(LitSea(lerp(pigment,Froth(light),opacity),gain),1);
+                        return Wet(lerp(pigment,Froth(light),opacity),opacity,slope,height,offset);
                     }
                 }
-                float3 water = LitSea(pigment, gain);
-                if (cover < 1 && _ReflectionStrength > 0)
+                return Wet(pigment,0,slope,height,offset);
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "PaintSurge"
+            ColorMask RGB
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex Fullscreen
+            #pragma fragment Paint
+            float4 Paint(v2f_img i) : SV_Target
+            {
+                float4 paint = tex2Dlod(_SurgePaint, float4(i.uv,0,0));
+                clip(paint.a - .5);
+                return paint;
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "ReflectLitTown"
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex vert_img
+            #pragma fragment Reflect
+            sampler2D _MainTex, _WetReceivers, _WetNormals;
+            float _ReflectionStrength;
+
+            float4 Reflect(v2f_img i) : SV_Target
+            {
+                float2 uv = i.uv;
+                float4 lit = tex2Dlod(_MainTex,float4(uv,0,0));
+                // Only gaps in the foam see a reflection. Search the exact wet mask
+                // generated this frame, including crests and projected roof tops.
+                if (tex2Dlod(_WetReceivers,float4(uv,0,0)).b != -1 || _Surge.w >= 1) return lit;
+                const float reach = 1.4;
+                float low = 0, high = 0;
+                [loop] for (int n = 1; n <= 8; n++)
                 {
-                    float2 rippleOffset = float2(streak,ripple)-.5;
-                    water = lerp(ReflectTown(i.uv, edge, distanceBehind, rippleOffset, water), water, cover);
+                    high = n * (reach / 8);
+                    float2 q = uv + float2(0,high/_Visible.w);
+                    if (q.y >= 1) return lit;
+                    if (tex2Dlod(_WetReceivers,float4(q,0,0)).b >= 0) break;
+                    low = high;
                 }
-                return half4(water,1);
+                if (low >= high) return lit;
+                [unroll] for (int j = 0; j < 3; j++)
+                {
+                    float mid = (high+low)*.5;
+                    float2 q = uv + float2(0,mid/_Visible.w);
+                    if (tex2Dlod(_WetReceivers,float4(q,0,0)).b >= 0) high = mid;
+                    else low = mid;
+                }
+                float2 ripple = tex2Dlod(_WetNormals,float4(uv,0,0)).xy * 2 - 1;
+                float2 offset = float2(0,high*(1+1/.88)) + ripple*float2(.065,.018);
+                float2 mirror = uv + offset / _Visible.zw;
+                if (any(mirror <= 0) || any(mirror >= 1)) return lit;
+                float4 source = tex2Dlod(_WetReceivers,float4(mirror,0,0));
+                if (source.r <= .001 || source.b < 0) return lit;
+                float fade = (1-smoothstep(.12,reach,high)) * (1-_Surge.w);
+                float2 border = saturate(min(mirror,1-mirror)*64);
+                float3 reflected = tex2Dlod(_MainTex,float4(mirror,0,0)).rgb * float3(.68,.84,.94);
+                lit.rgb = lerp(lit.rgb,reflected,_ReflectionStrength*fade*border.x*border.y);
+                return lit;
             }
             ENDCG
         }

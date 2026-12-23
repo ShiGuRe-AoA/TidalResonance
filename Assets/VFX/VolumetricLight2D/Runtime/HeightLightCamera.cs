@@ -22,7 +22,6 @@ namespace TidalResonance.VFX
         internal Material Surge { get; set; }
         internal HeightLightRenderer.SurgeZoom SurgeZoom { get; set; }
         internal HeightLightRenderer WaterGeometry => isActiveAndEnabled && !reload ? lighting : null;
-        private static readonly int FloodSource = Shader.PropertyToID("_FloodSource");
         private HeightLightRenderer lighting;
         private MapCoverage coverage;
         private FogWorld fog;
@@ -161,40 +160,22 @@ namespace TidalResonance.VFX
             using (AdvanceMarker.Auto()) Advance();
             var bounds = HeightLightRenderer.VisibleBounds(camera);
             lighting.surgeZoom = Surge ? SurgeZoom : default;
-            bool ready = lighting.Render(bounds, desc.width, desc.height);
-            // RenderOverlay reads the fog density first. Record the visible fog before the light blend.
+            bool ready = lighting.Render(bounds, desc.width, desc.height, Surge);
             using (CompositeMarker.Auto())
             {
-                if (ready)
+                if (ready) fog?.Composite(cmd, target, desc, bounds);
+                else if (Surge)
                 {
-                    fog?.Composite(cmd, target, desc, bounds);
-                    lighting.Composite(cmd, target);
-                }
-                // Draw the surge last so submerged buildings cannot cast shadows onto the sea.
-                if (Surge)
-                {
-                    if (ready) lighting.BindSurge(Surge);
-                    else
-                    {
-                        Surge.SetVector("_GradeParams", Vector4.zero);
-                        Surge.SetFloat("_DayExposure", 1);
-                        Surge.SetVector("_ClearGain", Vector4.one);
-                        Surge.SetVector("_RainGain", Vector4.one);
-                        Surge.SetFloat("_WeatherDifference", 0);
-                        Surge.SetTexture("_Receivers", Texture2D.blackTexture);
-                        Surge.SetFloat("_HeightScale", 1);
-                    }
+                    Surge.SetFloat("_WeatherDifference", 0);
+                    Surge.SetTexture("_Receivers", Texture2D.blackTexture);
+                    Surge.SetTexture("_DryNormals", Texture2D.grayTexture);
+                    Surge.SetFloat("_HeightScale", 1);
                     Surge.SetVector("_Visible", new Vector4(bounds.x, bounds.y, bounds.width, bounds.height));
-                    // Mirror exposed surfaces from the lit town. Only allocate during the event.
-                    var copy = desc;
-                    copy.depthBufferBits = 0;
-                    copy.msaaSamples = 1;
-                    copy.bindMS = false;
-                    cmd.GetTemporaryRT(FloodSource, copy, FilterMode.Point);
-                    cmd.Blit(target, FloodSource);
-                    cmd.Blit(FloodSource, target, Surge, 0);
-                    cmd.ReleaseTemporaryRT(FloodSource);
+                    lighting.BuildSurge(Surge, desc.width, desc.height);
                 }
+                if (Surge) HeightLightRenderer.PaintSurge(cmd, target, Surge);
+                if (ready) lighting.Composite(cmd, target);
+                if (ready && Surge) HeightLightRenderer.ReflectSurge(cmd, target, desc, Surge);
             }
         }
     }
