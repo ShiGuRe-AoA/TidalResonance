@@ -309,9 +309,14 @@ namespace TidalResonance.Editor
                 settings.farStrength, 0, 1));
             settings.grassHeight = EditorGUILayout.IntSlider(new GUIContent("草叶高度（像素）",
                 "仅影响 HeightShapes 的 Grass Tiles 上的方向光和点光投影。0 关闭草形，100 像素为 1 世界单位。"),
-                settings.grassHeight, 0, 8);
+                settings.grassHeight, 0, MaxGrassHeight);
             using (new EditorGUI.DisabledScope(settings.grassHeight == 0))
+            {
+                settings.grassWidth = EditorGUILayout.IntSlider(new GUIContent("草叶宽度（像素）",
+                    "控制投影边缘的单片草叶宽度。1 恢复原来的细草，调宽后草簇间距会同步增大。"),
+                    settings.grassWidth, 1, 4);
                 settings.grassTips = EditorGUILayout.Toggle("草尖透光", settings.grassTips);
+            }
             settings.cloudRays = EditorGUILayout.ToggleLeft("云隙光 · 隐形云层", settings.cloudRays, EditorStyles.boldLabel);
             if (settings.cloudRays)
             {

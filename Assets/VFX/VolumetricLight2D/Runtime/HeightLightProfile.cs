@@ -22,7 +22,8 @@ namespace TidalResonance.VFX
 
         public float direction = 310, elevation = 32, strength = .62f, softness = .5f, fog = .48f;
         public float farStrength = .32f;
-        public int grassHeight = 4;
+        public int grassHeight = 6;
+        public int grassWidth = 2;
         public bool grassTips = true;
         internal const float DefaultSoftDistance = 2f;
         public float contactSoftness, softDistance = DefaultSoftDistance;

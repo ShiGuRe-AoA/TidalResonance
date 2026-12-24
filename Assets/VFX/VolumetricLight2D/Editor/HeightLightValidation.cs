@@ -75,15 +75,25 @@ namespace TidalResonance.Editor
                 var flat = Sample();
                 settings.grassHeight = 4;
                 settings.grassTips = false;
+                settings.grassWidth = 1;
+                var thin = Sample();
+                settings.grassWidth = 4;
                 var edge = Sample();
+                var saved = JsonUtility.FromJson<HeightLightSettings>(JsonUtility.ToJson(settings));
+                Check(saved.grassWidth == 4 && saved.grassHeight == 4, "Grass dimensions lost on save");
                 settings.grassTips = true;
                 var grass = Sample();
                 var point = Sample(true);
                 var moved = Sample(false, .08f);
-                int changed = 0, tips = 0;
+                int changed = 0, tips = 0, thinTransitions = 0, wideTransitions = 0;
                 for (int i = 0; i < grass.Length; ++i)
                 {
                     int x = i % size, y = i / size;
+                    if (x > size / 2)
+                    {
+                        if (thin[i].r != thin[i - 1].r) ++thinTransitions;
+                        if (edge[i].r != edge[i - 1].r) ++wideTransitions;
+                    }
                     if (x < size / 2) Check(grass[i].r == flat[i].r, "Grass leaked onto plain ground");
                     if (edge[i].r != flat[i].r)
                     {
@@ -95,6 +105,7 @@ namespace TidalResonance.Editor
                     Check(point[i].r + grass[i].r == 255, "Point and sun masks disagree");
                 }
                 Check(changed > 10 && tips > 5, "Missing grass edge or tip transmission");
+                Check(wideTransitions > 0 && wideTransitions < thinTransitions, "Wider blades should form longer runs");
                 receiver.SetPixel(0, 0, Color.black); // nonzero owner on top of grass
                 receiver.Apply();
                 m.SetVector("_Sun", new Vector4(0, 0, 1, 1));
@@ -106,7 +117,7 @@ namespace TidalResonance.Editor
                 for (int i = 0; i < raised.Length; ++i)
                     Check(raised[i].r == reference[i].r, "Grass leaked onto elevated object");
                 Check(!ShaderUtil.ShaderHasError(shader), "Grass shader compilation failed");
-                Debug.Log($"[GrassShadow] OK edge={changed} tips={tips}");
+                Debug.Log($"[GrassShadow] OK edge={changed} tips={tips} transitions={thinTransitions}/{wideTransitions}");
             }
             finally
             {

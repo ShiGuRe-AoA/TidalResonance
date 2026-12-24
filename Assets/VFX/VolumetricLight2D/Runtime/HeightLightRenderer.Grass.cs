@@ -5,19 +5,21 @@ namespace TidalResonance.VFX
     internal sealed partial class HeightLightRenderer
     {
         private const int GrassSize = 192;
+        internal const int MaxGrassHeight = 15;
         private const float GrassPixelsPerUnit = 100;
         private Texture2D grassOffsets;
-        private int bakedGrassHeight;
+        private int bakedGrassHeight, bakedGrassWidth;
 
         internal void BindGrass(bool hasGrass)
         {
-            int height = hasGrass ? Mathf.Clamp(settings.grassHeight, 0, 8) : 0;
+            int height = hasGrass ? Mathf.Clamp(settings.grassHeight, 0, MaxGrassHeight) : 0;
             if (height == 0)
             {
                 material.SetVector("_GrassParams", Vector4.zero);
                 return;
             }
-            if (!grassOffsets || height != bakedGrassHeight)
+            int width = Mathf.Clamp(settings.grassWidth, 1, 4);
+            if (!grassOffsets || height != bakedGrassHeight || width != bakedGrassWidth)
             {
                 VfxResources.Release(grassOffsets);
                 grassOffsets = new Texture2D(GrassSize, GrassSize, TextureFormat.RGBA32, false, true)
@@ -25,9 +27,10 @@ namespace TidalResonance.VFX
                     name = "Grass shadow offsets", hideFlags = HideFlags.HideAndDontSave,
                     filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Repeat
                 };
-                grassOffsets.SetPixels32(GrassField(height));
+                grassOffsets.SetPixels32(GrassField(height, width));
                 grassOffsets.Apply(false, true);
                 bakedGrassHeight = height;
+                bakedGrassWidth = width;
             }
             material.SetTexture("_GrassOffsets", grassOffsets);
             material.SetVector("_GrassParams", new Vector4(GrassPixelsPerUnit / GrassSize,
@@ -36,7 +39,7 @@ namespace TidalResonance.VFX
 
         // Bake the prototype's tufts once. A blade crossing a tile edge wraps
         // around to the other side. World Y points up, unlike HTML canvas Y.
-        private static Color32[] GrassField(int height)
+        private static Color32[] GrassField(int height, int width)
         {
             uint seed = 9183;
             float Random01()
@@ -56,11 +59,16 @@ namespace TidalResonance.VFX
                 for (int i = 0; i < count; ++i)
                 {
                     int h = Mathf.RoundToInt(height * (.32f + .68f * Random01()));
+                    // Consume the same random sequence on every row at all widths.
+                    // Space the tufts horizontally without changing their lean or height.
+                    if (x * width >= GrassSize) continue;
                     int slope = i == 0 ? -lean : i == 1 ? 0 : lean;
                     for (int dy = 1; dy <= h; ++dy)
                     {
                         int dx = Mathf.RoundToInt(slope * dy * .44f);
-                        field[Index(x + i + dx, root + dy)] = new Color32((byte)(128 - dx), (byte)(128 - dy), 0, 255);
+                        var offset = new Color32((byte)(128 - dx), (byte)(128 - dy), 0, 255);
+                        for (int column = 0; column < width; ++column)
+                            field[Index((x + i) * width + dx + column, root + dy)] = offset;
                     }
                 }
             }
