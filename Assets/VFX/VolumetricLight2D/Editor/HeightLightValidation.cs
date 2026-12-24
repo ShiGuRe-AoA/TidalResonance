@@ -15,6 +15,109 @@ namespace TidalResonance.Editor
             if (!passed) throw new InvalidOperationException(message);
         }
 
+        [MenuItem("Tools/Tidal Resonance/验证草地投影")]
+        internal static void CheckGrass()
+        {
+            const int size = 128;
+            var shader = AssetDatabase.LoadAssetAtPath<Shader>(RoofSilhouette.ShaderPath);
+            Check(shader && shader.isSupported, "Height light shader unavailable");
+            var previous = RenderTexture.active;
+            bool async = ShaderUtil.allowAsyncCompilation;
+            using var coverage = new MapCoverage { shader = shader };
+            var settings = new HeightLightSettings();
+            using var renderer = new HeightLightRenderer(settings, coverage);
+            var m = renderer.material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
+            var target = RenderTexture.GetTemporary(size, size, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+            var pixels = new Texture2D(size, size, TextureFormat.RGBA32, false, true);
+            var shadow = new Texture2D(1, 2, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Point };
+            var tiles = new Texture2D(2, 1, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Point };
+            var receiver = new Texture2D(1, 1, TextureFormat.RGBA32, false, true);
+            try
+            {
+                ShaderUtil.allowAsyncCompilation = false;
+                // Identical step masks for the two lights. The left half is plain ground.
+                shadow.SetPixels(new[] { Color.black, Color.red });
+                tiles.SetPixels(new[] { Color.red, new Color(1, .25f, 0) });
+                receiver.SetPixel(0, 0, Color.clear);
+                shadow.Apply();
+                tiles.Apply();
+                receiver.Apply();
+                m.SetTexture("_Receivers", receiver);
+                m.SetTexture("_MapMask", tiles);
+                m.SetTexture("_ShadowMask", shadow);
+                m.SetTexture("_TRPointHorizontal", shadow);
+                m.SetVector("_Control", new Vector4(1, 0, 2, 1));
+                m.SetVector("_PointRect", new Vector4(.64f, .64f, .64f, .64f));
+                m.SetVector("_PointLight", new Vector4(.64f, .64f, 1, 5));
+                m.SetFloat("_PointDebug", 1);
+                foreach (string name in new[] { "_MapUV", "_PointWindow" })
+                    m.SetVector(name, new Vector4(0, 0, 1, 1));
+                using var cmd = new CommandBuffer();
+                Color32[] Sample(bool point = false, float x = 0)
+                {
+                    renderer.BindGrass(true);
+                    m.SetVector("_RayBounds", new Vector4(x, 0, 1.28f, 1.28f));
+                    if (!point) Graphics.Blit(Texture2D.blackTexture, target, m, 0);
+                    else
+                    {
+                        cmd.Clear();
+                        cmd.SetRenderTarget(target);
+                        cmd.ClearRenderTarget(false, true, Color.clear);
+                        cmd.DrawProcedural(Matrix4x4.identity, m, m.FindPass("pointSoft"), MeshTopology.Triangles, 6);
+                        Graphics.ExecuteCommandBuffer(cmd);
+                    }
+                    RenderTexture.active = target;
+                    pixels.ReadPixels(new Rect(0, 0, size, size), 0, 0);
+                    return pixels.GetPixels32();
+                }
+
+                settings.grassHeight = 0;
+                var flat = Sample();
+                settings.grassHeight = 4;
+                settings.grassTips = false;
+                var edge = Sample();
+                settings.grassTips = true;
+                var grass = Sample();
+                var point = Sample(true);
+                var moved = Sample(false, .08f);
+                int changed = 0, tips = 0;
+                for (int i = 0; i < grass.Length; ++i)
+                {
+                    int x = i % size, y = i / size;
+                    if (x < size / 2) Check(grass[i].r == flat[i].r, "Grass leaked onto plain ground");
+                    if (edge[i].r != flat[i].r)
+                    {
+                        Check(y >= 64 && y < 68, "Blade exceeds its configured height");
+                        ++changed;
+                    }
+                    if (grass[i].r > edge[i].r) ++tips;
+                    if (x >= 72 && x < 118) Check(moved[i].r == grass[i + 8].r, "Grass moved with camera");
+                    Check(point[i].r + grass[i].r == 255, "Point and sun masks disagree");
+                }
+                Check(changed > 10 && tips > 5, "Missing grass edge or tip transmission");
+                receiver.SetPixel(0, 0, Color.black); // nonzero owner on top of grass
+                receiver.Apply();
+                m.SetVector("_Sun", new Vector4(0, 0, 1, 1));
+                m.SetTexture("_Normals", Texture2D.whiteTexture);
+                var raised = Sample();
+                settings.grassHeight = 0;
+                var reference = Sample();
+                Check(reference[reference.Length - 1].r > 0, "Elevated receiver missing");
+                for (int i = 0; i < raised.Length; ++i)
+                    Check(raised[i].r == reference[i].r, "Grass leaked onto elevated object");
+                Check(!ShaderUtil.ShaderHasError(shader), "Grass shader compilation failed");
+                Debug.Log($"[GrassShadow] OK edge={changed} tips={tips}");
+            }
+            finally
+            {
+                ShaderUtil.allowAsyncCompilation = async;
+                RenderTexture.active = previous;
+                RenderTexture.ReleaseTemporary(target);
+                foreach (var texture in new[] { pixels, shadow, tiles, receiver })
+                    UnityEngine.Object.DestroyImmediate(texture);
+            }
+        }
+
         [MenuItem("Tools/Tidal Resonance/验证昼夜角度曲线")]
         private static void CheckOrbit()
         {

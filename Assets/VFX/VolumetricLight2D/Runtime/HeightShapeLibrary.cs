@@ -16,10 +16,18 @@ namespace TidalResonance.VFX
 
         public Group[] objects;
         public Group[] tiles;
+        [Tooltip("接收草形投影的地面瓦片。只添加整格草地，不改变遮挡物分类。")]
+        public Sprite[] grassTiles;
         private Dictionary<Sprite, LightShape> objectIndex, tileIndex;
         private static HeightShapeLibrary current;
 
         private void OnValidate() => objectIndex = tileIndex = null;
+
+        internal static HashSet<Sprite> GrassTiles()
+        {
+            if (!current) current = Resources.Load<HeightShapeLibrary>("HeightShapes");
+            return current && current.grassTiles != null ? new HashSet<Sprite>(current.grassTiles) : null;
+        }
 
         private static Dictionary<Sprite, LightShape> Index(Group[] groups)
         {

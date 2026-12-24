@@ -307,6 +307,11 @@ namespace TidalResonance.Editor
             settings.farStrength = Mathf.Min(settings.strength, EditorGUILayout.Slider(new GUIContent("远端投影强度",
                 "不超过接地端强度，与柔化共用远端距离。两端同值可关闭衰减，关闭柔化后仍可衰减。"),
                 settings.farStrength, 0, 1));
+            settings.grassHeight = EditorGUILayout.IntSlider(new GUIContent("草叶高度（像素）",
+                "仅影响 HeightShapes 的 Grass Tiles 上的方向光和点光投影。0 关闭草形，100 像素为 1 世界单位。"),
+                settings.grassHeight, 0, 8);
+            using (new EditorGUI.DisabledScope(settings.grassHeight == 0))
+                settings.grassTips = EditorGUILayout.Toggle("草尖透光", settings.grassTips);
             settings.cloudRays = EditorGUILayout.ToggleLeft("云隙光 · 隐形云层", settings.cloudRays, EditorStyles.boldLabel);
             if (settings.cloudRays)
             {

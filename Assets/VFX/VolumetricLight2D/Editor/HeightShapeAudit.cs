@@ -10,6 +10,62 @@ namespace TidalResonance.Editor
 {
     internal static class HeightShapeAudit
     {
+        // Batch entry point. Keep the mask test independent of any particular map.
+        internal static void ValidateGrass()
+        {
+            HeightLightValidation.CheckGrass();
+            if (Application.isBatchMode && string.IsNullOrEmpty(UnityEngine.SceneManagement.SceneManager.GetActiveScene().path))
+                UnityEditor.SceneManagement.EditorSceneManager.OpenScene("Assets/Scenes/Main.unity");
+            var shader = AssetDatabase.LoadAssetAtPath<Shader>(RoofSilhouette.ShaderPath);
+            using var coverage = new MapCoverage { shader = shader };
+            var settings = new HeightLightSettings { direction = 30, elevation = 48, grassTips = false };
+            using var renderer = new HeightLightRenderer(settings, coverage) { view = 7 };
+            var previous = RenderTexture.active;
+            bool async = ShaderUtil.allowAsyncCompilation;
+            var read = new Texture2D(400, 400, TextureFormat.RGBA32, false, true);
+            try
+            {
+                ShaderUtil.allowAsyncCompilation = false;
+                foreach (var sr in Object.FindObjectsByType<SpriteRenderer>(FindObjectsSortMode.InstanceID))
+                {
+                    if (!sr.enabled || !sr.sprite || HeightLightRenderer.Classify(sr, "") != LightShape.Tree) continue;
+                    var rect = new Rect((Vector2)sr.bounds.center - new Vector2(2, 2.6f), new Vector2(4, 4));
+                    Color32[] Sample(int height)
+                    {
+                        settings.grassHeight = height;
+                        if (!renderer.Render(rect, 400, 400) || !coverage.HasGrass || ShaderUtil.ShaderHasError(shader))
+                            throw new System.InvalidOperationException("无法绘制草地投影，请检查瓦片分类和光影着色器");
+                        RenderTexture.active = renderer.overlay;
+                        read.ReadPixels(new Rect(0, 0, 400, 400), 0, 0);
+                        return read.GetPixels32();
+                    }
+                    int CountChanges(float softness)
+                    {
+                        settings.softness = softness;
+                        var flat = Sample(0);
+                        var grass = Sample(4);
+                        int count = 0;
+                        for (int i = 0; i < flat.Length; ++i)
+                            if (flat[i].r != grass[i].r) ++count;
+                        return count;
+                    }
+                    int hard = CountChanges(0);
+                    if (hard == 0) continue;
+                    int soft = CountChanges(.5f);
+                    if (soft == 0) continue;
+                    Debug.Log($"[GrassShadow] scene={sr.sprite.name} hard={hard} soft={soft}");
+                    return;
+                }
+                throw new System.InvalidOperationException("未找到草地上产生草形投影的树木");
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+                ShaderUtil.allowAsyncCompilation = async;
+                Object.DestroyImmediate(read);
+            }
+        }
+
         [MenuItem("Tools/Tidal Resonance/验证高度与水面")]
         internal static void Validate()
         {

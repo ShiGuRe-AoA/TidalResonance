@@ -12,6 +12,7 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
         _ShaftLight ("In-scattered sunlight", 2D) = "black" {}
         _Openings ("Cloud transmission on ground plane", 2D) = "white" {}
         _MapMask ("Map coverage", 2D) = "white" {}
+        _GrassOffsets ("Grass root offsets and tips", 2D) = "black" {}
         _LightRamp ("OKLab color and tone", 2D) = "white" {}
         [HideInInspector] _GradeA ("Current time LUT", 3D) = "" {}
         [HideInInspector] _GradeB ("Next time LUT", 3D) = "" {}
@@ -270,6 +271,33 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
 
             sampler2D _RayFog;
             float4 _RayBounds, _RayCloud; // world bounds; cover, travel, daylight, shaft strength
+            sampler2D _GrassOffsets;
+            float3 _GrassParams; // repeats per unit (zero disables), world units per pixel, tip transmission
+
+            bool GrassTile(float2 uv)
+            {
+                float2 p = _MapUV.xy + uv * _MapUV.zw;
+                if (any(p < 0) || any(p >= 1)) return false;
+                return abs(tex2Dlod(_MapMask, float4(p,0,0)).g - .25) < .01;
+            }
+
+            // Return a world-space offset to the root and a transmission mask.
+            // Never borrow visibility from an object, water or off-screen texel.
+            float3 GrassRoot(float2 uv, float2 world, float4 receiver)
+            {
+                if (_GrassParams.x == 0 || receiver.a != 0 || receiver.b < 0) return 0;
+                if (!GrassTile(uv)) return 0;
+                float3 blade = tex2Dlod(_GrassOffsets, float4(world * _GrassParams.x,0,0)).rgb;
+                float2 offset = (round(blade.rg * 255) - 128) * _GrassParams.y;
+                if (any(offset != 0))
+                {
+                    float2 root = uv + offset / _RayBounds.zw;
+                    if (any(root < 0) || any(root >= 1) || !GrassTile(root)) return 0;
+                    float4 r = tex2Dlod(_Receivers, float4(root,0,0));
+                    if (r.a != 0 || r.b < 0) return 0;
+                }
+                return float3(offset, blade.b * _GrassParams.z);
+            }
             float4 _CloudScale; // max scale, lateral radius, variation, fine frequency
             float _CloudDetailFrequency;
             float4 _CloudProjection; // xy: slope between layers, zw: slope below the low clouds
@@ -545,12 +573,25 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 float3 normal = receiver.a == 0 && !sea ? float3(0,0,1) : surface.xyz * 2 - 1;
                 float facing = saturate(dot(normal, delta) * rsqrt(max(.000001, distance2)));
                 float2 start = _Viewport.xy + uv * _Viewport.zw - float2(0, receiver.g * _Field.y);
-                float2 local = (uv - _PointWindow.xy) / _PointWindow.zw;
                 float2 shadow = float2(1,0);
                 [branch] if (!IsWater(uv, receiver))
-                    shadow = soft
-                        ? FilterPenumbra(_TRPointHorizontal, local, float2(0,_PointFilter.y), _PointShadow.w).rg
-                        : PointVisibility(start, receiver.r, delta, ShadowOwners(receiver.a, surface.a));
+                {
+                    float3 grass = GrassRoot(uv, world, receiver);
+                    if (soft)
+                    {
+                        float2 local = (uv - _PointWindow.xy) / _PointWindow.zw;
+                        float2 root = local + grass.xy / (_RayBounds.zw * _PointWindow.zw);
+                        if (all(root >= 0) && all(root < 1)) local = root;
+                        shadow = FilterPenumbra(_TRPointHorizontal, local, float2(0,_PointFilter.y), _PointShadow.w).rg;
+                    }
+                    else
+                    {
+                        float3 ray = delta - float3(grass.xy, 0);
+                        shadow = PointVisibility(start + grass.xy * _Field.xy, receiver.r, ray,
+                            ShadowOwners(receiver.a, surface.a));
+                    }
+                    shadow.x = lerp(shadow.x, 1, grass.z);
+                }
                 float visibility = shadow.x;
                 if (_PointDebug > 0)
                     return float4(1 - visibility, 0, soft ? shadow.y / MaxRadius : 0, 0) * step(.00001, range);
@@ -633,11 +674,17 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 return value / weight;
             }
 
-            float Shadow(float2 uv, float2 start, float z, float3 ignored, float weather)
+            float Shadow(float2 uv, float2 start, float z, float3 ignored, float weather, float3 grass)
             {
-                if (_Control.w > 0) return tex2Dlod(_ShadowMask, float4(uv, 0, 0)).r;
-                float2 hit = Visibility(start, z, 384, ignored);
-                return ShadowVisibility(hit.x, ShadowProgress(hit.y, weather));
+                float visibility;
+                if (_Control.w > 0)
+                    visibility = tex2Dlod(_ShadowMask, float4(uv + grass.xy / _RayBounds.zw, 0, 0)).r;
+                else
+                {
+                    float2 hit = Visibility(start + grass.xy * _Field.xy, z, 384, ignored);
+                    visibility = ShadowVisibility(hit.x, ShadowProgress(hit.y, weather));
+                }
+                return lerp(visibility, 1, grass.z);
             }
 
             float4 frag(v2f_img input) : SV_Target
@@ -667,7 +714,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
                 bool sea = receiver.b < 0;
                 if (_Control.z == 7)
                 {
-                    float ground = water ? 1 : lerp(1, Shadow(input.uv, uv, 0, 0, overcast), _ShadowStrength.x);
+                    float ground = water ? 1 : lerp(1, Shadow(input.uv, uv, 0, 0, overcast,
+                        GrassRoot(input.uv, world, receiver)), _ShadowStrength.x);
                     if (daylight > 0) ground *= lerp(1, CloudTransmission(world, 0) * FogTransmission(world, 0), saturate(daylight));
                     return float4(ground.xxx, 1);
                 }
@@ -702,7 +750,8 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
 
                 float visibility = transmission;
                 [branch] if (!water)
-                    visibility *= Shadow(input.uv, baseUV, z, ShadowOwners(receiver.a, surface.a), overcast);
+                    visibility *= Shadow(input.uv, baseUV, z, ShadowOwners(receiver.a, surface.a), overcast,
+                        GrassRoot(input.uv, world, receiver));
                 float facing = 1;
                 float3 L = normalize(float3(_Sun.xy, _Sun.z));
                 // Ground has no stored normal. Preserve its direct visibility
@@ -1205,13 +1254,13 @@ Shader "Hidden/TidalResonance/HeightLightPreview"
             #pragma vertex vert_img
             #pragma fragment mapSilhouette
             sampler2D _MaskSprite;
-            float _MaskWater;
+            float _MaskWater, _MaskGrass;
             float4 mapSilhouette(v2f_img input) : SV_Target
             {
                 float4 tile = tex2D(_MaskSprite, input.uv);
                 clip(tile.a - .05);
                 float wet = _MaskWater < 0 ? 0 : lerp(1, smoothstep(.025,.15,tile.b-tile.r), _MaskWater);
-                return float4(1, wet, 0, 1);
+                return float4(1, wet > .5 ? 1 : .25 * _MaskGrass, 0, 1);
             }
             ENDCG
         }
