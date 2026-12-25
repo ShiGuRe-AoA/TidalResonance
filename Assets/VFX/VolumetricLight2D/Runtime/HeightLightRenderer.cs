@@ -54,6 +54,7 @@ namespace TidalResonance.VFX
             colorVolume.Dispose();
             VfxResources.Release(ramp);
             VfxResources.Release(pointFog);
+            VfxResources.Release(grassOffsets);
         }
 
         private struct Proxy
@@ -833,7 +834,12 @@ namespace TidalResonance.VFX
 
         private void RenderOverlay(RenderTexture target, Rect bounds)
         {
-            if (view == 0 || view == 2 || view == 7) coverage.Bind(material, bounds);
+            if (view == 0 || view == 2 || view == 7)
+            {
+                coverage.Bind(material, bounds);
+                BindGrass(coverage.HasGrass);
+            }
+            else material.SetVector("_GrassParams", Vector4.zero);
             float a = CurrentDirection * Mathf.Deg2Rad;
             float slope = Mathf.Tan(Mathf.Min(CurrentElevation, 89.99f) * Mathf.Deg2Rad);
             Vector2 sunDirection = new Vector2(Mathf.Sin(a), Mathf.Cos(a));

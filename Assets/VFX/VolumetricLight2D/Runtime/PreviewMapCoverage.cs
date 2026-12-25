@@ -13,6 +13,7 @@ namespace TidalResonance.VFX
         internal int cullingMask = -1;
         internal System.Func<GameObject, bool> hidden;
         private bool dirty = true, hasTilemaps, hasWater;
+        internal bool HasGrass { get; private set; }
         private RenderTexture mask;
         private Rect area;
 
@@ -25,6 +26,7 @@ namespace TidalResonance.VFX
         {
             VfxResources.Release(mask);
             mask = null;
+            HasGrass = false;
             dirty = true;
         }
 
@@ -43,6 +45,8 @@ namespace TidalResonance.VFX
         private void Rebuild()
         {
             var batches = new Dictionary<(int layer, int order, Sprite sprite, float water), List<Matrix4x4>>();
+            var grass = HeightShapeLibrary.GrassTiles();
+            HasGrass = false;
             hasWater = false;
             Bounds bounds = default;
             var renderers = Object.FindObjectsByType<TilemapRenderer>(FindObjectsSortMode.None);
@@ -90,7 +94,8 @@ namespace TidalResonance.VFX
             if (!shader || !shader.isSupported) return;
             area = new Rect(bounds.min, bounds.size);
             float scale = Mathf.Min(64, Mathf.Min(4096, SystemInfo.maxTextureSize) / Mathf.Max(area.width, area.height));
-            var format = !hasWater ? RenderTextureFormat.R8 :
+            HasGrass = grass != null && batches.Keys.Any(key => grass.Contains(key.sprite));
+            var format = !hasWater && !HasGrass ? RenderTextureFormat.R8 :
                 SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RG16)
                     ? RenderTextureFormat.RG16 : RenderTextureFormat.ARGB32;
             mask = new RenderTexture(Mathf.CeilToInt(area.width * scale), Mathf.CeilToInt(area.height * scale),
@@ -107,11 +112,12 @@ namespace TidalResonance.VFX
                 GL.Clear(false, true, Color.black);
                 GL.LoadOrtho();
                 int pass = stamp.FindPass("MapSilhouette");
-                // Opaque tiles above the stream replace its green channel with dry land.
+                // G stores the top visible tile: plain ground, grass or open water.
                 foreach (var batch in batches.OrderBy(b => b.Key.layer).ThenBy(b => b.Key.order))
                 {
                     var sprite = batch.Key.sprite;
                     stamp.SetFloat("_MaskWater", batch.Key.water);
+                    stamp.SetFloat("_MaskGrass", HasGrass && grass.Contains(sprite) ? 1 : 0);
                     var vertices = sprite.vertices;
                     var uv = sprite.uv;
                     var triangles = sprite.triangles;
