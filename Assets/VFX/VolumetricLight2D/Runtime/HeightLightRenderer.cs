@@ -406,6 +406,8 @@ namespace TidalResonance.VFX
             float origin = volume.GroundY(b) - obj.lift;
             float pixelHeight = sy * gain;
             float shell = Mathf.Max(pixelHeight, dy);
+            bool preserveGaps = volume.Shape == LightShape.Upright ||
+                                volume.Shape == LightShape.Fixture || volume.Shape == LightShape.Openwork;
             int left = Mathf.Max(0, Mathf.FloorToInt((b.min.x - region.x) / dx));
             int right = Mathf.Min(nx, Mathf.CeilToInt((b.max.x - region.x) / dx));
             for (int x = left; x < right; x++)
@@ -416,7 +418,6 @@ namespace TidalResonance.VFX
                 var limits = volume.CasterLimits;
                 // Only the part of a column behind the wall foot can reach
                 // the ground. A projecting eave still casts as a thin shell.
-                bool fixture = volume.Shape == LightShape.Fixture || volume.Shape == LightShape.Openwork;
                 int groundStart = 0;
                 if (volume.ContactRows != null)
                 {
@@ -456,19 +457,24 @@ namespace TidalResonance.VFX
                         if (limits != null && s.normal.z == 0) solidId += .5f;
                         else if (volume.Transverse[j]) solidId = -solidId;
                     }
+                    if (preserveGaps)
+                    {
+                        // Rounded characters add front depth to z. Start at the
+                        // source row so only the actual sole reaches the ground.
+                        float baseZ = obj.lift + Mathf.Max(0, volume.Root - row - .5f) * pixelHeight;
+                        for (int y = start; y <= end; y++)
+                        {
+                            int i = x + y * nx;
+                            SpriteVolume.AddFixtureSample(ref field[i], ref casterIds[i], obj.id,
+                                baseZ, z + .5f * pixelHeight, pixelHeight);
+                        }
+                        continue;
+                    }
                     float underside = Mathf.Max(obj.lift, z - (leaves ? pixelHeight : shell));
                     for (int y = start; y <= end; y++)
                     {
                         float low = leaves || y < groundStart ? underside : obj.lift;
                         int i = x + y * nx;
-                        if (fixture)
-                        {
-                            // Rows arrive top to bottom. Extrude each actual texel
-                            // instead of filling all depths down to the column foot.
-                            SpriteVolume.AddFixtureSample(ref field[i], ref casterIds[i], obj.id,
-                                Mathf.Max(obj.lift, z - .5f * pixelHeight), z + .5f * pixelHeight, pixelHeight);
-                            continue;
-                        }
                         if (leaves)
                         {
                             if (casterIds[i].y != obj.id)
